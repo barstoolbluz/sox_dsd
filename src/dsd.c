@@ -257,19 +257,19 @@ char const *lsx_dsd_domain_name(lsx_dsd_domain d)
 static const struct {
   lsx_dsd_encode kind;
   const char *name, *id, *rates;
-  uint32_t first, second;
+  uint32_t hz;
 } encode_names[] = {
-  {LSX_DSD_ENCODE_MASTERING,"mastering",NULL,"DSD64, DSD128, DSD256, DSD512, DSD1024",0,0},
-  {LSX_DSD_ENCODE_SDM8,"sdm8",NULL,"DSD64 and DSD128",2822400,5644800},
-  {LSX_DSD_ENCODE_SDM12,"sdm12","encode.sdm12.v1.dsd64","DSD64",2822400,0},
+  {LSX_DSD_ENCODE_MASTERING,"mastering",NULL,"DSD64, DSD128, DSD256, DSD512, DSD1024",0},
+  {LSX_DSD_ENCODE_SDM8,"sdm8","encode.mastering.v3.dsd64","DSD64 and DSD128",2822400},
+  {LSX_DSD_ENCODE_SDM8,"sdm8","encode.mastering.v3.dsd128","DSD64 and DSD128",5644800},
+  {LSX_DSD_ENCODE_SDM12,"sdm12","encode.sdm12.v1.dsd64","DSD64",2822400},
 };
 const char *lsx_dsd_encode_id(lsx_dsd_encode kind,uint32_t hz)
 {
   size_t i; const lsx_dsd_rate *r=lsx_dsd_rate_find(hz);
   if (!r) return NULL;
   for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i)
-    if (encode_names[i].kind==kind && (!encode_names[i].first ||
-        hz==encode_names[i].first || hz==encode_names[i].second))
+    if (encode_names[i].kind==kind && (!encode_names[i].hz || hz==encode_names[i].hz))
       return encode_names[i].id?encode_names[i].id:r->encode_mastering_id;
   return NULL;
 }
@@ -297,7 +297,7 @@ int lsx_dsd_profile_parse(char const *text, int encode, int *out, uint32_t *nati
     for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i) {
       if (!strcmp(text,encode_names[i].name)) {*out=encode_names[i].kind;return 1;}
       if (encode_names[i].id && !strcmp(text,encode_names[i].id)) {
-        *out=encode_names[i].kind;*native=encode_names[i].first;return 1;
+        *out=encode_names[i].kind;*native=encode_names[i].hz;return 1;
       }
     }
   }

@@ -7,7 +7,7 @@
 #define LSX_DSD_SDM12_H
 #include "sdm12/predictive/beam12.h"
 #define LSX_SDM12_LOOKAHEAD 63u
-#define LSX_SDM12_BLOCK 8192u
+#define LSX_SDM12_BLOCK 32768u
 #define LSX_SDM12_CONTROLLER 1u /* dfeb6e98b0c3, lower ultrasonic residual */
 #define LSX_SDM12_ID "encode.sdm12.v1.dsd64"
 typedef struct lsx_sdm12_stream lsx_sdm12_stream;

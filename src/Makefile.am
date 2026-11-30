@@ -19,7 +19,7 @@
 # Sources under resonator/ keep their objects beside them.
 AUTOMAKE_OPTIONS = subdir-objects
 
-RM = rm -f 
+RM = rm -f
 
 AM_CPPFLAGS = -DLADSPA_PATH="\"@LADSPA_PATH@\""
 AM_CFLAGS = @WARN_CFLAGS@ #-Werror
@@ -181,23 +181,24 @@ $(RESONATOR_KERNEL_OBJECTS): CFLAGS += -O3
 
 # R16 SDM-12: strict, isolated arithmetic and ISA-specific objects. The
 # target-specific suffix also overrides user-wide optimization/ISA flags.
-SDM12_FLAGS = -std=c11 -O3 -fno-lto -fno-fast-math -fno-associative-math -ffp-contract=off -fexcess-precision=standard @SDM12_BASE_CFLAGS@
+SDM12_FLAGS = -std=c11 -O3 -fvisibility=hidden -fno-lto -fno-fast-math -fno-associative-math -ffp-contract=off -fexcess-precision=standard @SDM12_BASE_CFLAGS@
+SDM12_USER_CFLAGS := $(if @SDM12_BASE_CFLAGS@,$(filter-out -march=% -mtune=% -mcpu=% -mavx% -mno-avx% -mfma% -mno-fma% -mpopcnt -mno-popcnt -msse% -mno-sse% -mbmi% -mno-bmi% -mlzcnt -mno-lzcnt -mf16c -mno-f16c -msha -mno-sha -maes -mno-aes,$(CFLAGS)),$(CFLAGS))
 SDM12_INCLUDES = -I$(srcdir)/sdm12/predictive -I$(srcdir)/sdm12/r7
-SDM12_FMA_FLAGS = -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt
+SDM12_FMA_FLAGS = @SDM12_TUNE_CFLAGS@ -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt
 noinst_LTLIBRARIES += libsdm12_scalar.la
 libsdm12_scalar_la_SOURCES = sdm12/predictive/beam12.c
 libsdm12_scalar_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_process=beam12_scalar_process
-libsdm12_scalar_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) 
+libsdm12_scalar_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_scalar.la
 SDM12_SCALAR_OBJECTS = sdm12/predictive/libsdm12_scalar_la-beam12.lo
-$(SDM12_SCALAR_OBJECTS): CFLAGS += $(SDM12_FLAGS) 
+$(SDM12_SCALAR_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 noinst_LTLIBRARIES += libsdm12_dispatch.la
 libsdm12_dispatch_la_SOURCES = sdm12/r16/dispatch.c dsd_sdm12.c dsd_sdm12.h
-libsdm12_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) 
-libsdm12_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) 
+libsdm12_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES)
+libsdm12_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_dispatch.la
 SDM12_DISPATCH_OBJECTS = sdm12/r16/libsdm12_dispatch_la-dispatch.lo libsdm12_dispatch_la-dsd_sdm12.lo
-$(SDM12_DISPATCH_OBJECTS): CFLAGS += $(SDM12_FLAGS) 
+$(SDM12_DISPATCH_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 if HAVE_SDM12_FULL
 libsdm12_dispatch_la_CPPFLAGS += -DBEAM12_X86_BACKENDS
 noinst_LTLIBRARIES += libsdm12_avx2.la
@@ -206,63 +207,63 @@ libsdm12_avx2_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam1
 libsdm12_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx2 -mno-fma
 libsox_ng_la_LIBADD += libsdm12_avx2.la
 SDM12_AVX2_OBJECTS = sdm12/r2/libsdm12_avx2_la-beam12_partial.lo
-$(SDM12_AVX2_OBJECTS): CFLAGS += $(SDM12_FLAGS) -mavx2 -mno-fma
+$(SDM12_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx2 -mno-fma
 noinst_LTLIBRARIES += libsdm12_avx512.la
 libsdm12_avx512_la_SOURCES = sdm12/r3/beam12_optimized.c
 libsdm12_avx512_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_avx512_init -Dbeam12_validate=beam12_avx512_validate -Dbeam12_process=beam12_avx512_process
 libsdm12_avx512_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) @SDM12_R3_CFLAGS@
 libsox_ng_la_LIBADD += libsdm12_avx512.la
 SDM12_AVX512_OBJECTS = sdm12/r3/libsdm12_avx512_la-beam12_optimized.lo
-$(SDM12_AVX512_OBJECTS): CFLAGS += $(SDM12_FLAGS) @SDM12_R3_CFLAGS@
+$(SDM12_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) @SDM12_R3_CFLAGS@
 noinst_LTLIBRARIES += libsdm12_triangular.la
 libsdm12_triangular_la_SOURCES = sdm12/r4/beam12_triangular.c
 libsdm12_triangular_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_triangular_init -Dbeam12_validate=beam12_triangular_validate -Dbeam12_process=beam12_triangular_process
 libsdm12_triangular_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_triangular.la
 SDM12_TRIANGULAR_OBJECTS = sdm12/r4/libsdm12_triangular_la-beam12_triangular.lo
-$(SDM12_TRIANGULAR_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_TRIANGULAR_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 noinst_LTLIBRARIES += libsdm12_rank9.la
 libsdm12_rank9_la_SOURCES = sdm12/r5/beam12_rank9.c
 libsdm12_rank9_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_rank9_init -Dbeam12_validate=beam12_rank9_validate -Dbeam12_process=beam12_rank9_process
 libsdm12_rank9_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_rank9.la
 SDM12_RANK9_OBJECTS = sdm12/r5/libsdm12_rank9_la-beam12_rank9.lo
-$(SDM12_RANK9_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_RANK9_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 noinst_LTLIBRARIES += libsdm12_rank6.la
 libsdm12_rank6_la_SOURCES = sdm12/r6/beam12_rank6.c
 libsdm12_rank6_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_rank6_init -Dbeam12_validate=beam12_rank6_validate -Dbeam12_process=beam12_rank6_process
 libsdm12_rank6_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_rank6.la
 SDM12_RANK6_OBJECTS = sdm12/r6/libsdm12_rank6_la-beam12_rank6.lo
-$(SDM12_RANK6_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_RANK6_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 noinst_LTLIBRARIES += libsdm12_rank4.la
 libsdm12_rank4_la_SOURCES = sdm12/r7/beam12_rank4.c
 libsdm12_rank4_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_rank4_init -Dbeam12_validate=beam12_rank4_validate -Dbeam12_process=beam12_rank4_process
 libsdm12_rank4_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_rank4.la
 SDM12_RANK4_OBJECTS = sdm12/r7/libsdm12_rank4_la-beam12_rank4.lo
-$(SDM12_RANK4_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_RANK4_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 noinst_LTLIBRARIES += libsdm12_fma.la
 libsdm12_fma_la_SOURCES = sdm12/r8/beam12_fma.c
 libsdm12_fma_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_fma_init -Dbeam12_validate=beam12_fma_validate -Dbeam12_process=beam12_fma_process
 libsdm12_fma_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_fma.la
 SDM12_FMA_OBJECTS = sdm12/r8/libsdm12_fma_la-beam12_fma.lo
-$(SDM12_FMA_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_FMA_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 noinst_LTLIBRARIES += libsdm12_plan.la
 libsdm12_plan_la_SOURCES = sdm12/r16/beam12_plan.c
 libsdm12_plan_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_plan_init -Dbeam12_validate=beam12_plan_validate -DR16_FULL
 libsdm12_plan_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS) -pthread
 libsox_ng_la_LIBADD += libsdm12_plan.la
 SDM12_PLAN_OBJECTS = sdm12/r16/libsdm12_plan_la-beam12_plan.lo
-$(SDM12_PLAN_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS) -pthread
+$(SDM12_PLAN_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS) -pthread
 noinst_LTLIBRARIES += libsdm12_gather.la
 libsdm12_gather_la_SOURCES = sdm12/r16/beam12_gather.c
 libsdm12_gather_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM12_INCLUDES) -Dbeam12_init=beam12_r9_gather_init -Dbeam12_validate=beam12_r9_gather_validate -Dbeam12_process=beam12_r9_gather_process -DR16_FULL
 libsdm12_gather_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += libsdm12_gather.la
 SDM12_GATHER_OBJECTS = sdm12/r16/libsdm12_gather_la-beam12_gather.lo
-$(SDM12_GATHER_OBJECTS): CFLAGS += $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
+$(SDM12_GATHER_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) $(SDM12_FMA_FLAGS)
 libsox_ng_la_LIBADD += -lpthread
 endif
 noinst_HEADERS = sdm12/predictive/beam12.h \
@@ -293,8 +294,8 @@ if HAVE_WIN32_LTDL
 endif
 
 if HAVE_LIBLTDL
-  libsox_ng_la_CFLAGS += $(LTDLINCL) 
-  libsox_ng_la_LDFLAGS += $(LIBLTDL) 
+  libsox_ng_la_CFLAGS += $(LTDLINCL)
+  libsox_ng_la_LDFLAGS += $(LIBLTDL)
 endif
 
 

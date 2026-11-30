@@ -338,6 +338,11 @@ dnl R16: isolate the exact x86-64 kernels and compile only the baseline
 dnl reference on hosts without the required compiler/OS facilities.
 AC_ARG_ENABLE([sdm12-avx512], AS_HELP_STRING([--disable-sdm12-avx512],
   [Build the SDM-12 portable reference only]), [], [enable_sdm12_avx512=yes])
+AC_ARG_WITH([sdm12-tune], AS_HELP_STRING([--with-sdm12-tune=generic|znver4],
+  [Schedule SDM-12 full backend for generic x86-64 or AMD Zen 4 (default generic)]),
+  [], [with_sdm12_tune=generic])
+AS_CASE([$with_sdm12_tune], [generic|znver4], [], [AC_MSG_ERROR([invalid SDM-12 tune])])
+SDM12_TUNE_CFLAGS=""
 SDM12_BASE_CFLAGS=""
 SDM12_R3_CFLAGS="-mavx512f -mavx512dq -mavx512vl -mprefer-vector-width=256"
 case "$host_cpu" in
@@ -347,7 +352,8 @@ have_sdm12_full=no
 case "$host_cpu:$host_os:$enable_sdm12_avx512" in
   x86_64:linux*:yes|amd64:linux*:yes)
     save_sdm12_CFLAGS=$CFLAGS
-    CFLAGS="$CFLAGS $SDM12_BASE_CFLAGS -std=c11 -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt -pthread -ffp-contract=off -fno-fast-math -fexcess-precision=standard"
+    SDM12_TUNE_CFLAGS="-mtune=$with_sdm12_tune"
+    CFLAGS="$CFLAGS $SDM12_BASE_CFLAGS $SDM12_TUNE_CFLAGS -std=c11 -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt -pthread -ffp-contract=off -fno-fast-math -fexcess-precision=standard"
     AC_MSG_CHECKING([for R16 SDM-12 AVX-512 and POSIX worker support])
     AC_LINK_IFELSE([AC_LANG_PROGRAM([[
       #define _GNU_SOURCE
@@ -370,6 +376,8 @@ case "$host_cpu:$host_os:$enable_sdm12_avx512" in
     ]])], [have_sdm12_full=yes], [])
     AC_MSG_RESULT([$have_sdm12_full])
     CFLAGS=$save_sdm12_CFLAGS
+    AS_IF([test "$with_sdm12_tune" != generic && test "$have_sdm12_full" != yes],
+      [AC_MSG_ERROR([requested SDM-12 tune is unavailable with this compiler])])
     dnl Clang ties AVX-512 enablement to FMA; contraction is disabled.
     AS_IF([$CC --version 2>/dev/null | grep -i clang >/dev/null], [],
       [SDM12_R3_CFLAGS="$SDM12_R3_CFLAGS -mno-fma"])
@@ -377,6 +385,7 @@ case "$host_cpu:$host_os:$enable_sdm12_avx512" in
 esac
 AM_CONDITIONAL([HAVE_SDM12_FULL], [test "$have_sdm12_full" = yes])
 AC_SUBST([SDM12_BASE_CFLAGS])
+AC_SUBST([SDM12_TUNE_CFLAGS])
 AC_SUBST([SDM12_R3_CFLAGS])
 
 dnl aligned alloc required for sdm_x86.h using AVX (32-byte) or SSE2 (16-byte)

@@ -3393,6 +3393,9 @@ static void display_dsd_help(void)
        "Automatic decoding uses qualified mastering v2 filters. For advanced\n"
        "controls: --decode PROFILE, --encode PROFILE, --dsd-bandwidth adapt|strict,\n"
        "--dsd-level preserve|sacd, --dsd-clip warn|error, --dsd-mode auto|native.\n"
+       "--encode default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
+       "--encode sdm12 selects the R16 SDM-12 at DSD64; --sdm12-workers 0..3 per channel.\n"
+       "Legacy sdm -f sdm-8 is a separate low-level effect.\n"
        "Use --help-effect dsdpcm or pcmdsd for explicit effects.\n"
        "DoP carrier rate = DSD bit clock / 16; no resampling or PCM effects.\n"
        "Supported native clock labels: dsd64, dsd128, dsd256, dsd512, dsd1024.");

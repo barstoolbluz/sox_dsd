@@ -781,7 +781,7 @@ static int start_headroom_replay(sox_effect_t *e)
     double ceiling=lsx_pcmdsd_profile_clip_ceiling(((lsx_pcmdsd_private *)first->priv)->encoder->profile);
     gain=peak>ceiling ? (ceiling*(1.-1e-12))/peak : 1.;
   }
-  lsx_report("pcmdsd: measured interpolated peak %.12g; headroom cut %.9g dB across %u channel(s)",
+  lsx_report("pcmdsd: measured interpolated peak %.12g; headroom cut %.9g dB across %zu channel(s)",
       peak,-20.*log10(gain),e->flows);
   for (i=0;i<e->flows;i++) {
     sox_effect_t *f=first+i;

@@ -113,8 +113,10 @@ static int resolve_encode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
 {
   lsx_dsd_rate const *r=lsx_dsd_rate_find(hz);
   if (policy->encode_pinned_native_hz && policy->encode_pinned_native_hz != hz)
-    return fail(error,n,"versioned --encode ID is for a different native DSD clock (%u Hz, expected %u Hz)",
-        hz,policy->encode_pinned_native_hz);
+    return fail(error,n,"versioned --encode ID requires %s (%u Hz); requested native clock %u Hz",
+        lsx_dsd_rate_find(policy->encode_pinned_native_hz) ?
+        lsx_dsd_rate_find(policy->encode_pinned_native_hz)->name : "its pinned rate",
+        policy->encode_pinned_native_hz,hz);
   if (!r || !(r->capabilities & LSX_DSD_MODULATE))
     return fail(error,n,"no supported composite DSD encoder at %u Hz",hz);
   p->encoder_id=lsx_dsd_encode_id(profile,hz);
@@ -123,7 +125,7 @@ static int resolve_encode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
         lsx_dsd_encode_name(profile),lsx_dsd_encode_rates(profile),hz);
   {
     const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(hz,p->encoder_id);
-    if (!enc || !enc->qualified) {
+    if (!enc || !(enc==lsx_pcmdsd_profile_find(hz)?lsx_pcmdsd_qualified(hz):enc->qualified)) {
       p->needs_unimplemented_dsp=1;
       p->unavailable_reason="composite profile is unqualified; qualification evidence blocks activation";
     }
@@ -805,7 +807,10 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
         strcmp(p->encoder_id,"encode.legacy.dither-p1") &&
         !(p->native_output_hz &&
           lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id) &&
-          lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)->qualified);
+          (lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)==
+           lsx_pcmdsd_profile_find(p->native_output_hz)?
+           lsx_pcmdsd_qualified(p->native_output_hz):
+           lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)->qualified));
     int unsupported_decoder=p->decoder_id &&
         !strcmp(p->decoder_id,"decode.legacy.generic");
     if (!unsupported_encoder && !unsupported_decoder && !p->dop_count &&
@@ -906,8 +911,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   {
     const lsx_pcmdsd_profile *enc=p->native_output_hz?
         lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id):NULL;
-    /* A nonexecutable legacy/experimental plan must not advertise an
-     * applied mastering ceiling merely because its native rate is supported. */
+    /* Low-level modulation must not advertise a composite clip ceiling. */
     if (enc && enc->qualified && p->encoder_id &&
         !strcmp(enc->id,p->encoder_id) && spec->policy.clip==LSX_DSD_CLIP_WARN)
       fprintf(fp,"%.17g",lsx_pcmdsd_profile_clip_ceiling(enc));
