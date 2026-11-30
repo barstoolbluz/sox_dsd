@@ -207,3 +207,13 @@ EXTRA_PROGRAMS += dsd_test_p17_dsf
 dsd_test_p17_dsf_SOURCES = ../tests/dsd/p17_dsf_probe.c
 dsd_test_p17_dsf_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_p17_dsf_LDADD = $(top_builddir)/src/libsox_ng.la
+
+# Private native streaming qualification, linked against production objects.
+EXTRA_PROGRAMS += dsd_test_sdm12_native
+dsd_test_sdm12_native_SOURCES = ../tests/dsd/test_sdm12_native.c
+dsd_test_sdm12_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm12_native_LDADD = $(top_builddir)/src/libsdm12_dispatch.la $(top_builddir)/src/libsdm12_scalar.la
+if HAVE_SDM12_FULL
+dsd_test_sdm12_native_LDADD += $(top_builddir)/src/libsdm12_plan.la $(top_builddir)/src/libsdm12_gather.la $(top_builddir)/src/libsdm12_fma.la $(top_builddir)/src/libsdm12_rank4.la $(top_builddir)/src/libsdm12_rank6.la $(top_builddir)/src/libsdm12_rank9.la $(top_builddir)/src/libsdm12_triangular.la $(top_builddir)/src/libsdm12_avx512.la $(top_builddir)/src/libsdm12_avx2.la -lpthread
+endif
+dsd_test_sdm12_native_LDADD += -lm
