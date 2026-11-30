@@ -941,6 +941,8 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       fprintf(fp,", \"qualified\": %s, \"working_hz\": %u, \"prefilter_design_hz\": %u, \"pass_hz\": %.9g, \"stop_hz\": %.9g, \"certificate_sha256\": ",
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
       json_string(fp,enc->certificate_sha256);
+      if (enc->sdm12)
+        fputs(", \"sdm12_release_qualification\": \"pending-target-host-and-owner-acceptance\"",fp);
     }
   }
   fputs("},\n",fp);
