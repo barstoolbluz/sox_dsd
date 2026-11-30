@@ -34,7 +34,9 @@ extern int beam12_r9_gather_process(PROC_ARGS);
 #endif
 /* Explicit R9 opt-in: zero workers selects exact gather; one to three
  * enables speculation. Unsupported ISA uses the inherited dispatcher. */
+_Thread_local unsigned beam12_actual_workers;
 int beam12_process_speculative(PROC_ARGS,unsigned workers){
+ beam12_actual_workers=0;
  if(workers>3)return BEAM_ARGUMENT;
 #ifdef BEAM12_X86_BACKENDS
  if(__builtin_cpu_supports("avx2")&&__builtin_cpu_supports("avx512f")&&__builtin_cpu_supports("avx512dq")&&__builtin_cpu_supports("avx512vl")&&__builtin_cpu_supports("fma")&&__builtin_cpu_supports("popcnt"))return workers?beam12_plan_process(CALL,workers):beam12_r9_gather_process(CALL);

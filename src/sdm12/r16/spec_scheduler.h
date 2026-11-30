@@ -108,6 +108,8 @@ static int speculative_frozen(const BeamConfig *p,PlanFn fn,BeamState *s,const d
   atomic_init(&w[nw].phase,SPEC_IDLE);atomic_init(&w[nw].stop,0);atomic_init(&w[nw].request,PLAN_CONTINUE);w[nw].fn=fn;
   if(start_worker(&threads[nw],&w[nw],cpus[nw]))break;
  }
+ extern _Thread_local unsigned beam12_actual_workers;
+ beam12_actual_workers=nw;
  STAT(0,nw);
  if(!nw){free(w);int rc=beam12_r9_gather_process(p,s,in,available,commit,out,done);pthread_setcancelstate(cancel_state,NULL);return rc;}
  PlanScratch scratch={0};PlanResult prev={0};int rc=0;
