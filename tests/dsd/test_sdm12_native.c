@@ -5,16 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <fenv.h>
 #include <inttypes.h>
 #define REQUIRE(x) do {if (!(x)) {fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); goto fail;}} while(0)
 static int negative(void)
 {
-  lsx_sdm12_stream *p=NULL; double x=NAN; int8_t out; size_t n=1; unsigned i;
+  lsx_sdm12_stream *p=NULL; double x=NAN; int8_t out; size_t n=1; unsigned i; double samples[64]={0}; int8_t block[64]; BeamState state;
   REQUIRE(lsx_sdm12_stream_create(2,0,0,1,0,&p)==BEAM_ARGUMENT && !p);
   REQUIRE(lsx_sdm12_stream_create(0,4,0,1,0,&p)==BEAM_ARGUMENT && !p);
   REQUIRE(lsx_sdm12_stream_create(0,0,1,1,0,&p)==BEAM_ARGUMENT && !p);
   for(i=0;i<64;i++) {
     REQUIRE(!lsx_sdm12_stream_create(0,0,0,1,0,&p));
+    x=i%3==0?NAN:i%3==1?INFINITY:.500001;
     n=1; REQUIRE(lsx_sdm12_stream_push(p,&x,&n)==BEAM_INPUT && !n);
     n=1; REQUIRE(lsx_sdm12_stream_read(p,&out,&n)==BEAM_INPUT && !n);
     REQUIRE(lsx_sdm12_stream_end(p,NULL)==BEAM_INPUT);
@@ -22,6 +24,13 @@ static int negative(void)
     REQUIRE(!lsx_sdm12_stream_create(1,0,0,1,0,&p));
     REQUIRE(!lsx_sdm12_stream_end(p,NULL));REQUIRE(!lsx_sdm12_stream_end(p,NULL));
     n=1;REQUIRE(!lsx_sdm12_stream_read(p,&out,&n) && !n && lsx_sdm12_stream_done(p));
+    lsx_sdm12_stream_destroy(p);p=NULL;
+    REQUIRE(!lsx_sdm12_stream_create(1,0,0,1,0,&p));
+    n=64; REQUIRE(!lsx_sdm12_stream_push(p,samples,&n) && n==64);
+    REQUIRE(!lsx_sdm12_stream_end(p,NULL));
+    n=64; REQUIRE(!lsx_sdm12_stream_read(p,block,&n) && n==64 && lsx_sdm12_stream_done(p));
+    REQUIRE(!lsx_sdm12_stream_state(p,&state));
+    n=1; REQUIRE(lsx_sdm12_stream_push(p,samples,&n)==BEAM_ARGUMENT && !n);
     lsx_sdm12_stream_destroy(p);p=NULL;
   }
   return 0;

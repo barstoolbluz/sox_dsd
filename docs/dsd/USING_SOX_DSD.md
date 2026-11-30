@@ -57,7 +57,7 @@ must also support the request.
 
 PCM samples below 0 dBFS can overshoot **between** samples after
 reconstruction/interpolation. Plain `sox in.wav out.dsf` uses a fast, one-pass
-clip-and-warn path with a 0.45 ceiling at every DSD rate. Its default also
+clip-and-warn path with a 0.45 ceiling for the default profiles at every DSD rate. Their default also
 applies a constant 0.9 linear gain (-0.91515 dB) **before** the clip check.
 This avoids hard-clipping ordinary PCM peaks below full scale, but reduces the
 overall output level even for quiet inputs. Clipping warnings report any
@@ -89,7 +89,7 @@ loudest peaks above the 0.45 ceiling, where they are clipped with a warning.
 `--auto-headroom`
 measures the actual source-rate conversion, prefilter, final interpolation
 and its finite tail. It applies **one shared attenuation across all channels**,
-without boosting quiet audio. The limit is 0.45 at every rate (in modulator
+without boosting quiet audio. For the default profiles, the limit is 0.45 at every rate (in modulator
 units, with 0.5 corresponding to 0 dBFS).
 The plain default and measured mode may produce different
 levels even when neither clips: default reduces all input by 0.91515 dB,
@@ -221,17 +221,48 @@ sox --decode wideband --dsd-bandwidth strict source64.dsf \
 sox --encode encode.mastering.v3.dsd128 source.wav -r dsd128 output.dsf
 ```
 
-For encoding, `--encode mastering` selects the certified mastering-v3
+For encoding, `--encode default` and `--encode mastering` select the certified mastering-v3
 switched-resonator modulator for DSD64/128, mastering-v1 for DSD256 and
 qualified mastering-v2 CLANS-7 for DSD512/1024. The v1 IDs at DSD64/128
 were retired in 2.0.0. A mismatched version-pinned native bit clock causes an error.
 Unsupported or unqualified legacy composite profiles do not acquire
 qualification through these selectors. Only interpolated samples above the warning ceiling are clipped;
 nonfinite samples and modulator-state guard failures still stop the
-conversion. That ceiling is below the strict 0.5 envelope. Use
+conversion. For the mastering profiles that ceiling is below the strict 0.5 envelope. Use
 `--dsd-clip error` to turn input-level overshoots into fatal errors, or
 `--headroom` / `--auto-headroom` to avoid clipping without modifying the
 mastering profile. See [Loud PCM masters](#loud-pcm-masters-clipping-and-headroom).
+
+### Explicit SDM-12 DSD64 encoder
+
+`--encode sdm8` selects the current v3 switched-resonator profile at DSD64
+or DSD128. `--encode sdm12` (exact ID `encode.sdm12.v1.dsd64`) selects the
+R16 predictive SDM-12 at DSD64 only. No selector changes the existing defaults.
+`sdm8` at other rates and `sdm12` at any other rate fail. The low-level
+`sdm -f sdm-8` and `dither -p 1` remain separate legacy paths; `--encode legacy`
+and `--encode experimental` are not supported.
+
+```sh
+sox --encode sdm12 source.wav -r dsd64 output.dsf
+sox --multi-threaded --encode sdm12 --sdm12-workers 3 --report encode.json \
+  source.wav -r dsd64 output.dff
+```
+
+The development profile uses unity SACD gain: 0 dBFS PCM maps to 0.5 native
+units and the interpolation clip ceiling is ±0.5. `--headroom 0` is unity;
+positive `--headroom` attenuates, and `--auto-headroom` measures against 0.5
+without boosting. Strict clipping and state/search errors fail the job.
+The existing default profiles retain their 0.9 gain and 0.45 ceiling.
+
+`--sdm12-workers 0|1|2|3` requests speculative workers **per channel**, in
+addition to its encoder thread. The default is zero. Three workers require
+four eligible physical cores per channel; simultaneous stereo needs eight.
+With insufficient permitted cores or without a supported backend, fewer or
+zero workers may run. The report records actual backend and effective worker
+range for eligible calls. `--multi-threaded` enables concurrent channel flows
+where supported by the SoX build. Worker settings do not change the bits.
+The frozen R16 profile improves audio-band residual at the cost of increased
+ultrasonic residual in some bands. See [integration and qualification](SDM12_R16_INTEGRATION.md).
 
 The low-level `rate -v` effect changes the resampling response and can
 therefore change one-bit output relative to an unqualified legacy `rate`

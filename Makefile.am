@@ -234,6 +234,7 @@ check-dsd-cli: all
 	  --sox "$(abs_builddir)/src/sox"
 	$(MAKE) check-dsd-loud-encode
 	$(MAKE) check-dsd-resonator
+	$(MAKE) check-dsd-sdm12
 
 # 2.0.0 certified resonators: exact certificate replay, independent bit-exact
 # oracle and CLI provenance at DSD64/128. No music files needed.
@@ -266,6 +267,7 @@ DSD_PHASE ?= P18
 # DSD_RESULTS=... for comparison or archival qualification.
 DSD_RESULTS ?= $(abs_builddir)/.dsd-check-results/$(DSD_PHASE)
 check-dsd: all
+	$(MAKE) check-dsd-sdm12
 	$(MAKE) check-dsd-optimization
 	$(MAKE) check-sdm-guard-policy
 	@if ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ); then \
@@ -857,3 +859,28 @@ EXTRA_DIST += \
   src/resonator/dsd64/proofs/emit_header.py src/resonator/dsd64/results/proof.json \
   src/resonator/dsd128/proofs/certificate.json src/resonator/dsd128/proofs/check_certificate.py \
   src/resonator/dsd128/proofs/emit_header.py src/resonator/dsd128/results/proof.json
+
+# Quick production checks, independent of the separately preserved oracle.
+.PHONY: check-dsd-sdm12 check-dsd-sdm12-reference
+check-dsd-sdm12: all
+	$(MAKE) -C test dsd_test_sdm12_native$(EXEEXT) dsd_test_sdm12_start_failure$(EXEEXT)
+	"$(abs_builddir)/test/dsd_test_sdm12_start_failure$(EXEEXT)"
+	"$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --negative
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_cli.py" --sox "$(abs_builddir)/src/sox"
+
+# Explicit qualification against the unchanged audit-corrected archive.
+# Requires NumPy 2.3.5; the oracle and historical evidence are not build inputs.
+SDM12_R16_ROOT ?=
+SDM12_RESULTS ?= $(abs_builddir)/.dsd-check-results/sdm12
+check-dsd-sdm12-reference: check-dsd-sdm12
+	@test -f "$(SDM12_R16_ROOT)/correction_2026-11-30/HANDOFF.md" || { echo 'Set SDM12_R16_ROOT to the extracted audit-corrected SDM12_R8 tree' >&2; exit 2; }
+	mkdir -p "$(SDM12_RESULTS)"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_reference.py" --r16-root "$(SDM12_R16_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --out "$(SDM12_RESULTS)/native.json"
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_native.py
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_machine.py
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_coverage.py
+
+EXTRA_DIST += tests/dsd/test_sdm12_cli.py tests/dsd/test_sdm12_reference.py \
+  tests/dsd/test_sdm12_replay.py tests/dsd/measure_sdm12_bands.py \
+  tests/dsd/benchmark_sdm12_integration.py tests/dsd/benchmark_sdm12_native_adapter.py \
+  docs/dsd/SDM12_R16_INTEGRATION.md

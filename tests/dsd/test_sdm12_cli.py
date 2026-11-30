@@ -7,6 +7,8 @@ import math
 import os
 from pathlib import Path
 import struct
+import signal
+import time
 import subprocess
 import tempfile
 import wave
@@ -114,6 +116,28 @@ def main():
         for name,extra in [('scalar',{'SOX_DSD_SDM12_BACKEND':'scalar'}),('native',{})]:
             run(*flags,d/'short.wav','-r','dsd64',d/(name+'.dsf'),extra=extra)
         require((d/'scalar.dsf').read_bytes()==(d/'native.dsf').read_bytes(),'forced scalar CLI parity')
+        # Cancel only after the writer exists and the process is demonstrably
+        # still running. The long job cannot finish during this handshake.
+        with wave.open(str(d/'st.wav'),'rb') as f:
+            fmt=f.getparams(); chunk=f.readframes(n)
+        with wave.open(str(d/'cancel.wav'),'wb') as f:
+            f.setparams(fmt); f.writeframes(chunk*256)
+        cancelled=d/'cancelled.dsf'; report=d/'cancelled.json'
+        args=[str(exe),'--multi-threaded',*flags,'--sdm12-workers','3','--report',str(report),str(d/'cancel.wav'),'-r','dsd64',str(cancelled)]
+        proc=subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,'OMP_NUM_THREADS':'2'})
+        try:
+            deadline=time.monotonic()+20
+            while not cancelled.exists() and proc.poll() is None and time.monotonic()<deadline:
+                time.sleep(.01)
+            require(cancelled.exists() and proc.poll() is None,'cancellation handshake failed')
+            time.sleep(.12);proc.send_signal(signal.SIGINT)
+            _,stderr=proc.communicate(timeout=30)
+            require(proc.returncode!=0 and not cancelled.exists(),('cancel cleanup',proc.returncode,stderr[-500:]))
+            require(json.loads(report.read_text())['status']=='cancelled','cancel report')
+            results['cancelled']=True
+        finally:
+            if proc.poll() is None:proc.kill();proc.communicate()
+
     if a.out:a.out.write_text(json.dumps(results,indent=2)+'\n')
     print('PASS SDM-12 CLI profile, all workers/buffers, stereo/mono, DSF/DFF, level and negative controls')
 
