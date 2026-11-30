@@ -36,8 +36,8 @@ typedef enum {LSX_DSD_MODE_LEGACY, LSX_DSD_MODE_AUTO, LSX_DSD_MODE_NATIVE} lsx_d
  * selects v1; unpinned auto reconstruction selects v2. */
 typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1,
               LSX_DSD_PROFILE_LEGACY=2, LSX_DSD_PROFILE_MASTERING_V2=3} lsx_dsd_decode;
-typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_LEGACY,
-              LSX_DSD_ENCODE_EXPERIMENTAL} lsx_dsd_encode;
+typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
+              LSX_DSD_ENCODE_SDM12} lsx_dsd_encode;
 typedef enum {LSX_DSD_LEVEL_PRESERVE, LSX_DSD_LEVEL_SACD} lsx_dsd_level;
 typedef enum {LSX_DSD_CLIP_WARN, LSX_DSD_CLIP_ERROR} lsx_dsd_clip;
 typedef enum {LSX_DSD_HEADROOM_NONE, LSX_DSD_HEADROOM_FIXED,
@@ -50,6 +50,8 @@ typedef enum {LSX_DSD_COMBINE_SEQUENCE, LSX_DSD_COMBINE_CONCAT,
 
 typedef struct {
   lsx_dsd_decode profile;
+  lsx_dsd_encode encode; /* pcmdsd only; separate from decoder enum */
+  unsigned sdm12_workers;
   lsx_dsd_level level;
   uint32_t rate_hz;
   lsx_dsd_reference reference;
@@ -65,6 +67,8 @@ typedef struct {
   lsx_dsd_mode mode;
   lsx_dsd_decode decode;
   lsx_dsd_encode encode;
+  unsigned sdm12_workers;
+  int sdm12_workers_specified;
   lsx_dsd_level level;
   lsx_dsd_clip clip;
   lsx_dsd_headroom headroom;
@@ -233,6 +237,10 @@ int lsx_dsdpcm_flow(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
     size_t *, size_t *);
 int lsx_dsdpcm_drain(sox_effect_t *, sox_sample_t *, size_t *);
 int lsx_dsdpcm_stop(sox_effect_t *);
+const char *lsx_dsd_encode_id(lsx_dsd_encode, uint32_t);
+const char *lsx_dsd_encode_name(lsx_dsd_encode);
+const char *lsx_dsd_encode_rates(lsx_dsd_encode);
+#define LSX_DSD_ENCODE_USAGE "--encode: choose default, sdm8, sdm12, mastering, or an exact encode.<profile>.vN.dsdNNN ID"
 int lsx_dsd_profile_parse(const char *name, int encode, int *profile, uint32_t *native_hz);
 void lsx_dsd_effect_apply_policy(sox_effect_t *, const lsx_dsd_policy *);
 /* P07 implements explicit reconstruction only; other composites remain future DSP. */

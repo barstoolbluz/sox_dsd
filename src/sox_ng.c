@@ -2790,7 +2790,7 @@ static void preflight_dsd(void)
   }
   if (!has_dsd_input && !spec.output_native_capable && !has_new_effect &&
       !dsd_plan_only && !dsd_report_path &&
-      spec.policy.headroom==LSX_DSD_HEADROOM_NONE) {
+      spec.policy.headroom==LSX_DSD_HEADROOM_NONE && !spec.policy.sdm12_workers_specified) {
     free(input);free(effect);return;
   }
   for (i=0;i<spec.effect_count;i++) {
@@ -3433,7 +3433,8 @@ static void usage(void)
 "--sdm-guard on|off       Fail-closed legacy 1-bit modulator check; costs CPU (default off)",
 "--decode mastering|conservative|wideband|decode.mastering.vN.dsdNNN",
 "                         DSD reconstruction profile (default mastering v2; conservative is v1)",
-"--encode mastering|encode.mastering.vN.dsdNNN  DSD modulation profile",
+"--encode default|sdm8|sdm12|mastering|encode.<profile>.vN.dsdNNN  DSD modulation profile",
+"--sdm12-workers 0|1|2|3  Speculative workers per SDM-12 channel (default 0)",
 "                         Mastering encoding is active for native DSD64 to DSD1024; guards remain enforced",
 "--dsd-level preserve|sacd  Decoder level convention",
 "--dsd-clip warn|error    Warn/clip interpolated DSD overs (default) or refuse",
@@ -3762,6 +3763,7 @@ static lsx_option_t const long_options[] = {
   {"pla"             , lsx_option_arg_required, NULL, 0}, /* 40: play-rate-arg */
   {"headroom"        , lsx_option_arg_required, NULL, 0}, /* 41 */
   {"auto-headroom"   , lsx_option_arg_none    , NULL, 0}, /* 42 */
+  {"sdm12-workers"   , lsx_option_arg_required, NULL, 0}, /* 43 */
 
   /*
    * These instead are indexed by their letters, which limits the
@@ -3873,6 +3875,8 @@ static char parse_gopts_and_fopts(file_t * f)
     int i; /* sscanf silently accepts negative numbers for %u :( */
     char dummy;     /* To check for extraneous chars in optarg. */
 
+    if (optstate.ind<optstate.argc && !strcmp(optstate.argv[optstate.ind],"--encode") &&
+        optstate.ind+1==optstate.argc) {lsx_fail(LSX_DSD_ENCODE_USAGE);exit(1);}
     switch (c=lsx_getopt(&optstate)) {
     case -1:        /* @ one of: file-name, effect name, end of arg-list. */
       return '\0'; /* i.e. not device. */
@@ -4029,7 +4033,7 @@ static char parse_gopts_and_fopts(file_t * f)
           int profile;
           if (!lsx_dsd_profile_parse(optstate.arg,1,&profile,
                 &dsd_policy.encode_pinned_native_hz)) {
-            lsx_fail("--encode: choose mastering or an exact encode.mastering.vN.dsdNNN ID");
+            lsx_fail(LSX_DSD_ENCODE_USAGE);
             exit(1);
           }
           dsd_policy.encode=(lsx_dsd_encode)profile;
@@ -4082,6 +4086,14 @@ static char parse_gopts_and_fopts(file_t * f)
           lsx_fail("choose only one --headroom or --auto-headroom");exit(1);
         }
         dsd_policy.headroom=LSX_DSD_HEADROOM_AUTO;
+        dsd_new_policy_explicit=sox_true;
+        break;
+      case 43:
+        if (!optstate.arg || strlen(optstate.arg)!=1 || optstate.arg[0]<'0' || optstate.arg[0]>'3') {
+          lsx_fail("--sdm12-workers must be 0, 1, 2 or 3");exit(1);
+        }
+        dsd_policy.sdm12_workers=(unsigned)(optstate.arg[0]-'0');
+        dsd_policy.sdm12_workers_specified=1;
         dsd_new_policy_explicit=sox_true;
         break;
       case 36:

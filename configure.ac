@@ -335,7 +335,7 @@ AC_SUBST([DSD_SSE2_CFLAGS])
 AC_SUBST([DSD_AVX1_CFLAGS])
 
 dnl R16: isolate the exact x86-64 kernels and compile only the baseline
- dnl reference on hosts without the required compiler/OS facilities.
+dnl reference on hosts without the required compiler/OS facilities.
 AC_ARG_ENABLE([sdm12-avx512], AS_HELP_STRING([--disable-sdm12-avx512],
   [Build the SDM-12 portable reference only]), [], [enable_sdm12_avx512=yes])
 SDM12_BASE_CFLAGS=""

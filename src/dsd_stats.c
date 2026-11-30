@@ -494,6 +494,12 @@ static void json_enc(FILE *f,const encode_record *r)
   fputs("{\"profile_id\":",f);jstr(f,r->profile);
   fputs(",\"coefficient_certificate_sha256\":",f);jstr(f,r->certificate);
   fputs(",\"sdm_kernel_actual\":",f);jstr(f,r->kernel);
+  if (!strcmp(r->profile,"encode.sdm12.v1.dsd64")) {
+    fputs(",\"sdm12_controller\":\"dfeb6e98b0c31cb97e2a8792d25d15a64b21f87071e585a6fce9f0d1b745f647\"",f);
+    fprintf(f,",\"sdm12_workers_requested\":%u,\"sdm12_workers_min\":%u,\"sdm12_workers_max\":%u,\"sdm12_status\":%d,\"sdm12_worker_calls\":",
+        r->base.sdm12_workers_requested,r->base.sdm12_workers_min,r->base.sdm12_workers_max,r->base.sdm12_status);
+    jint(f,r->base.sdm12_worker_calls);
+  }
   fprintf(f,",\"native_hz\":%u,\"source_frames\":",r->native_hz);jint(f,r->base.input_frames);
   fputs(",\"committed_native_frames\":",f);jint(f,r->base.committed_frames);
   fputs(",\"effective_passband_hz\":",f);jnumber(f,r->base.effective_pass_hz);

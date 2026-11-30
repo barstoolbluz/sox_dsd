@@ -14,6 +14,7 @@
 #include "rate_internal.h"
 #include "dsd_kernels.h"
 #include "dsd_resonator.h"
+#include "dsd_sdm12.h"
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -54,11 +55,11 @@ static const lsx_pcmdsd_profile profiles[] = {
    * still names the front end's coefficient manifest; the modulator's own
    * certificate is lsx_dsd_resonator_identity(). */
   {"encode.mastering.v3.dsd64",2822400,88200,20000,40000,
-    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1},
+    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0},
   {"encode.mastering.v3.dsd128",5644800,176400,30000,60000,
-    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1},
+    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0},
   {"encode.mastering.v1.dsd256",11289600,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[2],1,LSX_PCMDSD_CERTIFICATE_SHA256,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[2],1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
   /* P21, 2026-10-23: the operator declared the high-rate evidence satisfied
    * and authorized both clocks. The qualified profile at each is the v2
    * CLANS-7 recurrence, which passed training 17/17, verify 17, holdout
@@ -76,14 +77,20 @@ static const lsx_pcmdsd_profile profiles[] = {
    * certificate_sha256 names the coefficient manifest, not the modulator;
    * both v2 profiles use the already-certified 61-tap master64_256 bank. */
   {"encode.mastering.v2.dsd512",22579200,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_p20_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_p20_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
   {"encode.mastering.v1.dsd512",22579200,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0,0},
   {"encode.mastering.v2.dsd1024",45158400,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_v2_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_v2_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
   {"encode.mastering.v1.dsd1024",45158400,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0}
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0,0},
+  /* Explicit only. The default lookup must keep returning the first row. */
+  {LSX_SDM12_ID,2822400,88200,20000,40000,
+    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,1}
 };
+
+double lsx_pcmdsd_profile_clip_ceiling(const lsx_pcmdsd_profile *profile)
+{return profile && profile->sdm12 ? .5 : lsx_pcmdsd_warn_clip_ceiling(profile?profile->native_hz:0);}
 
 struct lsx_pcmdsd {
   const lsx_pcmdsd_profile *profile;
@@ -100,6 +107,8 @@ struct lsx_pcmdsd {
   sdm_normal_t sdm; /* for a resonator profile only .frames is used */
   const lsx_dsd_kernel *sdm_kernel; /* context-owned, immutable */
   lsx_dsd_resonator resonator;
+  lsx_sdm12_stream *sdm12;
+  uint64_t native_received;
   lsx_pcmdsd_report report;
   sox_dsd_status_t error;
   lsx_pcmdsd_stage_observer observer;
@@ -114,6 +123,7 @@ double lsx_pcmdsd_reference_scale(const lsx_pcmdsd *p)
 const char *lsx_pcmdsd_kernel_name(const lsx_pcmdsd *p)
 {
   if (p && p->profile->resonator) return "resonator";
+  if (p && p->sdm12) return lsx_sdm12_stream_backend(p->sdm12);
   return p && p->sdm_kernel ? p->sdm_kernel->name : NULL;
 }
 
@@ -182,24 +192,25 @@ static sox_dsd_status_t fail_stream(lsx_pcmdsd *p, lsx_pcmdsd_failure why,
   return p->error;
 }
 
-sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
+static sox_dsd_status_t create_selected(uint32_t source_hz,
     uint32_t native_hz, double scale, unsigned channel,
-    const sdm_profile_t *control, const double bounds[8], lsx_pcmdsd **out)
+    const sdm_profile_t *control, const double bounds[8],
+    const lsx_pcmdsd_profile *profile, unsigned workers, unsigned channels,
+    lsx_pcmdsd **out)
 {
   lsx_pcmdsd *p;
-  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(native_hz);
   lsx_rate_f64_config cfg;
   sox_dsd_status_t rc;
   unsigned i;
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out=NULL;
   if (!source_hz || (scale!=.5 && scale!=1.)) return SOX_DSD_BAD_ARGUMENT;
-  if (!profile) return SOX_DSD_UNSUPPORTED;
+  if (!profile || profile->native_hz!=native_hz) return SOX_DSD_UNSUPPORTED;
   /* No legacy SDM control or guard exists at a resonator clock. */
-  if (profile->resonator && (control || bounds)) return SOX_DSD_UNSUPPORTED;
-  if (!profile->resonator && !control)
+  if ((profile->resonator || profile->sdm12) && (control || bounds)) return SOX_DSD_UNSUPPORTED;
+  if (!profile->resonator && !profile->sdm12 && !control)
     control=sdm_profile_find(profile->id,native_hz);
-  if (!profile->resonator && (!control || sdm_profile_rate(control)!=native_hz))
+  if (!profile->resonator && !profile->sdm12 && (!control || sdm_profile_rate(control)!=native_hz))
     return SOX_DSD_UNSUPPORTED;
   /* An explicitly named candidate chooses its matching composite definition;
    * legacy diagnostic controls retain the existing per-clock default. */
@@ -216,9 +227,9 @@ sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
   p->input_hz=source_hz;
   p->scale=scale;
   p->gain=1.;
-  p->clip_ceiling=lsx_pcmdsd_warn_clip_ceiling(native_hz);
+  p->clip_ceiling=lsx_pcmdsd_profile_clip_ceiling(profile);
   /* Two SOURCE int32 LSBs in normalized PCM, mapped by the resolved scale. */
-  p->envelope=.5+scale*(2./SOX_SAMPLE_MAX);
+  p->envelope=profile->sdm12?.5:.5+scale*(2./SOX_SAMPLE_MAX);
   p->guarded=bounds!=NULL;
   if (bounds) memcpy(p->bounds,bounds,sizeof(p->bounds));
   p->report.channel=channel;
@@ -236,6 +247,16 @@ sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
   cfg.input_hz=profile->working_hz;cfg.output_hz=native_hz;
   rc=lsx_rate_f64_create(&cfg,&p->interpolator);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
+  if (profile->sdm12) {
+    const char *force=getenv("SOX_DSD_SDM12_BACKEND");
+    if ((force && strcmp(force,"auto") && strcmp(force,"scalar")) ||
+        lsx_sdm12_stream_create(LSX_SDM12_CONTROLLER,workers,channel,channels,
+            force && !strcmp(force,"scalar"),&p->sdm12)!=BEAM_OK) {
+      lsx_pcmdsd_destroy(p);return SOX_DSD_UNSUPPORTED;
+    }
+    p->report.sdm12_workers_requested=workers;
+    *out=p;return SOX_DSD_OK;
+  }
   if (profile->resonator) {
     /* The kernel refuses a non-default rounding or MXCSR environment. */
     if (lsx_dsd_resonator_init(&p->resonator,native_hz)!=LSX_DSD_RESONATOR_OK) {
@@ -258,6 +279,25 @@ sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
   sdm_normal_attach_monitor(&p->sdm,&p->report.monitor);
   *out=p;
   return SOX_DSD_OK;
+}
+
+sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
+    uint32_t native_hz,double scale,unsigned channel,const sdm_profile_t *control,
+    const double bounds[8],lsx_pcmdsd **out)
+{
+  return create_selected(source_hz,native_hz,scale,channel,control,bounds,
+      lsx_pcmdsd_profile_find(native_hz),0,1,out);
+}
+
+static sox_dsd_status_t create_profile(uint32_t source_hz,
+    const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
+    unsigned channels,unsigned workers,lsx_pcmdsd **out)
+{
+  if (!out) return SOX_DSD_BAD_ARGUMENT;
+  *out=NULL;
+  if (!profile || !profile->qualified) return SOX_DSD_UNSUPPORTED;
+  return create_selected(source_hz,profile->native_hz,scale,channel,NULL,
+      profile->bounds,profile,workers,channels,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t source_hz, uint32_t native_hz,
@@ -336,6 +376,7 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
     p->sdm.frames+=n;
     return SOX_DSD_OK;
   }
+  if (p->sdm12) return SOX_DSD_UNSUPPORTED; /* needs streaming lookahead */
   if (p->profile->resonator) return resonate(p,input,output,n);
   /* One immutable per-context call for the entire block. Each ISA kernel
    * owns its time recurrence, guard and monitor, not an indirect per bit. */
@@ -376,11 +417,40 @@ static int ceil_working(lsx_pcmdsd *p, uint64_t *out)
   return *out<=UINT64_MAX-p->profile->taps;
 }
 
+static sox_dsd_status_t sdm12_failure(lsx_pcmdsd *p,int status)
+{
+  BeamState state;
+  p->report.sdm12_status=status;
+  if (!lsx_sdm12_stream_state(p->sdm12,&state)) p->sdm.frames=state.samples;
+  return fail_stream(p,LSX_PCMDSD_SDM12_FAILURE,status,UINT_MAX);
+}
+static sox_dsd_status_t sdm12_accept(lsx_pcmdsd *p,const double *in,size_t n)
+{
+  size_t j,take=n;
+  for (j=0;j<n;++j) {
+    if (!isfinite(in[j])) {
+      fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,in[j],UINT_MAX);
+      p->report.first_bad_frame=p->native_received+j;return p->error;
+    }
+    if (fabs(in[j])>p->report.peak) p->report.peak=fabs(in[j]);
+    if (fabs(in[j])>.5) {
+      fail_stream(p,LSX_PCMDSD_INTERPOLATION_OVERLOAD,in[j],UINT_MAX);
+      p->report.first_bad_frame=p->native_received+j;return p->error;
+    }
+  }
+  {
+    int status=lsx_sdm12_stream_push(p->sdm12,in,&take);
+    if (status || take!=n) return sdm12_failure(p,status?status:BEAM_INVARIANT);
+  }
+  p->native_received+=n;return SOX_DSD_OK;
+}
+
 static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
     sox_sample_t *output,size_t *output_n,int finish)
 {
   size_t available=*input_n, capacity=*output_n,used=0,produced=0;
   double native[PCMDSD_NATIVE_BATCH];
+  int predictive=p->sdm12 && !p->peak_only;
   *input_n=*output_n=0;
   if (p->error) return p->error;
   if (p->done) return finish?SOX_DSD_DONE:SOX_DSD_BAD_ARGUMENT;
@@ -394,20 +464,36 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
     p->finishing=1;
   }
   while (produced<capacity) {
-    uint64_t allowed;
+    uint64_t allowed,generated;
     size_t take,got;
     sox_dsd_status_t rc;
     if (finish) allowed=p->native_limit;
     else if (!lsx_dsd_count_convert(p->report.input_frames,p->input_hz,
         p->profile->native_hz,&allowed)) goto stream_error;
-    if (p->sdm.frames>allowed) goto stream_error;
-    if (finish && p->sdm.frames==allowed) {p->done=1;break;}
+    generated=predictive?p->native_received:p->sdm.frames;
+    if (generated>allowed) goto stream_error;
+    if (predictive) {
+      int8_t bits[PCMDSD_NATIVE_BATCH];
+      size_t j,n=min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH);
+      int status;
+      if (finish && generated==allowed) {
+        status=lsx_sdm12_stream_end(p->sdm12,NULL);
+        if (status) {sdm12_failure(p,status);goto failed;}
+      }
+      status=lsx_sdm12_stream_read(p->sdm12,bits,&n);
+      if (status) {sdm12_failure(p,status);goto failed;}
+      for (j=0;j<n;++j) output[produced+j]=bits[j]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+      produced+=n;p->sdm.frames+=n;
+      if (lsx_sdm12_stream_done(p->sdm12)) {p->done=1;break;}
+      if (n) continue;
+    } else if (finish && generated==allowed) {p->done=1;break;}
 
     /* Prefer draining the downstream SRC before accepting more upstream
      * input. The source-derived holdback prevents premature tail commits. */
     take=p->filtered_n-p->filtered_pos;
-    got=(size_t)min((uint64_t)min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH),
-        allowed-p->sdm.frames);
+    got=(size_t)min((uint64_t)(predictive?
+        min(lsx_sdm12_stream_space(p->sdm12),(size_t)PCMDSD_NATIVE_BATCH):
+        min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH)),allowed-generated);
     if (got) {
       if (finish && p->source_done && p->fir_produced==p->working_limit && !take) {
         rc=lsx_rate_f64_finish(p->interpolator,allowed,native,&got);
@@ -433,9 +519,12 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
             if (p->report.clipped_native_samples<UINT64_MAX)
               ++p->report.clipped_native_samples;
           }
-        if (lsx_pcmdsd_modulate(p,native,output+produced,got)!=SOX_DSD_OK)
-          goto failed;
-        produced+=got;
+        if (predictive) {
+          if (sdm12_accept(p,native,got)!=SOX_DSD_OK) goto failed;
+        } else {
+          if (lsx_pcmdsd_modulate(p,native,output+produced,got)!=SOX_DSD_OK) goto failed;
+          produced+=got;
+        }
         continue;
       }
       if (take) continue;
@@ -511,7 +600,10 @@ sox_dsd_status_t lsx_pcmdsd_finish(lsx_pcmdsd *p,sox_sample_t *out,size_t *no)
 sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *p,lsx_pcmdsd_report *r)
 {
   if (!p || !r) return SOX_DSD_BAD_ARGUMENT;
-  *r=p->report;return SOX_DSD_OK;
+  *r=p->report;
+  if (p->sdm12) lsx_sdm12_stream_workers(p->sdm12,&r->sdm12_workers_min,
+      &r->sdm12_workers_max,&r->sdm12_worker_calls);
+  return SOX_DSD_OK;
 }
 sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *p,sdm_normal_t *s)
 {
@@ -523,6 +615,7 @@ void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
   if (!p) return;
   lsx_rate_f64_destroy(p->source);
   lsx_rate_f64_destroy(p->interpolator);
+  lsx_sdm12_stream_destroy(p->sdm12);
   free(p->ring);free(p);
 }
 
@@ -537,21 +630,24 @@ static int effect_start(sox_effect_t *e,int candidate)
     lsx_fail("pcmdsd: positive integer source Hz required; insert an explicit rate effect");
     return SOX_EOF;
   }
-  profile=lsx_pcmdsd_profile_find(p->options.rate_hz);
-  if (!profile || p->options.profile!=LSX_DSD_PROFILE_MASTERING ||
+  profile=lsx_pcmdsd_profile_find_id(p->options.rate_hz,
+      lsx_dsd_encode_id(p->options.encode,p->options.rate_hz));
+  if (!profile ||
       (p->options.pinned_native_hz && p->options.pinned_native_hz!=p->options.rate_hz)) {
-    lsx_fail("pcmdsd: no matching composite mastering profile; legacy sdm remains explicit");
+    lsx_fail("pcmdsd: %s supports %s; no matching composite at %u Hz",
+        lsx_dsd_encode_name(p->options.encode),lsx_dsd_encode_rates(p->options.encode),p->options.rate_hz);
     return SOX_EOF;
   }
   scale=p->options.reference==LSX_DSD_REF_PCM?.5:
       p->options.reference==LSX_DSD_REF_DSD?1.:
       p->resolved_reference?p->resolved_reference:.5;
   p->resolved_reference=scale;
-  if (candidate)
+  if (candidate && !profile->sdm12)
     rc=lsx_pcmdsd_candidate_create(source,profile->native_hz,scale,(unsigned)e->flow,
         NULL,profile->bounds,&p->encoder);
   else
-    rc=lsx_pcmdsd_create(source,profile->native_hz,scale,(unsigned)e->flow,&p->encoder);
+    rc=create_profile(source,profile,scale,(unsigned)e->flow,(unsigned)e->flows,
+        p->options.sdm12_workers,&p->encoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("pcmdsd: %s unqualified or unavailable (status %d); no output master produced",
         profile->id,(int)rc);
@@ -561,7 +657,7 @@ static int effect_start(sox_effect_t *e,int candidate)
       pow(10.,-p->options.headroom_db/20.):
       !candidate && p->options.headroom==LSX_DSD_HEADROOM_NONE &&
       p->options.clip==LSX_DSD_CLIP_WARN?
-      lsx_pcmdsd_default_warn_gain(profile->native_hz):1.;
+      lsx_pcmdsd_profile_clip_ceiling(profile)/.5:1.;
   if (p->options.headroom==LSX_DSD_HEADROOM_AUTO && !candidate) {
     p->scan_file=lsx_tmpfile();
     if (!p->scan_file) {
@@ -594,11 +690,18 @@ static int effect_failure(sox_effect_t *e)
   lsx_pcmdsd_report_get(p->encoder,&r);
   static const char *const failures[]={"none","nonfinite input",
     "interpolation overload","nonfinite modulator state","state guard exceeded",
-    "stream error"};
+    "stream error","SDM-12 encoder failure"};
   /* No allocation, buffer or formatting work on the successful read path.
    * The FIRST rejected sample supplies a lower bound, not the attenuation
    * that would admit the rest of the stream.  Keep that distinction visible. */
-  if (r.failure==LSX_PCMDSD_INTERPOLATION_OVERLOAD) {
+  if (r.failure==LSX_PCMDSD_SDM12_FAILURE) {
+    static const char *const reasons[]={"ok","argument","floating-point environment",
+      "input domain","state","search exhaustion","invariant breach"};
+    unsigned status=(unsigned)r.sdm12_status;
+    lsx_fail("pcmdsd: SDM-12 %s (R16 status %u) at native frame %" PRIu64
+        ", channel %u; output block discarded",status<array_length(reasons)?reasons[status]:"unknown failure",
+        status,r.first_bad_frame,r.channel);
+  } else if (r.failure==LSX_PCMDSD_INTERPOLATION_OVERLOAD) {
     lsx_fail("pcmdsd: %s (failure %u) at native frame %" PRIu64
         ", channel %u, coordinate %u, value %.17g, observed peak %.17g; "
         "minimum explicit attenuation %.9g dB (lower bound from first "
@@ -675,7 +778,7 @@ static int start_headroom_replay(sox_effect_t *e)
   /* Use the measured peak after BOTH SRC stages and the FIR. The tiny
    * round-off allowance is < 1e-10 dB, not arbitrary programme headroom. */
   {
-    double ceiling=lsx_pcmdsd_warn_clip_ceiling(((lsx_pcmdsd_private *)first->priv)->options.rate_hz);
+    double ceiling=lsx_pcmdsd_profile_clip_ceiling(((lsx_pcmdsd_private *)first->priv)->encoder->profile);
     gain=peak>ceiling ? (ceiling*(1.-1e-12))/peak : 1.;
   }
   lsx_report("pcmdsd: measured interpolated peak %.12g; headroom cut %.9g dB across %u channel(s)",
@@ -684,12 +787,13 @@ static int start_headroom_replay(sox_effect_t *e)
     sox_effect_t *f=first+i;
     lsx_pcmdsd_private *p=f->priv;
     lsx_pcmdsd *fresh=NULL;
+    const lsx_pcmdsd_profile *profile=p->encoder->profile;
     uint32_t source;
     sox_dsd_status_t rc;
     if (!lsx_dsd_integer_rate(f->in_signal.rate,&source)) return LSX_EFF_FATAL;
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
-    rc=lsx_pcmdsd_create(source,p->options.rate_hz,
-        p->resolved_reference,(unsigned)f->flow,&fresh);
+    rc=create_profile(source,profile,p->resolved_reference,(unsigned)f->flow,
+        (unsigned)f->flows,p->options.sdm12_workers,&fresh);
     if (rc!=SOX_DSD_OK) {
       lsx_fail("pcmdsd: cannot start headroom replay (status %d)",(int)rc);
       return LSX_EFF_FATAL;
@@ -800,12 +904,15 @@ int lsx_pcmdsd_stop(sox_effect_t *e)
   if (p->encoder) {
     lsx_pcmdsd_report_get(p->encoder,&r);
     lsx_dsd_report_note_encode(p->encoder);
+    if (p->encoder->sdm12) lsx_report("pcmdsd: SDM-12 channel %u, %s, workers requested %u, actual min/max %u/%u across %" PRIu64 " eligible calls",
+        (unsigned)e->flow+1,lsx_pcmdsd_kernel_name(p->encoder),r.sdm12_workers_requested,
+        r.sdm12_workers_min,r.sdm12_workers_max,r.sdm12_worker_calls);
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
   }
   if (p->scan_file) {lsx_close_tmpfile(p->scan_file);p->scan_file=NULL;}
   if (r.clipped_native_samples)
     lsx_warn("clipped %" PRIu64 " interpolated samples on channel %u at %.3g modulator ceiling; use --headroom DB or --auto-headroom to avoid clipping",
         r.clipped_native_samples,(unsigned)e->flow+1,
-        lsx_pcmdsd_warn_clip_ceiling(p->options.rate_hz));
+        r.clip_ceiling_applied);
   return SOX_SUCCESS;
 }
