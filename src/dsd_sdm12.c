@@ -62,7 +62,9 @@ static void allocate_cores(lsx_sdm12_stream *p,unsigned channel,unsigned channel
     if (!CPU_ISSET(core,&seen)) {CPU_SET(core,&seen);cpus[n++]=c;}
   }
   per=n/channels;
-  if (per<=p->requested) p->allocation_reason="creator-thread affinity permits too few physical cores per concurrent channel (possibly OpenMP binding)";
+  if (per<=p->requested) p->allocation_reason=channels>1 ?
+    "creator-thread affinity permits too few physical cores per concurrent channel (possibly OpenMP binding)" :
+    "creator-thread affinity permits too few physical cores (possibly OpenMP binding)";
   if (per>p->requested+1) per=p->requested+1;
   if (per<2) return;
   for (i=0;i<per;++i) CPU_SET(cpus[channel*per+i],&p->mask);

@@ -13,11 +13,14 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 import wave
 
-from benchmark_sdm12_integration import binary_linkage
+# Also works under python -I, which does not add the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from benchmark_sdm12_integration import binary_linkage  # noqa: E402
 
 
 def require(condition, evidence):
@@ -50,9 +53,20 @@ def main():
     ap.add_argument('--sox', type=Path, required=True)
     ap.add_argument('--out', type=Path)
     ap.add_argument('--observe', action='store_true')
+    ap.add_argument('--openmp', choices=('yes', 'no'),
+                    help='whether the build has OpenMP channel flows (make passes it from configure); '
+                         'default: infer from the binary\'s DT_NEEDED OpenMP runtime')
     a = ap.parse_args()
     results = {'observe_only': a.observe, 'linkage_mock': metadata_test()}
     exe = a.sox.resolve(strict=True)
+    # --help lists --multi-threaded even without OpenMP, so it cannot tell.
+    if a.openmp:
+        openmp, openmp_source = a.openmp == 'yes', 'argument'
+    else:
+        needed = binary_linkage(exe)['dt_needed']
+        openmp = any(re.match(r'lib(g|i)?omp', lib) for lib in needed)
+        openmp_source = 'dt_needed'
+    results['openmp'] = {'enabled': openmp, 'source': openmp_source}
     env = {**os.environ, 'OMP_NUM_THREADS': '2', 'OMP_DYNAMIC': 'FALSE',
            'OMP_PROC_BIND': 'FALSE', 'OMP_WAIT_POLICY': 'PASSIVE'}
     for name in ('OMP_PLACES', 'GOMP_CPU_AFFINITY', 'KMP_AFFINITY', 'SOX_DSD_SDM12_BACKEND'):
@@ -155,7 +169,7 @@ def main():
                     require(r['sha256'] == ref['sha256'], (name, 'packed output changed'))
                     if not a.observe:
                         want = 1 if name == 'multi-threaded' else 3
-                        if name == 'multi-threaded' and '--multi-threaded' not in helps['--help']:
+                        if name == 'multi-threaded' and not openmp:
                             print('SKIP partial shortfall: no OpenMP channel-flow support')
                             results['parallel_skip'] = 'no OpenMP channel-flow support'
                             continue

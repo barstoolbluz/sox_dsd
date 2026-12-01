@@ -1546,7 +1546,8 @@ mode applies a factor of two (+6.0206 dB).  Neither normalizes audio.
 Choose warning and clipping (default), or fatal rejection, for
 reconstructed PCM graph-boundary overshoots and interpolated PCM-to-DSD
 modulator input overshoots.  In warning mode, the default mastering
-encoders apply a fixed 0.9 linear gain (-0.91515 dB) before clamping
+encoders apply a fixed 0.9 linear gain (-0.91515 dB) at every DSD rate
+before clamping
 residual interpolated peaks above 0.45.  The default cut protects normal
 PCM from hard-clipping at the lowered ceiling but changes level even on
 quiet programmes.  This is a constant linear attenuation, not a

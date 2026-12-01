@@ -867,7 +867,8 @@ check-dsd-sdm12: all
 	"$(abs_builddir)/test/dsd_test_sdm12_start_failure$(EXEEXT)"
 	"$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --negative
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_cli.py" --sox "$(abs_builddir)/src/sox"
-	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_correction.py" --sox "$(abs_builddir)/src/sox"
+	if test -n "$(OPENMP_CFLAGS)"; then omp=yes; else omp=no; fi; \
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_correction.py" --sox "$(abs_builddir)/src/sox" --openmp $$omp
 
 # Explicit qualification against the unchanged audit-corrected archive.
 # Requires NumPy 2.3.5; the oracle and historical evidence are not build inputs.
