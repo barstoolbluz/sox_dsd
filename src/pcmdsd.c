@@ -254,8 +254,14 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   if (profile->sdm12) {
     const char *force=getenv("SOX_DSD_SDM12_BACKEND");
+    unsigned lane=0, lanes=1;
+    /* Serial channel flows never overlap: each R16 call joins its workers
+     * before returning. Reuse the same physical cores for each such flow. */
+#ifdef HAVE_OPENMP
+    if (sox_globals.use_threads) {lane=channel; lanes=channels;}
+#endif
     if ((force && strcmp(force,"auto") && strcmp(force,"scalar")) ||
-        lsx_sdm12_stream_create(LSX_SDM12_CONTROLLER,workers,channel,channels,
+        lsx_sdm12_stream_create(LSX_SDM12_CONTROLLER,workers,lane,lanes,
             force && !strcmp(force,"scalar"),&p->sdm12)!=BEAM_OK) {
       lsx_pcmdsd_destroy(p);return SOX_DSD_UNSUPPORTED;
     }

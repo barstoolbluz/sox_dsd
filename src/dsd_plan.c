@@ -110,7 +110,7 @@ static int resolve_decode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
 static int is_sdm12(const lsx_dsd_plan *p)
 {
   /* The graph may end in PCM or DoP rather than a native writer. */
-  const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(LSX_DSD_ENCODE_HZ_SDM12,p->encoder_id);
+  const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(p->encoder_native_hz,p->encoder_id);
   return enc && enc->sdm12;
 }
 
@@ -126,6 +126,7 @@ static int resolve_encode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
         policy->encode_pinned_native_hz,hz);
   if (!r || !(r->capabilities & LSX_DSD_MODULATE))
     return fail(error,n,"no supported composite DSD encoder at %u Hz",hz);
+  p->encoder_native_hz=hz;
   p->encoder_id=lsx_dsd_encode_id(profile,hz);
   if (!p->encoder_id) {
     char rates[128];
@@ -880,7 +881,10 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       spec->policy.decode==LSX_DSD_PROFILE_LEGACY?"legacy":
       spec->policy.decode==LSX_DSD_PROFILE_MASTERING_V2?"mastering":"conservative");
   fprintf(fp,", \"encode\": ");
-  json_string(fp,lsx_dsd_encode_name(spec->policy.encode));
+  /* Preserve the historical policy label for the exact v3 mastering IDs.
+   * Their internal SDM8 selector still pins v3 if the default changes. */
+  json_string(fp,lsx_dsd_encode_name(spec->policy.encode==LSX_DSD_ENCODE_SDM8 &&
+      spec->policy.encode_pinned_native_hz?LSX_DSD_ENCODE_MASTERING:spec->policy.encode));
   if (is_sdm12(p))
     fprintf(fp,", \"sdm12_workers_requested\": %u",spec->policy.sdm12_workers);
   fprintf(fp,", \"level\": ");
@@ -956,7 +960,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
       json_string(fp,enc->certificate_sha256);
       if (enc->sdm12)
-        fputs(", \"sdm12_release_qualification\": \"pending-target-host-and-owner-acceptance\"",fp);
+        fputs(", \"sdm12_release_qualification\": \"" LSX_SDM12_RELEASE_QUALIFICATION "\"",fp);
     }
   }
   fputs("},\n",fp);

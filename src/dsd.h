@@ -46,6 +46,16 @@ typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1,
  * The profile's DSP data is separate; use the generated ID and rate there. */
 #define LSX_DSD_ADDITIONAL_ENCODERS(X) \
   X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400)
+/* One row per alias for help and parsing, plus additional rate rows in
+ * dsd.c for aliases that select more than one immutable profile. */
+#define LSX_DSD_SDM8_NAME "sdm8"
+#define LSX_DSD_BASE_ENCODERS(X) \
+  X(MASTERING, "mastering", NULL, 0) \
+  X(MASTERING, "default", NULL, 0) \
+  X(SDM8, LSX_DSD_SDM8_NAME, LSX_DSD_V3_DSD64_ID, 2822400)
+#define LSX_DSD_HELP_ROW(key, name, id, hz) name "|"
+#define LSX_DSD_ENCODE_HELP LSX_DSD_BASE_ENCODERS(LSX_DSD_HELP_ROW) \
+  LSX_DSD_ADDITIONAL_ENCODERS(LSX_DSD_HELP_ROW) "encode.<profile>.vN.dsdNNN"
 #define LSX_ENCODE_ENUM(key, name, id, hz) LSX_DSD_ENCODE_##key,
 typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
   LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_ENUM)
@@ -57,6 +67,7 @@ typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
 LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_DECL)
 #undef LSX_ENCODE_DECL
 #define LSX_SDM12_DEFAULT_WORKERS 3u
+#define LSX_SDM12_RELEASE_QUALIFICATION "pending-target-host-and-owner-acceptance"
 typedef enum {LSX_DSD_LEVEL_PRESERVE, LSX_DSD_LEVEL_SACD} lsx_dsd_level;
 typedef enum {LSX_DSD_CLIP_WARN, LSX_DSD_CLIP_ERROR} lsx_dsd_clip;
 typedef enum {LSX_DSD_HEADROOM_NONE, LSX_DSD_HEADROOM_FIXED,
@@ -175,7 +186,7 @@ typedef struct {
   double decoder_pass_hz, decoder_stop_hz, decoder_intermediate_hz;
   double effective_bandwidth_hz, decoder_gain, dsd_amplitude_per_pcm_unit;
   double modulator_input_scale;
-  uint32_t native_output_hz;
+  uint32_t native_output_hz, encoder_native_hz;
   int input_decode_count, graph_decode_count, encode_count, dop_count;
   int trim_native_seek, layout_identity_preserved;
   int executable, needs_unimplemented_dsp;

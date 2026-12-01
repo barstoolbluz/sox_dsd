@@ -36,7 +36,7 @@ struct lsx_sdm12_stream {
 #ifdef BEAM12_X86_BACKENDS
 /* The kernel assigns workers to distinct entries of its calling thread's
  * affinity mask. Use a single representative per physical core, then
- * allocate disjoint equal-sized groups to all channel flows. If topology
+ * allocate disjoint equal-sized groups to concurrent channel flows. If topology
  * cannot be read, use serial operation rather than silently share cores. */
 static int core_identity(int cpu, int *first)
 {
@@ -62,7 +62,7 @@ static void allocate_cores(lsx_sdm12_stream *p,unsigned channel,unsigned channel
     if (!CPU_ISSET(core,&seen)) {CPU_SET(core,&seen);cpus[n++]=c;}
   }
   per=n/channels;
-  if (per<=p->requested) p->allocation_reason="too few permitted physical cores per channel";
+  if (per<=p->requested) p->allocation_reason="creator-thread affinity permits too few physical cores per concurrent channel (possibly OpenMP binding)";
   if (per>p->requested+1) per=p->requested+1;
   if (per<2) return;
   for (i=0;i<per;++i) CPU_SET(cpus[channel*per+i],&p->mask);

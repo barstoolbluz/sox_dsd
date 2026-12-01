@@ -1502,8 +1502,10 @@ option uses the planned reference, forces 0.5, or forces 1.0 respectively
 (native amplitude per PCM unit). SDM-12 retains its +/\-0.5 envelope.
 .TP
 .B \-\-sdm12\-workers 0|1|2|3
-Request speculative workers per SDM-12 channel (default 3, four physical
-cores including the encoder thread, eight for concurrent stereo).
+Request speculative workers per SDM-12 channel (default 3). The full
+request needs four physical cores including the encoder thread in serial
+channel mode, or four per channel in concurrent mode (eight for stereo,
+24 for six channels).
 Fewer permitted physical cores, unavailable SIMD, or runtime binding
 may reduce the actual count. At default verbosity, one warning per
 affected channel reports the requested count, the minimum effective
@@ -1543,36 +1545,40 @@ mode applies a factor of two (+6.0206 dB).  Neither normalizes audio.
 .B \-\-dsd\-clip warn|error
 Choose warning and clipping (default), or fatal rejection, for
 reconstructed PCM graph-boundary overshoots and interpolated PCM-to-DSD
-modulator input overshoots.  In warning mode, the mastering encoder
-applies a fixed 0.9 linear gain (-0.91515 dB) at every DSD rate before
-clamping residual interpolated peaks above 0.45.  Clipped native samples are
-counted and warned about.  The default cut protects normal PCM from
-hard-clipping at the lowered ceiling but changes level even on quiet
-programmes.  This is a constant linear attenuation, not a time-varying
-limiter; it is a tested operational measure, not a proof of indefinite
-modulator stability.  Nonfinite samples and modulator-state guard
-violations remain fatal in either mode.
+modulator input overshoots.  In warning mode, the default mastering
+encoders apply a fixed 0.9 linear gain (-0.91515 dB) before clamping
+residual interpolated peaks above 0.45.  The default cut protects normal
+PCM from hard-clipping at the lowered ceiling but changes level even on
+quiet programmes.  This is a constant linear attenuation, not a
+time-varying limiter; it is a tested operational measure, not a proof of
+indefinite modulator stability.  SDM-12 instead uses unity gain and a
+0.5 ceiling.  Clipped native samples are counted and warned about.
+Nonfinite samples and modulator-state guard violations remain fatal in
+either mode.
 .TP
 .B \-\-headroom DB
 For PCM-to-DSD encoding, cut the level by the specified nonnegative
 decibel amount (0 through 120), at the interpolated modulator input.
 For example,
 .B --headroom 2
-cuts exactly 2 dB.  Explicit fixed headroom replaces the default
-0.91515 dB attenuation rather than adding to it.
+cuts exactly 2 dB.  For the default mastering encoders in warning mode,
+explicit fixed headroom replaces the default 0.91515 dB attenuation rather
+than adding to it.
 .B --headroom 0
 requests unity gain and may therefore change output compared to the
 implicit default.  A cut below 0.91515 dB may clip the loudest peaks at
-the 0.45 ceiling, with a warning.  This is not normalization and never changes
-input files.  It is not available for PCM-only
-processing, bit-preserving DSD repacks, or low-level
+the 0.45 ceiling, with a warning.  SDM-12 uses unity gain by default
+and a 0.5 ceiling; explicit zero headroom leaves its gain unchanged.
+This is not normalization and never changes input files.  It is not
+available for PCM-only processing, bit-preserving DSD repacks, or low-level
 .B sdm
 modulation.
 .TP
 .B \-\-auto\-headroom
 Scan the full interpolated PCM-to-DSD signal (including the filter
 tail), then apply the smallest common attenuation that keeps all
-channels inside the 0.45 warning ceiling.  Does not amplify quiet inputs.
+channels inside the warning ceiling (0.45, or 0.5 for SDM-12).
+Does not amplify quiet inputs.
 The scan stores PCM-rate samples in a temporary file;
 expect two interpolation passes, extra disk I/O, and a delay before
 DSD output begins.  Works with non-seekable input such as pipes.

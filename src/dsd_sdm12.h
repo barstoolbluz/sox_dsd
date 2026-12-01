@@ -12,7 +12,8 @@
 #define LSX_SDM12_CONTROLLER_ID "dfeb6e98b0c31cb97e2a8792d25d15a64b21f87071e585a6fce9f0d1b745f647"
 typedef struct lsx_sdm12_stream lsx_sdm12_stream;
 /* scalar=1 is the portable reference; scalar=0 uses R16 dispatch.
- * channel and channels partition the creator's permitted physical cores. */
+ * channel and channels identify potentially concurrent streams; serial
+ * callers pass 0 and 1 to reuse the creator's permitted physical cores. */
 int lsx_sdm12_stream_create(unsigned controller, unsigned workers,
     unsigned channel, unsigned channels, int scalar, lsx_sdm12_stream **);
 void lsx_sdm12_stream_destroy(lsx_sdm12_stream *);

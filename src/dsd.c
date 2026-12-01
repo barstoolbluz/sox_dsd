@@ -263,10 +263,10 @@ static const struct {
   const char *name, *id;
   uint32_t hz;
 } encode_names[] = {
-  {LSX_DSD_ENCODE_MASTERING,"mastering",NULL,0},
-  {LSX_DSD_ENCODE_MASTERING,"default",NULL,0},
-  {LSX_DSD_ENCODE_SDM8,"sdm8",LSX_DSD_V3_DSD64_ID,2822400},
-  {LSX_DSD_ENCODE_SDM8,"sdm8",LSX_DSD_V3_DSD128_ID,5644800},
+#define LSX_BASE_ROW(key, name, id, hz) {LSX_DSD_ENCODE_##key,name,id,hz},
+  LSX_DSD_BASE_ENCODERS(LSX_BASE_ROW)
+#undef LSX_BASE_ROW
+  {LSX_DSD_ENCODE_SDM8,LSX_DSD_SDM8_NAME,LSX_DSD_V3_DSD128_ID,5644800},
 #define LSX_ENCODE_ROW(key, name, id, hz) \
   {LSX_DSD_ENCODE_##key,name,lsx_dsd_encode_id_##key,LSX_DSD_ENCODE_HZ_##key},
   LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_ROW)
@@ -476,7 +476,7 @@ const sox_effect_handler_t *lsx_dsdpcm_effect_fn(void)
 }
 const sox_effect_handler_t *lsx_pcmdsd_effect_fn(void)
 {
-  static sox_effect_handler_t h={"pcmdsd", "[-p default|sdm8|sdm12|mastering|encode.<profile>.vN.dsdNNN] [--reference auto|pcm|dsd] rate",
+  static sox_effect_handler_t h={"pcmdsd", "[-p " LSX_DSD_ENCODE_HELP "] [--reference auto|pcm|dsd] rate",
     SOX_EFF_RATE | SOX_EFF_PREC, dsd_getopts, lsx_pcmdsd_start,
     lsx_pcmdsd_flow, lsx_pcmdsd_drain, lsx_pcmdsd_stop, NULL, sizeof(lsx_pcmdsd_private), NULL, NULL, NULL};
   return &h;

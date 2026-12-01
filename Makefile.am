@@ -867,6 +867,7 @@ check-dsd-sdm12: all
 	"$(abs_builddir)/test/dsd_test_sdm12_start_failure$(EXEEXT)"
 	"$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --negative
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_cli.py" --sox "$(abs_builddir)/src/sox"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_correction.py" --sox "$(abs_builddir)/src/sox"
 
 # Explicit qualification against the unchanged audit-corrected archive.
 # Requires NumPy 2.3.5; the oracle and historical evidence are not build inputs.
@@ -882,7 +883,7 @@ check-dsd-sdm12-reference: check-dsd-sdm12
 	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_machine.py
 	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_coverage.py
 
-EXTRA_DIST += tests/dsd/test_sdm12_cli.py tests/dsd/test_sdm12_reference.py \
+EXTRA_DIST += tests/dsd/test_sdm12_cli.py tests/dsd/test_sdm12_correction.py tests/dsd/test_sdm12_reference.py \
   tests/dsd/test_sdm12_replay.py tests/dsd/measure_sdm12_bands.py \
   tests/dsd/benchmark_sdm12_integration.py tests/dsd/benchmark_sdm12_native_adapter.py \
   tests/dsd/benchmark_sdm12_worker_cost.py \

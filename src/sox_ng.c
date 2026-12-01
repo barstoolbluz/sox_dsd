@@ -3394,8 +3394,9 @@ static void display_dsd_help(void)
        "Automatic decoding uses qualified mastering v2 filters. For advanced\n"
        "controls: --decode PROFILE, --encode PROFILE, --dsd-bandwidth adapt|strict,\n"
        "--dsd-level preserve|sacd, --dsd-clip warn|error, --dsd-mode auto|native.\n"
-       "--encode default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
-       "--encode sdm12 selects the R16 SDM-12 at DSD64; --sdm12-workers 0..3 per channel (default 3).\n"
+       "--encode " LSX_DSD_ENCODE_HELP "\n"
+       "Default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
+       "SDM-12 (R16) at DSD64: --sdm12-workers 0..3 per channel (default 3).\n"
        "Legacy sdm -f sdm-8 is a separate low-level effect.\n"
        "Use --help-effect dsdpcm or pcmdsd for explicit effects.\n"
        "DoP carrier rate = DSD bit clock / 16; no resampling or PCM effects.\n"
@@ -3437,9 +3438,9 @@ static void usage(void)
 "--sdm-guard on|off       Fail-closed legacy 1-bit modulator check; costs CPU (default off)",
 "--decode mastering|conservative|wideband|decode.mastering.vN.dsdNNN",
 "                         DSD reconstruction profile (default mastering v2; conservative is v1)",
-"--encode default|sdm8|sdm12|mastering|encode.<profile>.vN.dsdNNN  DSD modulation profile",
+"--encode " LSX_DSD_ENCODE_HELP "  DSD modulation profile",
 "--sdm12-workers 0|1|2|3  Speculative workers per SDM-12 channel (default 3)",
-"                         Up to 4 physical cores/channel; shortfall warns, encoding continues",
+"                         Up to 4 physical cores per concurrent channel; shortfall warns, encoding continues",
 "                         Mastering encoding is active for native DSD64 to DSD1024; guards remain enforced",
 "--dsd-level preserve|sacd  Decoder level convention",
 "--dsd-clip warn|error    Warn/clip interpolated DSD overs (default) or refuse",

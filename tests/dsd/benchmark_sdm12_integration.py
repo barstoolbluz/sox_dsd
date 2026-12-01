@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import resource
+import re
 import statistics
 import struct
 import subprocess
@@ -48,6 +49,23 @@ def write_atomic(path, data):
     tmp.replace(path)
 
 
+def binary_linkage(path):
+    """ELF metadata is authoritative even when the system ldd cannot load it."""
+    env = {**os.environ, 'LC_ALL': 'C'}
+    program = subprocess.run(['readelf', '-lW', str(path)], capture_output=True, text=True, check=True, env=env).stdout
+    dynamic = subprocess.run(['readelf', '-dW', str(path)], capture_output=True, text=True, check=True, env=env).stdout
+    interpreter = re.search(r'\[Requesting program interpreter: ([^\]]+)\]', program)
+    tags = {tag: re.findall(r'\(' + tag + r'\)[^\n]*?\[([^\]]*)\]', dynamic)
+            for tag in ('NEEDED', 'RUNPATH', 'RPATH')}
+    try:
+        p = subprocess.run(['ldd', str(path)], capture_output=True, text=True, check=False)
+        ldd = dict(ldd=p.stdout, ldd_stderr=p.stderr, ldd_returncode=p.returncode)
+    except OSError as exc:
+        ldd = dict(ldd='', ldd_stderr=str(exc), ldd_returncode=None)
+    return dict(program_interpreter=interpreter.group(1) if interpreter else None,
+                dt_needed=tags['NEEDED'], runpath=tags['RUNPATH'], rpath=tags['RPATH'], **ldd)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--gcc-sox', type=Path, required=True)
@@ -74,10 +92,10 @@ def main():
            'OMP_PROC_BIND':'FALSE', 'OMP_WAIT_POLICY':'PASSIVE'}
     for name in ('SOX_DSD_SDM12_BACKEND', 'GOMP_CPU_AFFINITY', 'KMP_AFFINITY', 'OMP_PLACES'):
         env.pop(name, None)
-    links = {k: subprocess.run(['ldd', str(v)], capture_output=True, text=True, check=True).stdout
-             for k, v in binaries.items()}
-    if 'libgomp' not in links['gcc'] or 'libomp' not in links['clang']:
-        ap.error('expected GCC libgomp and Clang libomp dynamic runtimes; verify the build recipe')
+    links = {k: binary_linkage(v) for k, v in binaries.items()}
+    if not all(any(lib.startswith(prefix) for lib in links[k]['dt_needed'])
+               for k, prefix in (('gcc', 'libgomp.so'), ('clang', 'libomp.so'))):
+        ap.error('expected GCC libgomp and Clang libomp DT_NEEDED entries; verify the build recipe')
     fs = 44100
     n = fs*a.seconds
     data = dict(scope='end-to-end stereo WAV to DSF: SRC, FIR, modulation, packing, I/O and process lifecycle',
@@ -85,7 +103,7 @@ def main():
                 cpu_model=next((v.split(':',1)[1].strip() for v in Path('/proc/cpuinfo').read_text().splitlines() if v.startswith('model name')),None),
                 affinity=a.cpus, physical_topology=topology,
                 cpu_quota=Path('/sys/fs/cgroup/cpu.max').read_text().strip() if Path('/sys/fs/cgroup/cpu.max').exists() else None,
-                builds={k: dict(binary=str(v), sha256=digest(v), ldd=links[k],
+                builds={k: dict(binary=str(v), sha256=digest(v), **links[k],
                                 version=subprocess.run([str(v),'--version'], capture_output=True, text=True, check=True).stdout.strip())
                         for k,v in binaries.items()},
                 openmp_environment={k:env[k] for k in ('OMP_NUM_THREADS','OMP_DYNAMIC','OMP_PROC_BIND','OMP_WAIT_POLICY')},

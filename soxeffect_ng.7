@@ -3738,8 +3738,9 @@ not selectable for production.
 .SP
 The global
 .B \-\-sdm12\-workers 0|1|2|3
-requests speculative workers per SDM-12 channel (default 3). This costs
-up to four physical cores per channel, eight for concurrent stereo.
+requests speculative workers per SDM-12 channel (default 3). The full
+request needs four physical cores in serial channel mode, or four per
+channel in concurrent mode (eight for stereo, 24 for six channels).
 At default verbosity a shortfall warns once per affected channel with
 requested and minimum effective counts for calls committing at least
 4096 samples, excluding short tails, and the cause when known.

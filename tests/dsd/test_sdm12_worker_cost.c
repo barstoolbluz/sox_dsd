@@ -78,7 +78,20 @@ int main(int argc,char **argv)
   errno=0;v=strtoul(argv[2],&end,10);if(errno||end==argv[2]||*end||v>3)goto usage;w=(unsigned)v;
   errno=0;v=strtoul(argv[3],&end,10);if(errno||end==argv[3]||*end||!v||v>1000000)goto usage;blocks=(unsigned)v;
   if(sched_getaffinity(0,sizeof(mask),&mask))return 1;
-  for(c=0;c<CPU_SETSIZE&&ncpu<4;++c)if(CPU_ISSET(c,&mask))cpus[ncpu++]=c;
+  {
+    cpu_set_t seen;CPU_ZERO(&seen);
+    for(c=0;c<CPU_SETSIZE;++c)if(CPU_ISSET(c,&mask)) {
+      char path[128];FILE *f;int core,parsed;
+      snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",c);
+      f=fopen(path,"r");
+      if(!f){fprintf(stderr,"cannot read physical-core topology for CPU %d\n",c);return 2;}
+      parsed=fscanf(f,"%d",&core);fclose(f);
+      if(parsed!=1||core<0||core>=CPU_SETSIZE){fprintf(stderr,"invalid physical-core topology for CPU %d\n",c);return 2;}
+      if(CPU_ISSET(core,&seen)){fprintf(stderr,"affinity includes SMT siblings (CPU %d)\n",c);return 2;}
+      CPU_SET(core,&seen);
+      if(ncpu<4)cpus[ncpu++]=c;
+    }
+  }
   if(ncpu<w+1){fprintf(stderr,"provide at least workers+1 distinct physical cores\n");return 2;}
   if(!control && lsx_sdm12_stream_create(LSX_SDM12_CONTROLLER,w,0,1,0,&p))goto done;
   start=now();

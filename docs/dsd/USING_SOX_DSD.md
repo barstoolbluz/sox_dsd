@@ -259,7 +259,8 @@ The existing default profiles retain their 0.9 gain and 0.45 ceiling.
 
 `--sdm12-workers 0|1|2|3` requests speculative workers **per channel**, in
 addition to its encoder thread. The default is three. Three workers require
-four eligible physical cores per channel; simultaneous stereo needs eight.
+four eligible physical cores in total with serial channel flows; concurrent
+flows need four per channel (eight for stereo, 24 for six channels).
 With insufficient permitted cores or without a supported backend, fewer or
 zero workers may run. One warning per affected channel gives requested and
 minimum effective workers over calls committing at least 4096 samples, with
