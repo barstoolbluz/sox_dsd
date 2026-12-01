@@ -80,6 +80,17 @@ AM3_SOURCE_PINS = {'configure.ac': ('12ee61e184644cb274f1e4f53b70a7f644038c18c68
                   '1b72fbb72630d8c9799738491e35630924421ce8eaf4d97bec0067493de43e71'),
  'src/sox_ng.c': ('1d602fa14fd94845bad3040a41fc3b302dc777777e77dfe31a53e3bb2ba409bd',
                   '726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8')}
+# AM12: amendment 4 replaces the AM9 post-port identity of these files.
+AMENDMENT4 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_4_2026-12-01.md'
+AMENDMENT4_SHA256 = 'daf73f2d84a4846e794f1b1d79e3ef8a2e72da1fa2ddc5a6f98f3b45b901ad88'
+AM4_SOURCE_PINS = {'src/dsd_f64.c': ('1a7c7503addff79f613484dac73d17953bd77ed9ff791f9a5452727d69781bb0',
+                   '2099bdcc891a34b4f5b1e11c5bf187c6a12127d0f11c7435e011ab12907ba04e'),
+ 'src/dsd_f64.h': ('1c4b79b4aa8320fd236c7e0ed9b930402255d9bcd50762d134ea9b9bf506992d',
+                   '626e24f1b5611cf8a24656d4ec775f4e4fcdeffc8525af33023b02941c9aa247'),
+ 'src/effects_i_dsp.c': ('5dd57d49af33b36a27125e832ab992d9772893317cc71010410a95f76361c52d',
+                         'a2191a5c0de6a3d84aa64876f990fd95d196e2663bf2cfc863676043a8450546'),
+ 'src/sox_ng.c': ('726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8',
+                  '42417ee07e53142d5389bdd3ee04a8a6997ab9feb05bd37a3a468d39ba7e6b06')}
 AM3_FROZEN = {'src/sdm12/predictive/beam12.c': 'b459ac648b36703d9b22bd1b3ffe72be2d5908cda905b89ee70a4ba4b3bbb12f',
  'src/sdm12/predictive/beam12.h': 'aeaedb7b06413633c47c6f8d9f068b1139537a894192d004774cfe2606460644',
  'src/sdm12/r16/asm_hot.h': 'd23cb0db76ee795548e9f5e25c87a51192ccc2435f10912d631848729c2ba927',
@@ -119,12 +130,18 @@ def digest(data: bytes) -> str:
 
 def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None) -> dict:
     before, after = AM3_SOURCE_PINS[path]
+    amendments = ['AM7', 'AM8', 'AM9']
+    if path in AM4_SOURCE_PINS:
+        am3_after, after = AM4_SOURCE_PINS[path]
+        if am3_after != AM3_SOURCE_PINS[path][1]:
+            raise AssertionError(f'AM12 does not start from the AM9 identity: {path}')
+        amendments += ['AM11', 'AM12']
     if predecessor is not None and digest(predecessor) != before:
         raise AssertionError(f'AM3 predecessor mismatch: {path}')
     if digest(raw) != after:
         raise AssertionError(f'UNAUTHORIZED AM3 SOURCE CHANGE: {path}')
     return {'path': path, 'sha256': after, 'pre_port_sha256': before,
-            'authorized_owner_amendments': ['AM7', 'AM8', 'AM9']}
+            'authorized_owner_amendments': amendments}
 
 
 def validate_am3_sources(source: Path) -> list[dict]:
@@ -173,7 +190,8 @@ def owner_approvals() -> dict:
     if (digest(AMENDMENT.read_bytes()) != AMENDMENT_SHA256 or
         digest(AMENDMENT2.read_bytes()) != AMENDMENT2_SHA256 or
         digest(RECORD.read_bytes()) != RECORD_SHA256 or
-        digest(AMENDMENT3.read_bytes()) != AMENDMENT3_SHA256):
+        digest(AMENDMENT3.read_bytes()) != AMENDMENT3_SHA256 or
+        digest(AMENDMENT4.read_bytes()) != AMENDMENT4_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -210,7 +228,8 @@ def owner_approvals() -> dict:
             'AM2': 'CORE-MATH D6 include and fixed-headroom expression',
             'AM5': 'high-rate evidence comments only in pcmdsd.c',
             'AM6': 'sealed reference folder, source identities and approved scope',
-            'AM7-AM10': 'commission-authorized port scope; signature recorded in Amendment 3'}
+            'AM7-AM10': 'commission-authorized port scope; signature recorded in Amendment 3',
+            'AM11-AM12': 'binary64 route follow-ups; signature recorded in Amendment 4'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:

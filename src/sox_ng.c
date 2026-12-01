@@ -4569,6 +4569,47 @@ static int dsd_p07_same_model(const lsx_dsd_f64_encoder *encoder,
   return 1;
 }
 
+/* The binary64 routes report a failed composite by status only. Name the
+ * first failed channel and its cause, as the legacy pcmdsd effect does
+ * (src/pcmdsd.c effect_failure). Prints nothing if no channel latched. */
+static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
+{
+  static const char *const failures[]={"none","nonfinite input",
+    "interpolation overload","nonfinite modulator state","state guard exceeded",
+    "stream error","SDM-12 encoder failure"};
+  static const char *const reasons[]={"ok","argument","floating-point environment",
+    "input domain","state","search exhaustion","invariant breach"};
+  unsigned i;
+  for (i=0;e && i<e->channels;i++) {
+    const lsx_pcmdsd *core=lsx_dsd_f64_encode_channel(e,i);
+    lsx_pcmdsd_report r={0};
+    unsigned f;
+    if (!core || lsx_pcmdsd_report_get(core,&r)!=SOX_DSD_OK ||
+        r.failure==LSX_PCMDSD_NO_ERROR)continue;
+    f=(unsigned)r.failure;
+    if (r.failure==LSX_PCMDSD_SDM12_FAILURE) {
+      unsigned s=(unsigned)r.sdm12_status;
+      lsx_fail("native %s: SDM-12 %s (R16 status %u) at native frame %" PRIu64
+          ", channel %u; output block discarded",kind,s<array_length(reasons)?reasons[s]:"unknown failure",
+          s,r.first_bad_frame,i);
+    } else if (r.failure==LSX_PCMDSD_INTERPOLATION_OVERLOAD) {
+      lsx_fail("native %s: %s (failure %u) at native frame %" PRIu64
+          ", channel %u, coordinate %u, value %.17g, observed peak %.17g; "
+          "minimum explicit attenuation %.9g dB (lower bound from first "
+          "overloaded sample; later peaks may require more); output block discarded",
+          kind,failures[f],f,r.first_bad_frame,i,r.coordinate,
+          r.failure_value,r.peak,r.minimum_attenuation_db);
+    } else {
+      lsx_fail("native %s: %s (failure %u) at native frame %" PRIu64
+          ", channel %u, coordinate %u, value %.17g, observed peak %.17g; "
+          "no attenuation estimate for this failure; output block discarded",
+          kind,f<array_length(failures)?failures[f]:"unknown failure",f,
+          r.first_bad_frame,i,r.coordinate,r.failure_value,r.peak);
+    }
+    return;
+  }
+}
+
 static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     lsx_dsd_f64_encoder *encoder,double *pcm,sox_sample_t *bits,
     uint64_t *written,const char *kind)
@@ -4597,7 +4638,8 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
       sox_dsd_status_t st=lsx_dsd_f64_encode_process(encoder,
           pcm+consumed*encoder->channels,&taken,bits,&made);
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {
-        lsx_fail("native %s: replay DSP failed (%d)",kind,(int)st);return 0;
+        lsx_fail("native %s: replay DSP failed (%d)",kind,(int)st);
+        dsd_f64_fail_detail(kind,encoder);return 0;
       }
       if (made) {
         n=sox_write(ofile->ft,bits,made*encoder->channels);
@@ -4633,7 +4675,8 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     }
     st=lsx_dsd_f64_encode_finish(encoder,bits,&made);
     if (st!=SOX_DSD_DONE && st!=SOX_DSD_NEED_OUTPUT) {
-      lsx_fail("native %s: replay EOF drain failed (%d)",kind,(int)st);return 0;
+      lsx_fail("native %s: replay EOF drain failed (%d)",kind,(int)st);
+      dsd_f64_fail_detail(kind,encoder);return 0;
     }
     if (made) {
       n=sox_write(ofile->ft,bits,made*encoder->channels);
@@ -4787,8 +4830,16 @@ static int dsd_run_native_encode(void)
   }
   if (dsd_policy.headroom==LSX_DSD_HEADROOM_FIXED)
     headroom=dsd_coremath_gain_from_db(-dsd_policy.headroom_db);
-  else if (!auto_headroom && dsd_policy.clip==LSX_DSD_CLIP_WARN)
-    headroom=lsx_pcmdsd_default_warn_gain(native_hz);
+  else if (!auto_headroom && dsd_policy.clip==LSX_DSD_CLIP_WARN) {
+    /* The selected profile's ceiling, as the legacy pcmdsd effect uses. */
+    const lsx_pcmdsd_profile *selected=
+        lsx_pcmdsd_profile_find_id(native_hz,plan->encoder_id);
+    if (!selected) {
+      lsx_fail("native PCM-to-DSD: selected encoder profile unavailable");
+      return rc;
+    }
+    headroom=lsx_pcmdsd_profile_clip_ceiling(selected)/.5;
+  }
   if (!isfinite(headroom) || headroom<=0. || headroom>1.) {
     lsx_fail("native PCM-to-DSD: invalid explicit headroom multiplier");
     return rc;
@@ -4920,6 +4971,7 @@ static int dsd_run_native_encode(void)
       if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native PCM-to-DSD: composite failure (%d) at source frame %" PRIu64,
             (int)status,encoder.source_frames);
+        dsd_f64_fail_detail("PCM-to-DSD",&encoder);
         goto done;
       }
       if (produced) {
@@ -4975,6 +5027,7 @@ static int dsd_run_native_encode(void)
     status=lsx_dsd_f64_encode_finish(&encoder,bits,&produced);
     if (status!=SOX_DSD_NEED_OUTPUT && status!=SOX_DSD_DONE) {
       lsx_fail("native PCM-to-DSD: composite finish failure (%d)",(int)status);
+      dsd_f64_fail_detail("PCM-to-DSD",&encoder);
       goto done;
     }
     if (produced) {
@@ -5010,7 +5063,7 @@ static int dsd_run_native_encode(void)
     const char *backend=lsx_pcmdsd_kernel_name(core);
     gettimeofday(&scan_finished,NULL);
     if (lsx_dsd_f64_encode_scan_peak(&encoder,&measured_peak)!=SOX_DSD_OK ||
-        lsx_dsd_f64_headroom_gain(measured_peak,native_hz,&headroom)!=SOX_DSD_OK ||
+        lsx_dsd_f64_encode_headroom_gain(&encoder,measured_peak,&headroom)!=SOX_DSD_OK ||
         !profile || !backend ||
         strlen(profile->id)>=sizeof(scan_profile) ||
         strlen(backend)>=sizeof(scan_backend) ||
@@ -5226,8 +5279,16 @@ static int dsd_run_native_transcode(void)
   }
   if (dsd_policy.headroom==LSX_DSD_HEADROOM_FIXED)
     headroom=dsd_coremath_gain_from_db(-dsd_policy.headroom_db);
-  else if (!auto_headroom && dsd_policy.clip==LSX_DSD_CLIP_WARN)
-    headroom=lsx_pcmdsd_default_warn_gain(out_hz);
+  else if (!auto_headroom && dsd_policy.clip==LSX_DSD_CLIP_WARN) {
+    /* The selected profile's ceiling, as the legacy pcmdsd effect uses. */
+    const lsx_pcmdsd_profile *selected=
+        lsx_pcmdsd_profile_find_id(out_hz,plan->encoder_id);
+    if (!selected) {
+      lsx_fail("native DSD transcode: selected encoder profile unavailable");
+      goto cleanup;
+    }
+    headroom=lsx_pcmdsd_profile_clip_ceiling(selected)/.5;
+  }
   if (!isfinite(headroom) || headroom<=0. || headroom>1.) {
     lsx_fail("native DSD transcode: invalid headroom multiplier");goto cleanup;
   }
@@ -5345,6 +5406,7 @@ static int dsd_run_native_transcode(void)
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native DSD transcode: DSP failed (%d), input frame %" PRIu64,
             (int)st,pipeline.decoder.native_seen);
+        dsd_f64_fail_detail("DSD transcode",&pipeline.encoder);
         goto cleanup;
       }
       cursor+=taken;
@@ -5381,6 +5443,7 @@ static int dsd_run_native_transcode(void)
     st=lsx_dsd_f64_transcode_finish(&pipeline,bits,&produced);
     if (st!=SOX_DSD_DONE && st!=SOX_DSD_NEED_OUTPUT) {
       lsx_fail("native DSD transcode: decoder/encoder drain failed (%d)",(int)st);
+      dsd_f64_fail_detail("DSD transcode",&pipeline.encoder);
       goto cleanup;
     }
     if (produced) {
@@ -5422,7 +5485,7 @@ static int dsd_run_native_transcode(void)
     const char *backend=lsx_pcmdsd_kernel_name(core);
     gettimeofday(&scan_finished,NULL);
     if (lsx_dsd_f64_encode_scan_peak(&pipeline.encoder,&measured_peak)!=SOX_DSD_OK ||
-        lsx_dsd_f64_headroom_gain(measured_peak,out_hz,&headroom)!=SOX_DSD_OK ||
+        lsx_dsd_f64_encode_headroom_gain(&pipeline.encoder,measured_peak,&headroom)!=SOX_DSD_OK ||
         !profile || !backend ||
         strlen(profile->id)>=sizeof(scan_profile) ||
         strlen(backend)>=sizeof(scan_backend) ||

@@ -207,13 +207,11 @@ static void fft_cache_lock_clear(void)
 #define fft_cache_lock_clear() (void)0
 #endif
 
+/* The sox_dsd_* API may already have built the cache before sox_init();
+ * it stays valid, so keep it. */
 void init_fft_cache(void)
 {
-  assert(lsx_fft_br == NULL);
-  assert(lsx_fft_sc == NULL);
-  assert(lsx_fft_sc_f == NULL);
   fft_cache_lock_ready();
-  fft_len = 0;
 }
 
 void clear_fft_cache(void)

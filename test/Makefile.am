@@ -105,6 +105,11 @@ dsd_test_p07_reference_SOURCES = ../tests/dsd/test_p07_reference.c
 dsd_test_p07_reference_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_p07_reference_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
 
+EXTRA_PROGRAMS += dsd_test_fft_cache_init
+dsd_test_fft_cache_init_SOURCES = ../tests/dsd/test_fft_cache_init.c
+dsd_test_fft_cache_init_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_fft_cache_init_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
+
 # P15 source-bound stage coefficients/clock dump (test-only; no production API).
 EXTRA_PROGRAMS += dsd_test_p15_src_stage_export
 dsd_test_p15_src_stage_export_SOURCES = ../tests/dsd/test_p15_src_stage_export.c

@@ -955,7 +955,8 @@ EXTRA_DIST += tests/pcm64/qualification/build_context.py
 DSD112_RESULTS ?= $(abs_top_builddir)/.dsd-112-check-results
 .PHONY: check-dsd-112
 check-dsd-112: all
-	$(MAKE) -C test dsd_test_p07_reference dsd_test_p10 dsd_test_p17 dsd_test_p15_src_stage_export
+	$(MAKE) -C test dsd_test_p07_reference dsd_test_p10 dsd_test_p17 dsd_test_p15_src_stage_export dsd_test_fft_cache_init
+	'$(abs_top_builddir)/test/dsd_test_fft_cache_init'
 	OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python3 '$(abs_top_srcdir)/tests/dsd/checks/test_passband_112.py' --sox '$(abs_top_builddir)/src/sox$(EXEEXT)' --results '$(DSD112_RESULTS)/cli-passband.json'
 	OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python3 '$(abs_top_srcdir)/tests/dsd/generators/generate_112_passbands.py' --check
 	OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python3 '$(abs_top_srcdir)/tests/dsd/qualification/certify_112_passbands.py' --grid 8192 --output '$(DSD112_RESULTS)/filter-response.json'
@@ -1058,4 +1059,6 @@ EXTRA_DIST += tests/dsd/test_sdm12_cli.py tests/dsd/test_sdm12_correction.py tes
 
 EXTRA_DIST += tests/dsd/test_sdm12_binary64.py \
   docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_2_2026-11-22.md \
-  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_3_2026-12-01.md
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_3_2026-12-01.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_4_2026-12-01.md \
+  tests/dsd/test_fft_cache_init.c

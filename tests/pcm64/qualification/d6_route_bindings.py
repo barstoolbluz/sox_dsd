@@ -82,7 +82,9 @@ def verify(sources):
             assignments = re.findall(r'\bheadroom\s*=(?!=)\s*([^;]+);', body)
             if (len(assignments) != 3 or
                 sum('dsd_coremath_gain_from_db' in x for x in assignments) != 1 or
-                sum('lsx_pcmdsd_default_warn_gain' in x for x in assignments) != 1):
+                # AM11: warn-mode gain from the selected profile's ceiling.
+                sum(re.fullmatch(r'lsx_pcmdsd_profile_clip_ceiling\(selected\)\s*/\s*\.5',
+                                 x.strip()) is not None for x in assignments) != 1):
                 raise AssertionError(f'D6 {name}: unexpected headroom overwrite')
         if name == 'gain_effect':
             if len(re.findall(r'p->fixed_gain\s*=(?!=)', body)) != 1:

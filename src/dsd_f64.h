@@ -90,7 +90,11 @@ sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
 /* Run the identical frontend without one-bit generation, including EOF. */
 sox_dsd_status_t lsx_dsd_f64_encode_scan_begin(lsx_dsd_f64_encoder *);
 sox_dsd_status_t lsx_dsd_f64_encode_scan_peak(const lsx_dsd_f64_encoder *,double *);
+/* AUTO headroom gain for a measured peak, against the clip ceiling of the
+ * rate's default profile, or of the profile the encoder runs. */
 sox_dsd_status_t lsx_dsd_f64_headroom_gain(double,uint32_t,double *);
+sox_dsd_status_t lsx_dsd_f64_encode_headroom_gain(const lsx_dsd_f64_encoder *,
+    double,double *);
 const lsx_pcmdsd *lsx_dsd_f64_encode_channel(const lsx_dsd_f64_encoder *,
     unsigned channel);
 /* Test-only admission instrumentation, never enabled in normal encoding. */

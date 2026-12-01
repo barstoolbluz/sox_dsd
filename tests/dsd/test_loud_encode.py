@@ -183,6 +183,15 @@ def main():
             assert declined(run(sox, '--dsd-clip', 'error', hot, '-r', rate,
                                 output), 'strict').returncode == 2
             assert not output.exists(), 'failed strict conversion left a partial file'
+            if native in (64, 128):
+                # The binary64 route names the failed channel and cause, as
+                # the legacy route does.
+                refused = declined(run(sox, '--precision', '64', '--dsd-clip', 'error',
+                                       hot, '-r', rate, output), 'binary64 strict')
+                assert refused.returncode == 2
+                assert b'native PCM-to-DSD: interpolation overload (failure 2) at native frame' in refused.stderr, refused.stderr
+                assert b', channel 0,' in refused.stderr, refused.stderr
+                assert not output.exists(), 'failed binary64 strict conversion left a partial file'
 
             accepted(run(sox, '--report', report, '--headroom', str(fixed_db),
                          hot, '-r', rate, output), 'fixed headroom')

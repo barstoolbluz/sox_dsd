@@ -402,19 +402,38 @@ sox_dsd_status_t lsx_dsd_f64_encode_scan_peak(const lsx_dsd_f64_encoder *e,
   *peak=maximum;
   return SOX_DSD_OK;
 }
-sox_dsd_status_t lsx_dsd_f64_headroom_gain(double peak,uint32_t native_hz,
-    double *gain)
+static sox_dsd_status_t headroom_gain(double peak,
+    const lsx_pcmdsd_profile *profile,double *gain)
 {
   double ceiling,attenuation;
-  if (!gain || !isfinite(peak) || peak<0. ||
-      (native_hz!=2822400u && native_hz!=5644800u))
+  if (!gain || !profile || !isfinite(peak) || peak<0. ||
+      (profile->native_hz!=2822400u && profile->native_hz!=5644800u))
     return SOX_DSD_BAD_ARGUMENT;
-  ceiling=lsx_pcmdsd_warn_clip_ceiling(native_hz);
+  ceiling=lsx_pcmdsd_profile_clip_ceiling(profile);
   attenuation=peak>ceiling?(ceiling*(1.-1e-12))/peak:1.;
   if (!isfinite(attenuation) || attenuation<=0. || attenuation>1.)
     return SOX_DSD_NUMERIC_ERROR;
   *gain=attenuation;
   return SOX_DSD_OK;
+}
+/* The rate's default profile. */
+sox_dsd_status_t lsx_dsd_f64_headroom_gain(double peak,uint32_t native_hz,
+    double *gain)
+{
+  return headroom_gain(peak,lsx_pcmdsd_profile_find(native_hz),gain);
+}
+/* The profile the encoder actually runs; every channel must agree. */
+sox_dsd_status_t lsx_dsd_f64_encode_headroom_gain(
+    const lsx_dsd_f64_encoder *e,double peak,double *gain)
+{
+  const lsx_pcmdsd_profile *profile;
+  unsigned i;
+  if (!e || !e->channels) return SOX_DSD_BAD_ARGUMENT;
+  profile=lsx_pcmdsd_profile_of(e->channel[0]);
+  for (i=1;i<e->channels;i++)
+    if (lsx_pcmdsd_profile_of(e->channel[i])!=profile)
+      return SOX_DSD_BAD_ARGUMENT;
+  return headroom_gain(peak,profile,gain);
 }
 
 const lsx_pcmdsd *lsx_dsd_f64_encode_channel(const lsx_dsd_f64_encoder *e,
