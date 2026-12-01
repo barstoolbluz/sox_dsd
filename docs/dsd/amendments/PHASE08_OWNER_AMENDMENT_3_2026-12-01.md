@@ -11,7 +11,7 @@ The signed decision record and Amendments 1 and 2 remain intact. This amendment 
 
 ## AM8. Shared native routes, worker policy and effect ownership
 
-- Both existing precision routes use the selected composite profile; native binary64 encode and transcode (including AUTO replay) retain the existing bounded serial channel coordinator and native binary64 PCM. No DSD256+ binary64 admission or default precision change. Preserve CORE-MATH gain, level, clip policy, decoder and existing shapers. Serial channels reuse permitted cores; concurrent legacy channels partition cores. Default three speculative workers, range zero through three; warn once per affected channel on eligible-call shortfall and continue.
+- Both existing precision routes use the selected composite profile; native binary64 encode and transcode (including AUTO replay) retain the existing bounded serial channel coordinator and native binary64 PCM. No DSD256+ binary64 admission or default precision change. Preserve CORE-MATH gain, level, clip policy, decoder and existing shapers. Serial channels reuse permitted cores; concurrent legacy channels partition cores. Default three speculative workers, range zero through three; warn once per affected channel on eligible-call shortfall and continue. An explicit worker request requires an SDM-12 encoder in the resolved graph; PCM-only routing must not bypass this validation (SDM12-B64-001).
 - Port the accepted R16 adapter, ISA-isolated build and the C11 partial-channel-start unwind fix. Frozen R16 code is the accepted series verbatim. Plan/report metadata for SDM-12 and selector diagnostics reflect the selected profile. Tests and documentation describe these changes only.
 
 ## AM9. Exact approved implementation scope for the guard
@@ -29,7 +29,7 @@ The following SHA-256 pairs pin the specific pre-port and proposed post-port pro
 | `src/effects.c` | `7bad4560e2bfe6aae26cefbc0a2f05092fbcc3c68bbd10ea1e6fb00a4962a9d6` | `1546d7fb59ff5d4285010972240eb06b0917f1bf39fafe15337eab7f5fdffd30` |
 | `src/pcmdsd.c` | `ad7cd100187a654c93afe048a7986122581fc6bcca400d28f612a55e93629753` | `60e0f3220e42a35b11e95beb4f66f5eff18fd520bf78ace00599a11e2d32fab0` |
 | `src/pcmdsd.h` | `ac5367ad6851004141c94a5f9d60c0d7c2f484e20deabd172ab2ba61d415e10e` | `1b72fbb72630d8c9799738491e35630924421ce8eaf4d97bec0067493de43e71` |
-| `src/sox_ng.c` | `1d602fa14fd94845bad3040a41fc3b302dc777777e77dfe31a53e3bb2ba409bd` | `7eb9d8036a963fa6e45dd0ace0579191001a97609868d419ee54e228ed81e1ad` |
+| `src/sox_ng.c` | `1d602fa14fd94845bad3040a41fc3b302dc777777e77dfe31a53e3bb2ba409bd` | `726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8` |
 | `src/Makefile.am` | `57eab6ddf584559c1f1513c08df73e53211ef77d41462e4de412240cedd04f50` | `ea40f096acf0f2add177526cfabc2df7843e50164bb5d19563e125ce3ab7a36d` |
 | `configure.ac` | `12ee61e184644cb274f1e4f53b70a7f644038c18c68bef006266e340a2d82107` | `6d50ccb5f9f803da9659f24255712402d3b1ae1038ad44d66f5c4e3ad62d9490` |
 | `src/dsd_sdm12.c` | `-` | `03b31a0432551295961dc713d7b6768ed5012cb56a4b8cd246e3bbcce38c4c48` |

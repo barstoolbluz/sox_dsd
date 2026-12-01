@@ -20,6 +20,42 @@ def require(value, why):
         raise AssertionError(why)
 
 
+def check_pcm_worker_admission(exe, source, directory):
+    """Explicit workers require an SDM-12 graph, even on PCM-only routes."""
+    diagnostic='--sdm12-workers requires the SDM-12 encoder'
+    sentinel=b'Existing destination must survive rejected routing.\n'
+    rows=[]
+    for precision in (None,'auto','32','64'):
+        opts=() if precision is None else ('--precision',precision)
+        for workers in range(4):
+            for existing in (False,True):
+                for plan_only in (False,True):
+                    label=f'{precision}-{workers}-{existing}-{plan_only}'
+                    dst=directory/f'pcm-worker-{label}.wav'
+                    if existing:
+                        dst.write_bytes(sentinel)
+                        before=dst.stat()
+                    p=subprocess.run([str(exe),*opts,
+                        *(('--plan',) if plan_only else ()),
+                        '--sdm12-workers',str(workers),str(source),str(dst)],
+                        capture_output=True,text=True,timeout=120)
+                    if existing and dst.exists():
+                        after=dst.stat()
+                        preserved=(dst.read_bytes()==sentinel and
+                            (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns)==
+                            (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns))
+                    else:
+                        preserved=not existing and not dst.exists()
+                    rows.append({'precision':precision or 'omitted','workers':workers,
+                        'plan_only':plan_only,'existing':existing,'exit':p.returncode,
+                        'destination_preserved':preserved,'stderr':p.stderr,
+                        'pass':p.returncode!=0 and diagnostic in p.stderr and preserved})
+    failures=[r for r in rows if not r['pass']]
+    require(not failures,('PCM-only worker admission',failures))
+    print(f'PASS PCM-only worker admission: {len(rows)} plan/execution and destination controls')
+    return rows
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--sox', type=Path, required=True)
@@ -40,6 +76,7 @@ def main():
         right=lambda i:.28*math.sin(i*2*math.pi*1531/44100)
         n=2051; frames=n*64
         wav(d/'st.wav',(left,right),n);wav(d/'l.wav',(left,),n);wav(d/'r.wav',(right,),n)
+        results['pcm_worker_admission']=check_pcm_worker_admission(exe,d/'l.wav',d)
         def encode(name,src='st.wav',flags=(),suffix='dsf',extra=None):
             path=d/f'{name}.{suffix}'; rep=d/f'{name}.json'
             run(*flags,'--report',rep,d/src,'-r','dsd64',path,extra=extra)
