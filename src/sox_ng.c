@@ -248,6 +248,7 @@ static lsx_dsd_policy dsd_policy = {
   /* Qualified mastering v2 applies to automatic and named mastering decode. */
   .decode=LSX_DSD_PROFILE_MASTERING_V2,
   .encode=LSX_DSD_ENCODE_MASTERING,
+  .sdm12_workers=LSX_SDM12_DEFAULT_WORKERS,
   .level=LSX_DSD_LEVEL_PRESERVE,
   .clip=LSX_DSD_CLIP_WARN,
   .headroom=LSX_DSD_HEADROOM_NONE,
@@ -3394,7 +3395,7 @@ static void display_dsd_help(void)
        "controls: --decode PROFILE, --encode PROFILE, --dsd-bandwidth adapt|strict,\n"
        "--dsd-level preserve|sacd, --dsd-clip warn|error, --dsd-mode auto|native.\n"
        "--encode default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
-       "--encode sdm12 selects the R16 SDM-12 at DSD64; --sdm12-workers 0..3 per channel.\n"
+       "--encode sdm12 selects the R16 SDM-12 at DSD64; --sdm12-workers 0..3 per channel (default 3).\n"
        "Legacy sdm -f sdm-8 is a separate low-level effect.\n"
        "Use --help-effect dsdpcm or pcmdsd for explicit effects.\n"
        "DoP carrier rate = DSD bit clock / 16; no resampling or PCM effects.\n"
@@ -3437,7 +3438,8 @@ static void usage(void)
 "--decode mastering|conservative|wideband|decode.mastering.vN.dsdNNN",
 "                         DSD reconstruction profile (default mastering v2; conservative is v1)",
 "--encode default|sdm8|sdm12|mastering|encode.<profile>.vN.dsdNNN  DSD modulation profile",
-"--sdm12-workers 0|1|2|3  Speculative workers per SDM-12 channel (default 0)",
+"--sdm12-workers 0|1|2|3  Speculative workers per SDM-12 channel (default 3)",
+"                         Up to 4 physical cores/channel; shortfall warns, encoding continues",
 "                         Mastering encoding is active for native DSD64 to DSD1024; guards remain enforced",
 "--dsd-level preserve|sacd  Decoder level convention",
 "--dsd-clip warn|error    Warn/clip interpolated DSD overs (default) or refuse",
@@ -3879,7 +3881,7 @@ static char parse_gopts_and_fopts(file_t * f)
     char dummy;     /* To check for extraneous chars in optarg. */
 
     if (optstate.ind<optstate.argc && !strcmp(optstate.argv[optstate.ind],"--encode") &&
-        optstate.ind+1==optstate.argc) {lsx_fail(LSX_DSD_ENCODE_USAGE);exit(1);}
+        optstate.ind+1==optstate.argc) {lsx_dsd_encode_usage();exit(1);}
     switch (c=lsx_getopt(&optstate)) {
     case -1:        /* @ one of: file-name, effect name, end of arg-list. */
       return '\0'; /* i.e. not device. */
@@ -4036,7 +4038,7 @@ static char parse_gopts_and_fopts(file_t * f)
           int profile;
           if (!lsx_dsd_profile_parse(optstate.arg,1,&profile,
                 &dsd_policy.encode_pinned_native_hz)) {
-            lsx_fail(LSX_DSD_ENCODE_USAGE);
+            lsx_dsd_encode_usage();
             exit(1);
           }
           dsd_policy.encode=(lsx_dsd_encode)profile;

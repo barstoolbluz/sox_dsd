@@ -8,8 +8,8 @@
 #include "sdm12/predictive/beam12.h"
 #define LSX_SDM12_LOOKAHEAD 63u
 #define LSX_SDM12_BLOCK 32768u
-#define LSX_SDM12_CONTROLLER 1u /* dfeb6e98b0c3, lower ultrasonic residual */
-#define LSX_SDM12_ID "encode.sdm12.v1.dsd64"
+#define LSX_SDM12_CONTROLLER 1u /* lower ultrasonic residual */
+#define LSX_SDM12_CONTROLLER_ID "dfeb6e98b0c31cb97e2a8792d25d15a64b21f87071e585a6fce9f0d1b745f647"
 typedef struct lsx_sdm12_stream lsx_sdm12_stream;
 /* scalar=1 is the portable reference; scalar=0 uses R16 dispatch.
  * channel and channels partition the creator's permitted physical cores. */
@@ -32,4 +32,5 @@ int lsx_sdm12_stream_state(const lsx_sdm12_stream *, BeamState *);
  * intentionally serial short tails. If no such call ran, both are zero. */
 void lsx_sdm12_stream_workers(const lsx_sdm12_stream *, unsigned *min,
     unsigned *max, uint64_t *calls);
+const char *lsx_sdm12_stream_shortfall_reason(const lsx_sdm12_stream *);
 #endif

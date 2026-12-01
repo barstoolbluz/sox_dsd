@@ -26,6 +26,7 @@ struct lsx_sdm12_stream {
   size_t input_n, output_pos, output_n;
   unsigned requested, allocated, min_workers, max_workers;
   uint64_t calls;
+  const char *allocation_reason, *call_reason, *shortfall_reason;
   int scalar, ended, error;
 #ifdef BEAM12_X86_BACKENDS
   cpu_set_t mask;
@@ -51,12 +52,17 @@ static void allocate_cores(lsx_sdm12_stream *p,unsigned channel,unsigned channel
   cpu_set_t allowed, seen;
   int cpus[CPU_SETSIZE]; unsigned n=0, per, i; int c, core;
   CPU_ZERO(&p->mask); CPU_ZERO(&seen);
-  if (!p->requested || p->scalar || sched_getaffinity(0,sizeof(allowed),&allowed)) return;
+  if (!p->requested) return;
+  if (p->scalar) {p->allocation_reason="forced scalar backend";return;}
+  if (sched_getaffinity(0,sizeof(allowed),&allowed)) {
+    p->allocation_reason="cannot read CPU affinity";return;
+  }
   for (c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,&allowed)) {
-    if (!core_identity(c,&core)) return;
+    if (!core_identity(c,&core)) {p->allocation_reason="unreadable physical-core topology (thread_siblings_list)";return;}
     if (!CPU_ISSET(core,&seen)) {CPU_SET(core,&seen);cpus[n++]=c;}
   }
   per=n/channels;
+  if (per<=p->requested) p->allocation_reason="too few permitted physical cores per channel";
   if (per>p->requested+1) per=p->requested+1;
   if (per<2) return;
   for (i=0;i<per;++i) CPU_SET(cpus[channel*per+i],&p->mask);
@@ -78,6 +84,9 @@ int lsx_sdm12_stream_create(unsigned controller,unsigned workers,unsigned channe
   if (rc) {free(p);return rc;}
 #ifdef BEAM12_X86_BACKENDS
   if (strstr(beam12_speculative_backend(),"speculative")) allocate_cores(p,channel,channels);
+  else p->allocation_reason="AVX-512 speculative backend unavailable";
+#else
+  p->allocation_reason="portable-only build (no AVX-512 speculative backend)";
 #endif
   *out=p;return BEAM_OK;
 }
@@ -116,22 +125,33 @@ static int encode(lsx_sdm12_stream *p,size_t commit,size_t *done,unsigned *worke
   int rc;
   size_t available=commit+LSX_SDM12_LOOKAHEAD;
   *done=0;*workers=0;
+  p->call_reason=p->allocation_reason;
   if (p->scalar) return beam12_scalar_process(p->config,&p->state,p->input,available,commit,p->output,done);
 #ifdef BEAM12_X86_BACKENDS
   if (p->allocated && commit>=4096) {
     cpu_set_t original,subset; int cancel;
     /* The actual effect thread may be narrower than the creator (e.g.
      * OpenMP binding). Never expand that thread's allowed CPU mask. */
+    p->call_reason="cannot disable thread cancellation for speculative call";
     if (!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel)) {
+      p->call_reason="cannot read effect-thread affinity";
       if (!sched_getaffinity(0,sizeof(original),&original)) {
         CPU_AND(&subset,&original,&p->mask);
+        p->call_reason="effect-thread affinity or OpenMP binding restricts allocated cores";
         if (CPU_COUNT(&subset)>1 && !sched_setaffinity(0,sizeof(subset),&subset)) {
           rc=beam12_process_speculative(p->config,&p->state,p->input,available,commit,p->output,done,p->allocated);
           *workers=beam12_actual_workers;
+          p->call_reason=*workers<p->allocated ?
+              (CPU_COUNT(&subset)<(int)p->allocated+1 ?
+               "effect-thread affinity or OpenMP binding restricts allocated cores" :
+               "R16 scheduler ran fewer workers (thread creation or runtime resource limit)") :
+              p->allocation_reason;
           if (sched_setaffinity(0,sizeof(original),&original)) rc=BEAM_ENV;
           pthread_setcancelstate(cancel,NULL);
           return rc;
         }
+        if (CPU_COUNT(&subset)>1)
+          p->call_reason="cannot set effect-thread CPU affinity";
       }
       pthread_setcancelstate(cancel,NULL);
     }
@@ -163,7 +183,10 @@ int lsx_sdm12_stream_read(lsx_sdm12_stream *p,int8_t *out,size_t *n)
       if (p->input_n<available) memcpy(p->input+p->input_n,p->tail,(available-p->input_n)*sizeof(double));
       rc=encode(p,commit,&done,&workers);
       if (commit>=4096) {
-        if (!p->calls || workers<p->min_workers) p->min_workers=workers;
+        if (!p->calls || workers<p->min_workers) {
+          p->min_workers=workers;
+          p->shortfall_reason=workers<p->requested ? p->call_reason : NULL;
+        }
         if (workers>p->max_workers) p->max_workers=workers;
         if (p->calls<UINT64_MAX) ++p->calls;
       }
@@ -184,3 +207,6 @@ int lsx_sdm12_stream_state(const lsx_sdm12_stream *p,BeamState *s)
 {if (!p || !s) return BEAM_ARGUMENT;*s=p->state;return BEAM_OK;}
 void lsx_sdm12_stream_workers(const lsx_sdm12_stream *p,unsigned *lo,unsigned *hi,uint64_t *calls)
 {if (lo) *lo=p?p->min_workers:0;if (hi) *hi=p?p->max_workers:0;if (calls) *calls=p?p->calls:0;}
+
+const char *lsx_sdm12_stream_shortfall_reason(const lsx_sdm12_stream *p)
+{ return p ? p->shortfall_reason : NULL; }

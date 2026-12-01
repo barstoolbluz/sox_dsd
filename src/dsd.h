@@ -36,8 +36,27 @@ typedef enum {LSX_DSD_MODE_LEGACY, LSX_DSD_MODE_AUTO, LSX_DSD_MODE_NATIVE} lsx_d
  * selects v1; unpinned auto reconstruction selects v2. */
 typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1,
               LSX_DSD_PROFILE_LEGACY=2, LSX_DSD_PROFILE_MASTERING_V2=3} lsx_dsd_decode;
+/* Stable IDs shared by the rate descriptors, aliases and DSP profile rows. */
+#define LSX_DSD_V3_DSD64_ID "encode.mastering.v3.dsd64"
+#define LSX_DSD_V3_DSD128_ID "encode.mastering.v3.dsd128"
+#define LSX_DSD_V1_DSD256_ID "encode.mastering.v1.dsd256"
+#define LSX_DSD_V2_DSD512_ID "encode.mastering.v2.dsd512"
+#define LSX_DSD_V2_DSD1024_ID "encode.mastering.v2.dsd1024"
+/* Explicit non-default shapers: one registration per name/ID/native rate.
+ * The profile's DSP data is separate; use the generated ID and rate there. */
+#define LSX_DSD_ADDITIONAL_ENCODERS(X) \
+  X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400)
+#define LSX_ENCODE_ENUM(key, name, id, hz) LSX_DSD_ENCODE_##key,
 typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
-              LSX_DSD_ENCODE_SDM12} lsx_dsd_encode;
+  LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_ENUM)
+} lsx_dsd_encode;
+#undef LSX_ENCODE_ENUM
+#define LSX_ENCODE_DECL(key, name, id, hz) \
+  extern const char lsx_dsd_encode_id_##key[]; \
+  enum { LSX_DSD_ENCODE_HZ_##key = hz };
+LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_DECL)
+#undef LSX_ENCODE_DECL
+#define LSX_SDM12_DEFAULT_WORKERS 3u
 typedef enum {LSX_DSD_LEVEL_PRESERVE, LSX_DSD_LEVEL_SACD} lsx_dsd_level;
 typedef enum {LSX_DSD_CLIP_WARN, LSX_DSD_CLIP_ERROR} lsx_dsd_clip;
 typedef enum {LSX_DSD_HEADROOM_NONE, LSX_DSD_HEADROOM_FIXED,
@@ -239,8 +258,8 @@ int lsx_dsdpcm_drain(sox_effect_t *, sox_sample_t *, size_t *);
 int lsx_dsdpcm_stop(sox_effect_t *);
 const char *lsx_dsd_encode_id(lsx_dsd_encode, uint32_t);
 const char *lsx_dsd_encode_name(lsx_dsd_encode);
-const char *lsx_dsd_encode_rates(lsx_dsd_encode);
-#define LSX_DSD_ENCODE_USAGE "--encode: choose default, sdm8, sdm12, mastering, or an exact encode.<profile>.vN.dsdNNN ID"
+const char *lsx_dsd_encode_rates(lsx_dsd_encode, char *, size_t);
+void lsx_dsd_encode_usage(void);
 int lsx_dsd_profile_parse(const char *name, int encode, int *profile, uint32_t *native_hz);
 void lsx_dsd_effect_apply_policy(sox_effect_t *, const lsx_dsd_policy *);
 /* P07 implements explicit reconstruction only; other composites remain future DSP. */

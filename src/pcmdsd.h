@@ -21,6 +21,7 @@ typedef struct {
    * this clock instead of the legacy SDM; bounds is then NULL. */
   int resonator;
   int sdm12;
+  int development_selectable; /* explicit owner admission, not release qualification */
 } lsx_pcmdsd_profile;
 
 typedef enum {
@@ -74,6 +75,7 @@ double lsx_pcmdsd_reference_scale(const lsx_pcmdsd *);
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find(uint32_t);
 /* Private exact-ID lookup for unqualified candidate instrumentation. */
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find_id(uint32_t, const char *);
+int lsx_pcmdsd_profile_selectable(const lsx_pcmdsd_profile *);
 int lsx_pcmdsd_qualified(uint32_t);
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t input_hz, uint32_t native_hz,
     double reference_scale, unsigned channel, lsx_pcmdsd **);

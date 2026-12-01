@@ -54,12 +54,12 @@ static const lsx_pcmdsd_profile profiles[] = {
    * each kernel sees exactly the native input v1 saw. certificate_sha256
    * still names the front end's coefficient manifest; the modulator's own
    * certificate is lsx_dsd_resonator_identity(). */
-  {"encode.mastering.v3.dsd64",2822400,88200,20000,40000,
-    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0},
-  {"encode.mastering.v3.dsd128",5644800,176400,30000,60000,
-    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0},
-  {"encode.mastering.v1.dsd256",11289600,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[2],1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
+  {LSX_DSD_V3_DSD64_ID,2822400,88200,20000,40000,
+    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0},
+  {LSX_DSD_V3_DSD128_ID,5644800,176400,30000,60000,
+    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0},
+  {LSX_DSD_V1_DSD256_ID,11289600,176400,40000,80000,
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[2],1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0,0},
   /* P21, 2026-10-23: the operator declared the high-rate evidence satisfied
    * and authorized both clocks. The qualified profile at each is the v2
    * CLANS-7 recurrence, which passed training 17/17, verify 17, holdout
@@ -76,17 +76,17 @@ static const lsx_pcmdsd_profile profiles[] = {
    *
    * certificate_sha256 names the coefficient manifest, not the modulator;
    * both v2 profiles use the already-certified 61-tap master64_256 bank. */
-  {"encode.mastering.v2.dsd512",22579200,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_p20_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
+  {LSX_DSD_V2_DSD512_ID,22579200,176400,40000,80000,
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_p20_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0,0},
   {"encode.mastering.v1.dsd512",22579200,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0,0},
-  {"encode.mastering.v2.dsd1024",45158400,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_v2_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0,0,0},
+  {LSX_DSD_V2_DSD1024_ID,45158400,176400,40000,80000,
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_v2_guards,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0,0},
   {"encode.mastering.v1.dsd1024",45158400,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0,0,0},
   /* Explicit only. The default lookup must keep returning the first row. */
-  {LSX_SDM12_ID,2822400,88200,20000,40000,
-    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,1}
+  {lsx_dsd_encode_id_SDM12,LSX_DSD_ENCODE_HZ_SDM12,88200,20000,40000,
+    lsx_pcmdsd_coeff_master64_256,61,NULL,0,LSX_PCMDSD_CERTIFICATE_SHA256,0,1,1}
 };
 
 double lsx_pcmdsd_profile_clip_ceiling(const lsx_pcmdsd_profile *profile)
@@ -170,6 +170,11 @@ const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find_id(uint32_t hz,
       return &profiles[i];
   return NULL;
 }
+
+/* Explicit development admission is independent of release qualification.
+ * All other profiles keep their existing release gate. */
+int lsx_pcmdsd_profile_selectable(const lsx_pcmdsd_profile *p)
+{ return p && (p->qualified || p->development_selectable); }
 
 int lsx_pcmdsd_qualified(uint32_t hz)
 {
@@ -295,7 +300,7 @@ static sox_dsd_status_t create_profile(uint32_t source_hz,
 {
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out=NULL;
-  if (!profile || !profile->qualified) return SOX_DSD_UNSUPPORTED;
+  if (!lsx_pcmdsd_profile_selectable(profile)) return SOX_DSD_UNSUPPORTED;
   return create_selected(source_hz,profile->native_hz,scale,channel,NULL,
       profile->bounds,profile,workers,channels,out);
 }
@@ -634,8 +639,9 @@ static int effect_start(sox_effect_t *e,int candidate)
       lsx_dsd_encode_id(p->options.encode,p->options.rate_hz));
   if (!profile ||
       (p->options.pinned_native_hz && p->options.pinned_native_hz!=p->options.rate_hz)) {
+    char rates[128];
     lsx_fail("pcmdsd: %s supports %s; no matching composite at %u Hz",
-        lsx_dsd_encode_name(p->options.encode),lsx_dsd_encode_rates(p->options.encode),p->options.rate_hz);
+        lsx_dsd_encode_name(p->options.encode),lsx_dsd_encode_rates(p->options.encode,rates,sizeof(rates)),p->options.rate_hz);
     return SOX_EOF;
   }
   scale=p->options.reference==LSX_DSD_REF_PCM?.5:
@@ -907,6 +913,13 @@ int lsx_pcmdsd_stop(sox_effect_t *e)
     if (p->encoder->sdm12) lsx_report("pcmdsd: SDM-12 channel %u, %s, workers requested %u, actual min/max %u/%u across %" PRIu64 " eligible calls",
         (unsigned)e->flow+1,lsx_pcmdsd_kernel_name(p->encoder),r.sdm12_workers_requested,
         r.sdm12_workers_min,r.sdm12_workers_max,r.sdm12_worker_calls);
+    if (p->encoder->sdm12 && r.sdm12_worker_calls &&
+        r.sdm12_workers_min<r.sdm12_workers_requested) {
+      const char *reason=lsx_sdm12_stream_shortfall_reason(p->encoder->sdm12);
+      lsx_warn("SDM-12 channel %u: workers requested %u, effective %u (minimum over eligible calls): %s; encoding continues",
+          (unsigned)e->flow+1,r.sdm12_workers_requested,r.sdm12_workers_min,
+          reason?reason:"cause unknown");
+    }
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
   }
   if (p->scan_file) {lsx_close_tmpfile(p->scan_file);p->scan_file=NULL;}

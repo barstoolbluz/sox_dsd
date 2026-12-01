@@ -11,15 +11,15 @@
 #define CAPS_QUALIFIED (LSX_DSD_READ_NATIVE | LSX_DSD_WRITE_NATIVE | LSX_DSD_RECONSTRUCT | LSX_DSD_MODULATE | LSX_DSD_DOP)
 static lsx_dsd_rate const dsd_rates[] = {
   {2822400, 64, "DSD64", CAPS_QUALIFIED,
-   "decode.mastering.v1.dsd64", "decode.wideband.v1.dsd64", "encode.mastering.v3.dsd64"},
+   "decode.mastering.v1.dsd64", "decode.wideband.v1.dsd64", LSX_DSD_V3_DSD64_ID},
   {5644800, 128, "DSD128", CAPS_QUALIFIED,
-   "decode.mastering.v1.dsd128", "decode.wideband.v1.dsd128", "encode.mastering.v3.dsd128"},
+   "decode.mastering.v1.dsd128", "decode.wideband.v1.dsd128", LSX_DSD_V3_DSD128_ID},
   {11289600, 256, "DSD256", CAPS_QUALIFIED,
-   "decode.mastering.v1.dsd256", "decode.wideband.v1.dsd256", "encode.mastering.v1.dsd256"},
+   "decode.mastering.v1.dsd256", "decode.wideband.v1.dsd256", LSX_DSD_V1_DSD256_ID},
   {22579200, 512, "DSD512", CAPS_QUALIFIED,
-   "decode.mastering.v1.dsd512", "decode.wideband.v1.dsd512", "encode.mastering.v2.dsd512"},
+   "decode.mastering.v1.dsd512", "decode.wideband.v1.dsd512", LSX_DSD_V2_DSD512_ID},
   {45158400, 1024, "DSD1024", CAPS_QUALIFIED,
-   "decode.mastering.v1.dsd1024", "decode.wideband.v1.dsd1024", "encode.mastering.v2.dsd1024"}
+   "decode.mastering.v1.dsd1024", "decode.wideband.v1.dsd1024", LSX_DSD_V2_DSD1024_ID}
 };
 
 /* P21: the operator declared the evidence satisfied and opened all twelve
@@ -252,38 +252,71 @@ char const *lsx_dsd_domain_name(lsx_dsd_domain d)
   }
 }
 
-/* One row per distinct production shaper; mastering/default are per-rate
- * aliases, and the exact IDs of the current defaults remain valid. */
+/* Per-rate aliases follow the default descriptors. SDM8 stays bound to
+ * v3 even if those defaults later change; other exact IDs are registered
+ * in LSX_DSD_ADDITIONAL_ENCODERS. */
+#define LSX_ENCODE_DEFINE(key, name, id, hz) const char lsx_dsd_encode_id_##key[] = id;
+LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_DEFINE)
+#undef LSX_ENCODE_DEFINE
 static const struct {
   lsx_dsd_encode kind;
-  const char *name, *id, *rates;
+  const char *name, *id;
   uint32_t hz;
 } encode_names[] = {
-  {LSX_DSD_ENCODE_MASTERING,"mastering",NULL,"DSD64, DSD128, DSD256, DSD512, DSD1024",0},
-  {LSX_DSD_ENCODE_SDM8,"sdm8","encode.mastering.v3.dsd64","DSD64 and DSD128",2822400},
-  {LSX_DSD_ENCODE_SDM8,"sdm8","encode.mastering.v3.dsd128","DSD64 and DSD128",5644800},
-  {LSX_DSD_ENCODE_SDM12,"sdm12","encode.sdm12.v1.dsd64","DSD64",2822400},
+  {LSX_DSD_ENCODE_MASTERING,"mastering",NULL,0},
+  {LSX_DSD_ENCODE_MASTERING,"default",NULL,0},
+  {LSX_DSD_ENCODE_SDM8,"sdm8",LSX_DSD_V3_DSD64_ID,2822400},
+  {LSX_DSD_ENCODE_SDM8,"sdm8",LSX_DSD_V3_DSD128_ID,5644800},
+#define LSX_ENCODE_ROW(key, name, id, hz) \
+  {LSX_DSD_ENCODE_##key,name,lsx_dsd_encode_id_##key,LSX_DSD_ENCODE_HZ_##key},
+  LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_ROW)
+#undef LSX_ENCODE_ROW
 };
 const char *lsx_dsd_encode_id(lsx_dsd_encode kind,uint32_t hz)
 {
   size_t i; const lsx_dsd_rate *r=lsx_dsd_rate_find(hz);
   if (!r) return NULL;
-  for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i)
+  for (i=0;i<array_length(encode_names);++i)
     if (encode_names[i].kind==kind && (!encode_names[i].hz || hz==encode_names[i].hz))
       return encode_names[i].id?encode_names[i].id:r->encode_mastering_id;
   return NULL;
 }
 const char *lsx_dsd_encode_name(lsx_dsd_encode kind)
 {
-  size_t i;for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i)
+  size_t i;for (i=0;i<array_length(encode_names);++i)
     if (encode_names[i].kind==kind) return encode_names[i].name;
   return "unknown";
 }
-const char *lsx_dsd_encode_rates(lsx_dsd_encode kind)
+static void append_choice(char *buf,size_t size,const char *choice)
 {
-  size_t i;for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i)
-    if (encode_names[i].kind==kind) return encode_names[i].rates;
-  return "none";
+  size_t used=strlen(buf);
+  snprintf(buf+used,size-used,"%s%s",used?", ":"",choice);
+}
+const char *lsx_dsd_encode_rates(lsx_dsd_encode kind,char *buf,size_t size)
+{
+  size_t i; if (!size) return "none";
+  buf[0]=0;
+  for (i=0;i<array_length(dsd_rates);++i)
+    if (lsx_dsd_encode_id(kind,dsd_rates[i].hz)) append_choice(buf,size,dsd_rates[i].name);
+  return *buf?buf:"none";
+}
+void lsx_dsd_encode_usage(void)
+{
+  char choices[2048]=""; size_t i,j;
+  for (i=0;i<array_length(encode_names);++i) {
+    for (j=0;j<i;++j) if (!strcmp(encode_names[i].name,encode_names[j].name)) break;
+    if (j==i) append_choice(choices,sizeof(choices),encode_names[i].name);
+  }
+  for (i=0;i<array_length(dsd_rates);++i)
+    append_choice(choices,sizeof(choices),dsd_rates[i].encode_mastering_id);
+  for (i=0;i<array_length(encode_names);++i) {
+    const char *id=encode_names[i].id;
+    if (!id) continue;
+    for (j=0;j<array_length(dsd_rates);++j)
+      if (!strcmp(id,dsd_rates[j].encode_mastering_id)) break;
+    if (j==array_length(dsd_rates)) append_choice(choices,sizeof(choices),id);
+  }
+  lsx_fail("--encode: choose %s",choices);
 }
 
 /* Getopts has no stateful start, no allocations, and only records intent. */
@@ -293,7 +326,6 @@ int lsx_dsd_profile_parse(char const *text, int encode, int *out, uint32_t *nati
   if (!text || !out || !native) return 0;
   *native=0;
   if (encode) {
-    if (!strcmp(text,"default")) {*out=LSX_DSD_ENCODE_MASTERING;return 1;}
     for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i) {
       if (!strcmp(text,encode_names[i].name)) {*out=encode_names[i].kind;return 1;}
       if (encode_names[i].id && !strcmp(text,encode_names[i].id)) {
@@ -320,8 +352,8 @@ int lsx_dsd_profile_parse(char const *text, int encode, int *out, uint32_t *nati
   }
   /* A named mastering decoder must match the qualified automatic default.
    * Versioned v1 identities and the conservative v1 alias remain explicit. */
-  if (!strcmp(text,"mastering")) {
-    *out=encode?LSX_DSD_ENCODE_MASTERING:LSX_DSD_PROFILE_MASTERING_V2;
+  if (!encode && !strcmp(text,"mastering")) {
+    *out=LSX_DSD_PROFILE_MASTERING_V2;
     return 1;
   }
   if (!encode && !strcmp(text,"wideband")) { *out=1; return 1; }
@@ -349,6 +381,7 @@ static int dsd_getopts(sox_effect_t *eff, int argc, char **argv)
    * default is left exactly as it was. v1 stays selectable via -p. */
   opt->profile=LSX_DSD_PROFILE_MASTERING_V2;
   opt->encode=LSX_DSD_ENCODE_MASTERING;
+  opt->sdm12_workers=LSX_SDM12_DEFAULT_WORKERS;
   opt->level=LSX_DSD_LEVEL_PRESERVE;
   opt->reference=LSX_DSD_REF_AUTO;
   opt->clip=LSX_DSD_CLIP_WARN;

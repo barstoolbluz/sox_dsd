@@ -6,6 +6,7 @@
  * SACD-style measurement is NOT certified physical SACD metrology. */
 #include "sox_i.h"
 #include "dsd_stats.h"
+#include "dsd_sdm12.h"
 #include "dsd_decode.h"
 #include "pcmdsd_guards.h"
 #include <inttypes.h>
@@ -37,7 +38,7 @@ struct lsx_dsd_stats {
 typedef struct {sox_dsd_report_t base; lsx_dsd_decode profile;
   lsx_dsd_level level; char kernel[24]; uint64_t clips;double peak;} decode_record;
 typedef struct {lsx_pcmdsd_report base; char kernel[24];
-  uint32_t native_hz; double reference_scale;
+  uint32_t native_hz; double reference_scale; int sdm12;
   char profile[64], certificate[68];} encode_record;
 struct lsx_dsd_report_context {
   decode_record *dec; size_t ndecs;
@@ -406,6 +407,7 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
   } else profile=lsx_pcmdsd_profile_of(encoder);
   if (profile) {
     r->native_hz=profile->native_hz;
+    r->sdm12=profile->sdm12;
     snprintf(r->profile,sizeof(r->profile),"%s",profile->id);
     snprintf(r->certificate,sizeof(r->certificate),"%s",profile->certificate_sha256);
   }
@@ -494,8 +496,8 @@ static void json_enc(FILE *f,const encode_record *r)
   fputs("{\"profile_id\":",f);jstr(f,r->profile);
   fputs(",\"coefficient_certificate_sha256\":",f);jstr(f,r->certificate);
   fputs(",\"sdm_kernel_actual\":",f);jstr(f,r->kernel);
-  if (!strcmp(r->profile,"encode.sdm12.v1.dsd64")) {
-    fputs(",\"sdm12_controller\":\"dfeb6e98b0c31cb97e2a8792d25d15a64b21f87071e585a6fce9f0d1b745f647\"",f);
+  if (r->sdm12) {
+    fputs(",\"sdm12_controller\":",f);jstr(f,LSX_SDM12_CONTROLLER_ID);
     fprintf(f,",\"sdm12_workers_requested\":%u,\"sdm12_workers_min\":%u,\"sdm12_workers_max\":%u,\"sdm12_status\":%d,\"sdm12_worker_calls\":",
         r->base.sdm12_workers_requested,r->base.sdm12_workers_min,r->base.sdm12_workers_max,r->base.sdm12_status);
     jint(f,r->base.sdm12_worker_calls);
