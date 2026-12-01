@@ -1,6 +1,6 @@
 # SoX DSD binary64 Phase 08: owner amendment 3
 
-**Status:** Draft for owner signature. The 2026-12-01 port commission authorizes the scope below (decisions 1–8). This draft does not represent signed acceptance or release qualification.
+**Status:** Decided by the owner on 2026-12-01 (the port commission, decisions 1–8, and the AM8 OpenMP fix). Signed by the owner on 2026-12-01. This amendment does not represent release qualification.
 
 The signed decision record and Amendments 1 and 2 remain intact. This amendment governs only the specific port changes listed below, and the one pre-existing OpenMP fix named in AM8, relative to `5dc8650c0`.
 
@@ -17,7 +17,7 @@ The signed decision record and Amendments 1 and 2 remain intact. This amendment 
 
 ## AM9. Exact approved implementation scope for the guard
 
-The following SHA-256 pairs pin the specific pre-port and proposed post-port production bytes. A dash denotes a new file. The old signed reconstruction of `src/pcmdsd.c`, decoder table, `src/pcmdsd.h` and AM1 source identity remains checked against the corresponding pre-port digest. Every changed historical attestation source is individually pinned, not exempted from checking. These byte identities record the draft implementation, not a signature.
+The following SHA-256 pairs pin the specific pre-port and post-port production bytes. A dash denotes a new file. The old signed reconstruction of `src/pcmdsd.c`, decoder table, `src/pcmdsd.h` and AM1 source identity remains checked against the corresponding pre-port digest. Every changed historical attestation source is individually pinned, not exempted from checking. These byte identities record the signed implementation.
 
 | Path | Pre-port SHA-256 | Port SHA-256 |
 |---|---|---|
@@ -70,8 +70,8 @@ Frozen accepted R16 source SHA-256 identities (complete file membership):
 ## AM10. References and owner signature
 
 - The sealed `tests/pcm64/qualification/reference/` folder and predecessor trees `0c6e4628a1545c75f07bdecf1bb979732096875e` and `5acbc0d8dc554ce234e3b4fe5f2b62a890f94c6c` stay unchanged. Earlier approvals, immutable reference words, and unrelated source pins remain in force. No new reference oracle or release certificate is approved.
-- The guard pins the exact bytes of this draft. At acceptance the owner signs below and updates only `AMENDMENT3_SHA256`; any further source delta requires a separate approval.
+- The guard pins the exact bytes of this signed amendment (`AMENDMENT3_SHA256`). Any further source delta requires a separate approval.
 
 ---
 
-**Owner sign-off:** pending.
+**Owner sign-off:** barstoolbluz (owner) Date: 2026-12-01
