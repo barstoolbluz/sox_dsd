@@ -171,6 +171,40 @@ static float * lsx_fft_sc_f;
 static size_t fft_len = 0;
 #if defined HAVE_OPENMP
 static ccrw2_t fft_cache_ccrw;
+static int fft_cache_ccrw_ready; /* nonzero once the locks are initialised */
+
+/* sox_init() initialises the cache locks, but the sox_dsd_* API and internal
+ * rate users can reach the cache without it.  Using an uninitialised OpenMP
+ * lock is undefined; LLVM libomp faults on it.  Initialise once, on first
+ * use, from whichever thread gets here first. */
+static void fft_cache_lock_ready(void)
+{
+  int ready;
+  #pragma omp atomic read seq_cst
+  ready = fft_cache_ccrw_ready;
+  if (!ready) {
+    #pragma omp critical(lsx_fft_cache_init)
+    {
+      if (!fft_cache_ccrw_ready) {
+        ccrw2_init(fft_cache_ccrw);
+        #pragma omp atomic write seq_cst
+        fft_cache_ccrw_ready = 1;
+      }
+    }
+  }
+}
+
+static void fft_cache_lock_clear(void)
+{
+  if (fft_cache_ccrw_ready) {
+    ccrw2_clear(fft_cache_ccrw);
+    #pragma omp atomic write seq_cst
+    fft_cache_ccrw_ready = 0;
+  }
+}
+#else
+#define fft_cache_lock_ready() (void)0
+#define fft_cache_lock_clear() (void)0
 #endif
 
 void init_fft_cache(void)
@@ -178,13 +212,13 @@ void init_fft_cache(void)
   assert(lsx_fft_br == NULL);
   assert(lsx_fft_sc == NULL);
   assert(lsx_fft_sc_f == NULL);
-  ccrw2_init(fft_cache_ccrw);
+  fft_cache_lock_ready();
   fft_len = 0;
 }
 
 void clear_fft_cache(void)
 {
-  ccrw2_clear(fft_cache_ccrw);
+  fft_cache_lock_clear();
   free(lsx_fft_br);
   free(lsx_fft_sc);
   free(lsx_fft_sc_f);
@@ -197,6 +231,7 @@ void clear_fft_cache(void)
 static sox_bool update_fft_cache(size_t len)
 {
   assert(lsx_is_power_of_2(len));
+  fft_cache_lock_ready();
   ccrw2_become_reader(fft_cache_ccrw);
   if (len > fft_len) {
     ccrw2_cease_reading(fft_cache_ccrw);

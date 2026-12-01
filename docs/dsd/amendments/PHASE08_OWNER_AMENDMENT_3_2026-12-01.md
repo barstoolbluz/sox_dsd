@@ -2,7 +2,7 @@
 
 **Status:** Draft for owner signature. The 2026-12-01 port commission authorizes the scope below (decisions 1–8). This draft does not represent signed acceptance or release qualification.
 
-The signed decision record and Amendments 1 and 2 remain intact. This amendment governs only the specific port changes listed below, relative to `5dc8650c0`.
+The signed decision record and Amendments 1 and 2 remain intact. This amendment governs only the specific port changes listed below, and the one pre-existing OpenMP fix named in AM8, relative to `5dc8650c0`.
 
 ## AM7. Selectable SDM-12 development profile
 
@@ -12,6 +12,7 @@ The signed decision record and Amendments 1 and 2 remain intact. This amendment 
 ## AM8. Shared native routes, worker policy and effect ownership
 
 - Both existing precision routes use the selected composite profile; native binary64 encode and transcode (including AUTO replay) retain the existing bounded serial channel coordinator and native binary64 PCM. No DSD256+ binary64 admission or default precision change. Preserve CORE-MATH gain, level, clip policy, decoder and existing shapers. Serial channels reuse permitted cores; concurrent legacy channels partition cores. Default three speculative workers, range zero through three; warn once per affected channel on eligible-call shortfall and continue. An explicit worker request requires an SDM-12 encoder in the resolved graph; PCM-only routing must not bypass this validation (SDM12-B64-001).
+- Initialise the shared FFT-cache OpenMP locks in `src/effects_i_dsp.c` once, on first use. Before this change only `sox_init()` initialised them, so the `sox_dsd_*` API and internal rate users that run without it used uninitialised locks; LLVM libomp faults on them (the Clang target recipe crashed `dsd_test_p07_reference` in `check-dsd-112` on `5dc8650c0` as well). This is a pre-existing defect, not part of the port. Output does not change.
 - Port the accepted R16 adapter, ISA-isolated build and the C11 partial-channel-start unwind fix. Frozen R16 code is the accepted series verbatim. Plan/report metadata for SDM-12 and selector diagnostics reflect the selected profile. Tests and documentation describe these changes only.
 
 ## AM9. Exact approved implementation scope for the guard
@@ -27,6 +28,7 @@ The following SHA-256 pairs pin the specific pre-port and proposed post-port pro
 | `src/dsd_plan.c` | `3c98e9e764c1e2e215ee4ce7113930232cbf6a20227e4fcb50ca7919c687a459` | `e8533dc3653d8a164c983b3055a97d530f127df70aa22ba6868390912f36b9fe` |
 | `src/dsd_stats.c` | `347b2ce8bd81aaf9390f3f71b5ccb7b22a4f3d957d27cf040e5b99efbdb45c70` | `4db2ab834069b7a9ea8df73d2452ba995b6a85d9e98e5ae21e7e255ed43847b1` |
 | `src/effects.c` | `7bad4560e2bfe6aae26cefbc0a2f05092fbcc3c68bbd10ea1e6fb00a4962a9d6` | `1546d7fb59ff5d4285010972240eb06b0917f1bf39fafe15337eab7f5fdffd30` |
+| `src/effects_i_dsp.c` | `93c5b48101f5b66c0c407adb231c3e9a67ad440ed56c4ffcf5f23a881f27da67` | `5dd57d49af33b36a27125e832ab992d9772893317cc71010410a95f76361c52d` |
 | `src/pcmdsd.c` | `ad7cd100187a654c93afe048a7986122581fc6bcca400d28f612a55e93629753` | `60e0f3220e42a35b11e95beb4f66f5eff18fd520bf78ace00599a11e2d32fab0` |
 | `src/pcmdsd.h` | `ac5367ad6851004141c94a5f9d60c0d7c2f484e20deabd172ab2ba61d415e10e` | `1b72fbb72630d8c9799738491e35630924421ce8eaf4d97bec0067493de43e71` |
 | `src/sox_ng.c` | `1d602fa14fd94845bad3040a41fc3b302dc777777e77dfe31a53e3bb2ba409bd` | `726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8` |
