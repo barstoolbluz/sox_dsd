@@ -82,7 +82,7 @@ AM3_SOURCE_PINS = {'configure.ac': ('12ee61e184644cb274f1e4f53b70a7f644038c18c68
                   '726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8')}
 # AM12: amendment 4 replaces the AM9 post-port identity of these files.
 AMENDMENT4 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_4_2026-12-01.md'
-AMENDMENT4_SHA256 = 'daf73f2d84a4846e794f1b1d79e3ef8a2e72da1fa2ddc5a6f98f3b45b901ad88'
+AMENDMENT4_SHA256 = '162934f1f7044888165f31453e014408b511c7a1a6c1bc2f91310d58efed51b9'
 AM4_SOURCE_PINS = {'src/dsd_f64.c': ('1a7c7503addff79f613484dac73d17953bd77ed9ff791f9a5452727d69781bb0',
                    '2099bdcc891a34b4f5b1e11c5bf187c6a12127d0f11c7435e011ab12907ba04e'),
  'src/dsd_f64.h': ('1c4b79b4aa8320fd236c7e0ed9b930402255d9bcd50762d134ea9b9bf506992d',

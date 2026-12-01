@@ -1,6 +1,6 @@
 # SoX DSD binary64 Phase 08: owner amendment 4
 
-**Status:** Draft for owner signature. The owner authorized these follow-ups to amendment 3 on 2026-12-01. This draft does not represent signed acceptance or release qualification.
+**Status:** Decided by the owner on 2026-12-01. Signed by the owner on 2026-12-01. This amendment does not represent release qualification.
 
 This amendment adds to the signed owner decision record, amendments 1 and 2, and the signed amendment 3 (`docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_3_2026-12-01.md`). All stay unchanged. It governs only the changes listed below, relative to the production bytes that amendment 3 pins (AM9).
 
@@ -24,8 +24,8 @@ The following SHA-256 pairs pin the four production files that AM11 changes. The
 | `src/sox_ng.c` | `726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8` | `42417ee07e53142d5389bdd3ee04a8a6997ab9feb05bd37a3a468d39ba7e6b06` |
 
 - The sealed `tests/pcm64/qualification/reference/` folder and the predecessor trees stay unchanged. No new reference oracle or release certificate is approved.
-- The guard pins the exact bytes of this draft. At acceptance the owner signs below and updates only `AMENDMENT4_SHA256`; any further source delta requires a separate approval.
+- The guard pins the exact bytes of this signed amendment (`AMENDMENT4_SHA256`). Any further source delta requires a separate approval.
 
 ---
 
-**Owner sign-off:** pending.
+**Owner sign-off:** barstoolbluz (owner) Date: 2026-12-01
