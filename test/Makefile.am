@@ -222,3 +222,12 @@ EXTRA_PROGRAMS += dsd_test_sdm12_start_failure
 dsd_test_sdm12_start_failure_SOURCES = ../tests/dsd/test_sdm12_start_failure.c
 dsd_test_sdm12_start_failure_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm12_start_failure_LDADD = $(top_builddir)/src/libsox_ng.la
+
+if HAVE_SDM12_FULL
+# Target timing diagnostic with actual pthread call latency instrumentation.
+EXTRA_PROGRAMS += dsd_test_sdm12_worker_cost
+dsd_test_sdm12_worker_cost_SOURCES = ../tests/dsd/test_sdm12_worker_cost.c
+dsd_test_sdm12_worker_cost_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm12_worker_cost_LDFLAGS = -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_attr_init,--wrap=pthread_attr_setaffinity_np,--wrap=pthread_attr_destroy
+dsd_test_sdm12_worker_cost_LDADD = $(dsd_test_sdm12_native_LDADD)
+endif
