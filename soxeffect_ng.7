@@ -3718,31 +3718,46 @@ and
 .B \-\-dsd\-clip
 options govern bandwidth and graph-boundary clipping.
 .TP
-.B pcmdsd [\-p PROFILE] [\-\-reference auto|pcm|dsd] rate
-Encode PCM to native DSD using the composite modulator at the specified
-native DSD bit clock.  The default,
-.BR mastering ,
-uses the certified mastering v3 switched-resonator encoder at DSD64 and
-DSD128, the qualified mastering v1 encoder at DSD256,
-and the qualified mastering v2 CLANS-7 encoder at DSD512 and DSD1024.
-Versioned selectors such as
-.B encode.mastering.v3.dsd128
-and
-.B encode.mastering.v2.dsd512
-pin their output rate.  The high-rate v1 encoders are unqualified and
-cannot be requested as CLI production profiles.  Explicit legacy and
-experimental selections are distinct from qualified mastering; they do
-not enable an unqualified composite modulator.
+.B pcmdsd [\-p default|sdm8|sdm12|mastering|ID] [\-\-reference auto|pcm|dsd] rate
+Encode PCM to native DSD using a composite modulator. The default and
+.B mastering
+select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
+encode.mastering.v1.dsd256, encode.mastering.v2.dsd512, or
+encode.mastering.v2.dsd1024, according to the native clock.
+.B sdm8
+selects the v3 switched-resonator profiles at DSD64/128 (unlike the older
+low-level
+.BR "sdm \-f sdm-8" ).
+.B sdm12
+selects the explicit development profile encode.sdm12.v1.dsd64 only.
+Exact IDs pin their clock. The same selectors are available globally
+with
+.BR \-\-encode .
+Unsupported clocks and unqualified historical high-rate v1 profiles are
+not selectable for production.
 .SP
-The
-.B \-\-reference
-option chooses the default reference, PCM full-scale reference, or the
-in-process reconstructed DSD reference.  PCM-origin mastering uses a
-0.5 reference scale.  Mastering checks interpolation overloads and
-modulator state and refuses unsafe output instead of silently clipping
-or writing a failed encode.  These checks do not depend on
+The global
+.B \-\-sdm12\-workers 0|1|2|3
+requests speculative workers per SDM-12 channel (default 3). This costs
+up to four physical cores per channel, eight for concurrent stereo.
+At default verbosity a shortfall warns once per affected channel with
+requested and minimum effective counts for calls committing at least
+4096 samples, excluding short tails, and the cause when known.
+Encoding continues with identical bits.
+.SP
+.B \-\-reference auto|pcm|dsd
+sets the native amplitude per graph PCM unit: auto uses the planned
+reference (0.5 for PCM-origin input or the appropriate reconstructed DSD
+reference); pcm forces 0.5; dsd forces 1.0. SDM-12 uses unity SACD gain
+and admits native amplitudes up to +/\-0.5 regardless of reference.
+Explicit headroom attenuates; automatic headroom scans against 0.5 without
+boosting. Default warn mode clips interpolated overs to +/\-0.5;
+.B \-\-dsd\-clip error
+refuses them. The default v3 profiles retain 0.9 gain and +/\-0.45 ceiling
+in the implicit warn path. Modulator failures refuse unsafe output.
+These checks do not depend on
 .BR \-\-sdm\-guard ,
-which only controls the older low-level
+which controls the older low-level
 .B sdm
 effect and implicit one-bit dithering.
 .TP

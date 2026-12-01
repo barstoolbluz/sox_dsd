@@ -253,13 +253,18 @@ units and the interpolation clip ceiling is ±0.5. `--headroom 0` is unity;
 positive `--headroom` attenuates, and `--auto-headroom` measures against 0.5
 without boosting. Strict clipping and state/search errors fail the job.
 The existing default profiles retain their 0.9 gain and 0.45 ceiling.
+`pcmdsd --reference auto|pcm|dsd` sets the native amplitude per PCM unit:
+`auto` uses the planned reference (0.5 for PCM-origin input), `pcm` forces
+0.5, and `dsd` forces 1.0. SDM-12 retains its ±0.5 envelope in all cases.
 
 `--sdm12-workers 0|1|2|3` requests speculative workers **per channel**, in
-addition to its encoder thread. The default is zero. Three workers require
+addition to its encoder thread. The default is three. Three workers require
 four eligible physical cores per channel; simultaneous stereo needs eight.
 With insufficient permitted cores or without a supported backend, fewer or
-zero workers may run. The report records actual backend and effective worker
-range for eligible calls. `--multi-threaded` enables concurrent channel flows
+zero workers may run. One warning per affected channel gives requested and
+minimum effective workers over calls committing at least 4096 samples, with
+the cause when known. Short final calls are excluded and encoding continues.
+The report records actual backend and effective worker range for eligible calls. `--multi-threaded` enables concurrent channel flows
 where supported by the SoX build. Worker settings do not change the bits.
 The frozen R16 profile improves audio-band residual at the cost of increased
 ultrasonic residual in some bands. See [integration and qualification](SDM12_R16_INTEGRATION.md).

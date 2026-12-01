@@ -148,12 +148,10 @@ def main():
                                               'strict plan').stdout)
             assert strict_plan['encoder']['warning_clip_ceiling'] is None
             assert strict_plan['encoder']['planned_linear_gain'] == 1
-            unavailable = json.loads(accepted(run(sox, '--plan', '--encode',
-                                                  'legacy', hot, '-r', rate,
-                                                  output), 'legacy plan').stdout)
-            assert not unavailable['executable']
-            assert unavailable['encoder']['warning_clip_ceiling'] is None
-            assert unavailable['encoder']['planned_linear_gain'] is None
+            for retired in ('legacy', 'experimental'):
+                refused = declined(run(sox, '--plan', '--encode', retired, hot,
+                                       '-r', rate, output), 'retired encode selector')
+                assert b'--encode: choose' in refused.stderr, refused.stderr
             assert not output.exists(), '--plan opened an audio output'
 
             default = accepted(run(sox, hot, '-r', rate, output), 'default warn')

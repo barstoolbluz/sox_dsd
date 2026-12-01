@@ -1477,17 +1477,39 @@ is an error.  The
 selector is a historical unqualified decoder and may be unavailable
 in a planned composite route.
 .TP
-.B \-\-encode mastering|ID
-Select a qualified PCM-to-DSD modulator.  The default
+.B \-\-encode default|sdm8|sdm12|mastering|ID
+Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
-selects encode.mastering.v3.dsd64/128 (the certified switched-resonator
-modulators), encode.mastering.v1.dsd256 or
-encode.mastering.v2.dsd512/1024, depending on output clock.
-An explicit ID such as
-.B encode.mastering.v3.dsd128
-pins the DSD output clock.  Out-of-range modulation fails rather than
-silently clipping; lower the PCM input level and retry.  The legacy and
-experimental selectors do not authorize unqualified composite encoding.
+select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
+encode.mastering.v1.dsd256, encode.mastering.v2.dsd512, or
+encode.mastering.v2.dsd1024, according to the output clock.
+.B sdm8
+selects the v3 switched-resonator profiles at DSD64 and DSD128;
+.B sdm12
+selects the explicitly available development profile
+.B encode.sdm12.v1.dsd64
+at DSD64 only. Exact IDs pin their clock; unsupported combinations fail.
+The low-level
+.B sdm \-f sdm-8
+selects the older SDM-8 effect, distinct from the v3 composite.
+SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
+interpolation overs clipped at +/\-0.5 by default. The default v3 profile
+retains its gain of 0.9 and ceiling of +/\-0.45.
+.B \-\-dsd\-clip error
+refuses overs; headroom controls apply before modulation. The explicit
+.B pcmdsd \-\-reference auto|pcm|dsd
+option uses the planned reference, forces 0.5, or forces 1.0 respectively
+(native amplitude per PCM unit). SDM-12 retains its +/\-0.5 envelope.
+.TP
+.B \-\-sdm12\-workers 0|1|2|3
+Request speculative workers per SDM-12 channel (default 3, four physical
+cores including the encoder thread, eight for concurrent stereo).
+Fewer permitted physical cores, unavailable SIMD, or runtime binding
+may reduce the actual count. At default verbosity, one warning per
+affected channel reports the requested count, the minimum effective
+count over eligible calls (at least 4096 committed samples), and the
+cause when known; short tails are excluded.
+Encoding continues with identical bits. This option requires SDM-12.
 .TP
 .B \-\-dsd\-mode auto|native|legacy
 Advanced domain policy.  Automatic routing is the default for DSD
