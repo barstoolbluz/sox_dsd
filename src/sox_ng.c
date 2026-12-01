@@ -257,6 +257,7 @@ static lsx_dsd_policy dsd_policy = {
   /* D7/AM1: DSD64/128 retain v1 FIRs; DSD256+ use 1.1.2 mastering. */
   .decode=LSX_DSD_PROFILE_MASTERING,
   .encode=LSX_DSD_ENCODE_MASTERING,
+  .sdm12_workers=LSX_SDM12_DEFAULT_WORKERS,
   .level=LSX_DSD_LEVEL_PRESERVE,
   .clip=LSX_DSD_CLIP_WARN,
   .headroom=LSX_DSD_HEADROOM_NONE,
@@ -3135,6 +3136,7 @@ static void preflight_dsd(void)
   if (!has_dsd_input && !spec.output_native_capable && !has_new_effect &&
       !dsd_plan_only && !dsd_report_path &&
       spec.policy.headroom==LSX_DSD_HEADROOM_NONE &&
+      !spec.policy.sdm12_workers_specified &&
       precision_requested!=LSX_PRECISION_64) {
     free(input);free(effect);return;
   }
@@ -4842,11 +4844,11 @@ static int dsd_run_native_encode(void)
     goto done;
   }
   {
-    sox_dsd_status_t init=lsx_dsd_f64_encode_init(&encoder,source_hz,
+    sox_dsd_status_t init=lsx_dsd_f64_encode_init_selected(&encoder,source_hz,
         native_hz,channels,plan->modulator_input_scale,headroom,
-        dsd_policy.clip==LSX_DSD_CLIP_WARN);
+        dsd_policy.clip==LSX_DSD_CLIP_WARN,plan->encoder_id,dsd_policy.sdm12_workers);
     if (init!=SOX_DSD_OK) {
-      lsx_fail("native PCM-to-DSD: certified encoder could not start (%d)",(int)init);
+      lsx_fail("native PCM-to-DSD: selected encoder could not start (%d)",(int)init);
       goto done;
     }
   }
@@ -5026,9 +5028,10 @@ static int dsd_run_native_encode(void)
       lsx_fail("native PCM-to-DSD: cancelled before AUTO replay commit");goto done;
     }
     lsx_dsd_f64_encode_destroy(&encoder);
-    if (lsx_dsd_f64_encode_init(&encoder,source_hz,native_hz,channels,
+    if (lsx_dsd_f64_encode_init_selected(&encoder,source_hz,native_hz,channels,
           plan->modulator_input_scale,headroom,
-          dsd_policy.clip==LSX_DSD_CLIP_WARN)!=SOX_DSD_OK ||
+          dsd_policy.clip==LSX_DSD_CLIP_WARN,plan->encoder_id,
+          dsd_policy.sdm12_workers)!=SOX_DSD_OK ||
         !dsd_p07_same_model(&encoder,scan_profile,scan_backend)) {
       lsx_fail("native PCM-to-DSD: exact replay model changed");goto done;
     }
@@ -5076,6 +5079,7 @@ done:
     if (!core) continue;
     if (lsx_pcmdsd_report_get(core,&record)==SOX_DSD_OK) {
       lsx_dsd_report_note_encode(core);
+      lsx_pcmdsd_warn_workers(core);
       if (record.clipped_native_samples)
         lsx_warn("native PCM-to-DSD: clipped %" PRIu64 " admitted native samples on channel %zu",
             record.clipped_native_samples,i+1);
@@ -5145,7 +5149,7 @@ static int dsd_run_native_transcode(void)
        plan->modulator_input_scale!=1.) ||
       (plan->decoder_gain!=1. && plan->decoder_gain!=2.) ||
       !plan->decoder_id || !plan->encoder_id ||
-      strcmp(plan->encoder_id,lsx_pcmdsd_profile_find(out_hz)->id) ||
+      !lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(out_hz,plan->encoder_id)) ||
       (source->signal.length!=SOX_UNKNOWN_LEN &&
        source->signal.length!=SOX_UNSPEC &&
        source->signal.length%source->signal.channels) ||
@@ -5248,10 +5252,11 @@ static int dsd_run_native_transcode(void)
   options.level=plan->decoder_gain==2. ? SOX_DSD_LEVEL_SACD : SOX_DSD_LEVEL_PRESERVE;
   options.bandwidth=(sox_dsd_decode_bandwidth_t)dsd_policy.bandwidth;
   options.kernel_fir=dsd_policy.kernel_fir;
-  st=lsx_dsd_f64_transcode_init(&pipeline,&options,have_length,native_total,
+  st=lsx_dsd_f64_transcode_init_selected(&pipeline,&options,have_length,native_total,
       factors,factor_count,map,out_hz,plan->modulator_input_scale,
       headroom,dsd_policy.clip==LSX_DSD_CLIP_WARN,
-      dsd_policy.clip==LSX_DSD_CLIP_ERROR,LSX_DSD_F64_TRANSCODE_FIFO_MAX);
+      dsd_policy.clip==LSX_DSD_CLIP_ERROR,LSX_DSD_F64_TRANSCODE_FIFO_MAX,
+      plan->encoder_id,dsd_policy.sdm12_workers);
   if (st!=SOX_DSD_OK) {
     lsx_fail("native DSD transcode: coordinator initialization failed (%d)",(int)st);
     goto cleanup;
@@ -5439,9 +5444,10 @@ static int dsd_run_native_transcode(void)
       goto cleanup;
     }
     lsx_dsd_f64_encode_destroy(&pipeline.encoder);
-    if (lsx_dsd_f64_encode_init(&pipeline.encoder,pcm_hz,out_hz,channels,
+    if (lsx_dsd_f64_encode_init_selected(&pipeline.encoder,pcm_hz,out_hz,channels,
           plan->modulator_input_scale,headroom,
-          dsd_policy.clip==LSX_DSD_CLIP_WARN)!=SOX_DSD_OK ||
+          dsd_policy.clip==LSX_DSD_CLIP_WARN,plan->encoder_id,
+          dsd_policy.sdm12_workers)!=SOX_DSD_OK ||
         !dsd_p07_same_model(&pipeline.encoder,scan_profile,scan_backend)) {
       lsx_fail("native DSD transcode: exact replay model unavailable");
       goto cleanup;
@@ -5490,6 +5496,7 @@ cleanup:
     lsx_pcmdsd_report record={0};
     if (core && lsx_pcmdsd_report_get(core,&record)==SOX_DSD_OK) {
       lsx_dsd_report_note_encode(core);
+      lsx_pcmdsd_warn_workers(core);
       if (record.clipped_native_samples)
         lsx_warn("native DSD transcode: channel %zu clipped %" PRIu64 " admitted samples",
             i+1,record.clipped_native_samples);
@@ -5743,6 +5750,10 @@ static void display_dsd_help(void)
        "Automatic decoding uses unified mastering filters (1.1.2 at DSD256+). Advanced\n"
        "controls: --decode PROFILE, --encode PROFILE, --dsd-bandwidth adapt|strict,\n"
        "--dsd-level preserve|sacd, --dsd-clip warn|error, --dsd-mode auto|native.\n"
+       "--encode " LSX_DSD_ENCODE_HELP "\n"
+       "Default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
+       "SDM-12 (R16) at DSD64: --sdm12-workers 0..3 per channel (default 3).\n"
+       "Legacy sdm -f sdm-8 is a separate low-level effect.\n"
        "Use --help-effect dsdpcm or pcmdsd for explicit effects.\n"
        "DoP carrier rate = DSD bit clock / 16; no resampling or PCM effects.\n"
        "Supported native clock labels: dsd64, dsd128, dsd256, dsd512, dsd1024.");
@@ -5784,7 +5795,9 @@ static void usage(void)
 "--sdm-guard on|off       Fail-closed legacy 1-bit modulator check; costs CPU (default off)",
 "--decode mastering|wideband|decode.<profile>.dsdNNN",
 "                         DSD reconstruction profile (default unified mastering)",
-"--encode mastering|encode.mastering.vN.dsdNNN  DSD modulation profile",
+"--encode " LSX_DSD_ENCODE_HELP "  DSD modulation profile",
+"--sdm12-workers 0|1|2|3  Speculative workers per SDM-12 channel (default 3)",
+"                         Up to 4 physical cores per concurrent channel; shortfall warns, encoding continues",
 "                         Mastering encoding is active for native DSD64 to DSD1024; guards remain enforced",
 "--dsd-level preserve|sacd  Decoder level convention",
 "--dsd-clip warn|error    Warn/clip interpolated DSD overs (default) or refuse",
@@ -6115,6 +6128,7 @@ static lsx_option_t const long_options[] = {
   {"headroom"        , lsx_option_arg_required, NULL, 0}, /* 41 */
   {"auto-headroom"   , lsx_option_arg_none    , NULL, 0}, /* 42 */
   {"precision"       , lsx_option_arg_required, NULL, 0}, /* 43 */
+  {"sdm12-workers"   , lsx_option_arg_required, NULL, 0}, /* 44 */
 
   /*
    * These instead are indexed by their letters, which limits the
@@ -6575,6 +6589,8 @@ static char parse_gopts_and_fopts(file_t * f)
     int i; /* sscanf silently accepts negative numbers for %u :( */
     char dummy;     /* To check for extraneous chars in optarg. */
 
+    if (optstate.ind<optstate.argc && !strcmp(optstate.argv[optstate.ind],"--encode") &&
+        optstate.ind+1==optstate.argc) {lsx_dsd_encode_usage();exit(1);}
     switch (c=lsx_getopt(&optstate)) {
     case -1:        /* @ one of: file-name, effect name, end of arg-list. */
       return '\0'; /* i.e. not device. */
@@ -6750,7 +6766,7 @@ static char parse_gopts_and_fopts(file_t * f)
           int profile;
           if (!lsx_dsd_profile_parse(optstate.arg,1,&profile,
                 &dsd_policy.encode_pinned_native_hz)) {
-            lsx_fail("--encode: choose mastering or an exact encode.mastering.vN.dsdNNN ID");
+            lsx_dsd_encode_usage();
             exit(1);
           }
           dsd_policy.encode=(lsx_dsd_encode)profile;
@@ -6805,6 +6821,14 @@ static char parse_gopts_and_fopts(file_t * f)
           lsx_fail("choose only one --headroom or --auto-headroom");exit(1);
         }
         dsd_policy.headroom=LSX_DSD_HEADROOM_AUTO;
+        dsd_new_policy_explicit=sox_true;
+        break;
+      case 44:
+        if (!optstate.arg || strlen(optstate.arg)!=1 || optstate.arg[0]<'0' || optstate.arg[0]>'3') {
+          lsx_fail("--sdm12-workers must be 0, 1, 2 or 3");exit(1);
+        }
+        dsd_policy.sdm12_workers=(unsigned)(optstate.arg[0]-'0');
+        dsd_policy.sdm12_workers_specified=1;
         dsd_new_policy_explicit=sox_true;
         break;
       case 36:

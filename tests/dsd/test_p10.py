@@ -191,7 +191,7 @@ def main():
         # and the gate correctly accepts both automatic and explicit DSD64
         # encoding. Asserting refusal here would assert behaviour the project
         # deliberately changed at P15. Refusal remains covered by the
-        # experimental arm, which still resolves no qualified composite, and by
+        # experimental arm, whose retired selector is rejected, and by
         # unqualified_profile_unselectable below.
         for mode in ('auto','explicit','experimental'):
             def gate(mode=mode):
@@ -200,8 +200,7 @@ def main():
                 extra=() if mode=='auto' else ('pcmdsd',*(['-p','experimental'] if mode=='experimental' else []),'2822400')
                 cp=encode(pcm,dst,extra=extra,exe=a.sox,ok=not refused)
                 if refused:
-                    assert ('unqualified' in cp.stderr or 'unavailable' in cp.stderr
-                        or 'no qualified composite' in cp.stderr),cp.stderr
+                    assert 'invalid pcmdsd options' in cp.stderr,cp.stderr
                     return dict(exit_code=cp.returncode,output_created=False,
                         refused=True,diagnostic=clean(cp.stderr))
                 assert 'unqualified' not in cp.stderr,cp.stderr

@@ -6,6 +6,7 @@
  * SACD-style measurement is NOT certified physical SACD metrology. */
 #include "sox_i.h"
 #include "dsd_stats.h"
+#include "dsd_sdm12.h"
 #include "dsd_decode.h"
 #include "pcmdsd_guards.h"
 #include <inttypes.h>
@@ -37,7 +38,7 @@ struct lsx_dsd_stats {
 typedef struct {sox_dsd_report_t base; lsx_dsd_decode profile;
   lsx_dsd_level level; char kernel[24]; uint64_t clips;double peak;} decode_record;
 typedef struct {lsx_pcmdsd_report base; char kernel[24];
-  uint32_t native_hz; double reference_scale;
+  uint32_t native_hz; double reference_scale; int sdm12, qualified;
   char profile[64], certificate[68];} encode_record;
 struct lsx_dsd_report_context {
   decode_record *dec; size_t ndecs;
@@ -441,6 +442,8 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
   } else profile=lsx_pcmdsd_profile_of(encoder);
   if (profile) {
     r->native_hz=profile->native_hz;
+    r->sdm12=profile->sdm12;
+    r->qualified=profile->qualified;
     snprintf(r->profile,sizeof(r->profile),"%s",profile->id);
     if (profile->certificate_sha256)
       snprintf(r->certificate,sizeof(r->certificate),"%s",profile->certificate_sha256);
@@ -554,6 +557,15 @@ static void json_enc(FILE *f,const encode_record *r)
   fputs(",\"coefficient_certificate_sha256\":",f);
   if (r->certificate[0]) jstr(f,r->certificate); else fputs("null",f);
   fputs(",\"sdm_kernel_actual\":",f);jstr(f,r->kernel);
+  if (r->sdm12) {
+    fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
+    fputs(",\"sdm12_release_qualification\":",f);jstr(f,LSX_SDM12_RELEASE_QUALIFICATION);
+    fputs(",\"coefficient_certificate_scope\":",f);jstr(f,"shared-pcmdsd-front-end");
+    fputs(",\"sdm12_controller\":",f);jstr(f,LSX_SDM12_CONTROLLER_ID);
+    fprintf(f,",\"sdm12_workers_requested\":%u,\"sdm12_workers_min\":%u,\"sdm12_workers_max\":%u,\"sdm12_status\":%d,\"sdm12_worker_calls\":",
+        r->base.sdm12_workers_requested,r->base.sdm12_workers_min,r->base.sdm12_workers_max,r->base.sdm12_status);
+    jint(f,r->base.sdm12_worker_calls);
+  }
   fprintf(f,",\"native_hz\":%u,\"source_frames\":",r->native_hz);jint(f,r->base.input_frames);
   fputs(",\"committed_native_frames\":",f);jint(f,r->base.committed_frames);
   fputs(",\"effective_passband_hz\":",f);jnumber(f,r->base.effective_pass_hz);

@@ -200,7 +200,15 @@ int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signali
     chain->effects[chain->length][f].flow = f;
     chain->effects[chain->length][f].priv = lsx_memdup(eff0.priv, eff0.handler.priv_size);
     if (start(&chain->effects[chain->length][f]) != SOX_SUCCESS) {
+      /* The failing start owns its own partial-state cleanup. Stop and
+       * release only the flows whose start succeeded, then kill once. */
+      sox_effect_t *partial = chain->effects[chain->length];
+      free(partial[f].priv);
+      partial[0].flows = f;
+      sox_delete_effect(partial);
+      chain->effects[chain->length] = NULL;
       free(eff0.priv);
+      free(effp);
       return SOX_EOF;
     }
   }

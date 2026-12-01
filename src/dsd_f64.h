@@ -78,6 +78,10 @@ typedef struct {
 sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *encoder,
     uint32_t source_hz, uint32_t native_hz, unsigned channels,
     double reference_scale, double attenuation, bool warn_and_clip);
+sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *,
+    uint32_t source_hz,uint32_t native_hz,unsigned channels,
+    double reference_scale,double attenuation,bool warn_and_clip,
+    const char *profile_id,unsigned workers);
 sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
     const double *interleaved_pcm, size_t *input_frames,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
@@ -125,6 +129,9 @@ sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *,
     const unsigned *output_to_input_map, uint32_t output_native_hz,
     double encoder_reference_scale, double encoder_attenuation,
     bool warn_and_clip, bool adapter_clip_error, size_t fifo_capacity);
+sox_dsd_status_t lsx_dsd_f64_transcode_init_selected(lsx_dsd_f64_transcode *,
+    const sox_dsd_decode_options_t *,bool,uint64_t,const double *,size_t,
+    const unsigned *,uint32_t,double,double,bool,bool,size_t,const char *,unsigned);
 /* The native source is either expanded interleaved signs or a packed block;
  * packed_start indexes the first native-bit frame of the packed block. A
  * zero-frame call is not EOF. Returned counts are frames, not scalar words. */

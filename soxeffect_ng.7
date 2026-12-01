@@ -3731,9 +3731,24 @@ Versioned selectors such as
 and
 .B encode.mastering.v2.dsd512
 pin their output rate.  The high-rate v1 encoders are unqualified and
-cannot be requested as CLI production profiles.  Explicit legacy and
-experimental selections are distinct from qualified mastering; they do
-not enable an unqualified composite modulator.
+cannot be requested as CLI production profiles.  The aliases
+.B default
+and
+.B mastering
+select the per-rate default.
+.B sdm8
+selects v3 at DSD64/128;
+.B sdm12
+or
+.B encode.sdm12.v1.dsd64
+selects R16 at DSD64 only, explicitly available pending release qualification.
+Unsupported combinations fail. The retired legacy and experimental
+composite selectors are not accepted; use low-level sdm or dither.
+Both precision modes select the same profile at supported rates.
+SDM-12 uses unity SACD gain and a 0.5 ceiling.
+.B --sdm12-workers
+requests 0 to 3 workers per channel (default 3); a shortfall warns once
+per affected channel and keeps encoding.
 .SP
 The
 .B \-\-reference
@@ -3743,7 +3758,7 @@ in-process reconstructed DSD reference.  PCM-origin mastering uses a
 modulator state and refuses unsafe output instead of silently clipping
 or writing a failed encode.  These checks do not depend on
 .BR \-\-sdm\-guard ,
-which only controls the older low-level
+which controls the older low-level
 .B sdm
 effect and implicit one-bit dithering.
 .TP

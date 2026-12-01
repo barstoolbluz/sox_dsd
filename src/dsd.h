@@ -36,8 +36,38 @@ typedef enum {LSX_DSD_MODE_LEGACY, LSX_DSD_MODE_AUTO, LSX_DSD_MODE_NATIVE} lsx_d
 /* The unified decoder offers the former v1 mastering bank and wideband.
  * Encoder algorithm versions are independent of decoder profile names. */
 typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1} lsx_dsd_decode;
-typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_LEGACY,
-              LSX_DSD_ENCODE_EXPERIMENTAL} lsx_dsd_encode;
+/* Stable IDs shared by the rate descriptors, aliases and DSP profile rows. */
+#define LSX_DSD_V3_DSD64_ID "encode.mastering.v3.dsd64"
+#define LSX_DSD_V3_DSD128_ID "encode.mastering.v3.dsd128"
+#define LSX_DSD_V1_DSD256_ID "encode.mastering.v1.dsd256"
+#define LSX_DSD_V2_DSD512_ID "encode.mastering.v2.dsd512"
+#define LSX_DSD_V2_DSD1024_ID "encode.mastering.v2.dsd1024"
+/* Explicit non-default shapers: one registration per name/ID/native rate.
+ * The profile's DSP data is separate; use the generated ID and rate there. */
+#define LSX_DSD_ADDITIONAL_ENCODERS(X) \
+  X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400)
+/* One row per alias for help and parsing, plus additional rate rows in
+ * dsd.c for aliases that select more than one immutable profile. */
+#define LSX_DSD_SDM8_NAME "sdm8"
+#define LSX_DSD_BASE_ENCODERS(X) \
+  X(MASTERING, "mastering", NULL, 0) \
+  X(MASTERING, "default", NULL, 0) \
+  X(SDM8, LSX_DSD_SDM8_NAME, LSX_DSD_V3_DSD64_ID, 2822400)
+#define LSX_DSD_HELP_ROW(key, name, id, hz) name "|"
+#define LSX_DSD_ENCODE_HELP LSX_DSD_BASE_ENCODERS(LSX_DSD_HELP_ROW) \
+  LSX_DSD_ADDITIONAL_ENCODERS(LSX_DSD_HELP_ROW) "encode.<profile>.vN.dsdNNN"
+#define LSX_ENCODE_ENUM(key, name, id, hz) LSX_DSD_ENCODE_##key,
+typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
+  LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_ENUM)
+} lsx_dsd_encode;
+#undef LSX_ENCODE_ENUM
+#define LSX_ENCODE_DECL(key, name, id, hz) \
+  extern const char lsx_dsd_encode_id_##key[]; \
+  enum { LSX_DSD_ENCODE_HZ_##key = hz };
+LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_DECL)
+#undef LSX_ENCODE_DECL
+#define LSX_SDM12_DEFAULT_WORKERS 3u
+#define LSX_SDM12_RELEASE_QUALIFICATION "pending-target-host-and-owner-acceptance"
 typedef enum {LSX_DSD_LEVEL_PRESERVE, LSX_DSD_LEVEL_SACD} lsx_dsd_level;
 typedef enum {LSX_DSD_CLIP_WARN, LSX_DSD_CLIP_ERROR} lsx_dsd_clip;
 typedef enum {LSX_DSD_HEADROOM_NONE, LSX_DSD_HEADROOM_FIXED,
@@ -50,6 +80,8 @@ typedef enum {LSX_DSD_COMBINE_SEQUENCE, LSX_DSD_COMBINE_CONCAT,
 
 typedef struct {
   lsx_dsd_decode profile;
+  lsx_dsd_encode encode; /* pcmdsd only; separate from decoder enum */
+  unsigned sdm12_workers;
   lsx_dsd_level level;
   uint32_t rate_hz;
   lsx_dsd_reference reference;
@@ -65,6 +97,8 @@ typedef struct {
   lsx_dsd_mode mode;
   lsx_dsd_decode decode;
   lsx_dsd_encode encode;
+  unsigned sdm12_workers;
+  int sdm12_workers_specified;
   lsx_dsd_level level;
   lsx_dsd_clip clip;
   lsx_dsd_headroom headroom;
@@ -180,7 +214,7 @@ typedef struct {
   double decoder_pass_hz, decoder_stop_hz, decoder_intermediate_hz;
   double effective_bandwidth_hz, decoder_gain, dsd_amplitude_per_pcm_unit;
   double modulator_input_scale;
-  uint32_t native_output_hz;
+  uint32_t native_output_hz, encoder_native_hz;
   int input_decode_count, graph_decode_count, encode_count, dop_count;
   int trim_native_seek, layout_identity_preserved;
   int executable, needs_unimplemented_dsp;
@@ -274,6 +308,10 @@ int lsx_dsdpcm_flow(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
     size_t *, size_t *);
 int lsx_dsdpcm_drain(sox_effect_t *, sox_sample_t *, size_t *);
 int lsx_dsdpcm_stop(sox_effect_t *);
+const char *lsx_dsd_encode_id(lsx_dsd_encode, uint32_t);
+const char *lsx_dsd_encode_name(lsx_dsd_encode);
+const char *lsx_dsd_encode_rates(lsx_dsd_encode, char *, size_t);
+void lsx_dsd_encode_usage(void);
 int lsx_dsd_profile_parse(const char *name, int encode, int *profile, uint32_t *native_hz);
 void lsx_dsd_effect_apply_policy(sox_effect_t *, const lsx_dsd_policy *);
 /* P07 implements explicit reconstruction only; other composites remain future DSP. */

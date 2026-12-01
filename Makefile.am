@@ -244,6 +244,7 @@ check-dsd-cli: all
 	  --sox "$(abs_builddir)/src/sox"
 	$(MAKE) check-dsd-loud-encode
 	$(MAKE) check-dsd-resonator
+	$(MAKE) check-dsd-sdm12
 
 # 2.0.0 certified resonators: exact certificate replay, independent bit-exact
 # oracle and CLI provenance at DSD64/128. No music files needed.
@@ -276,6 +277,7 @@ DSD_PHASE ?= P18
 # DSD_RESULTS=... for comparison or archival qualification.
 DSD_RESULTS ?= $(abs_builddir)/.dsd-check-results/$(DSD_PHASE)
 check-dsd: all
+	$(MAKE) check-dsd-sdm12
 	$(MAKE) check-dsd-optimization
 	$(MAKE) check-sdm-guard-policy
 	@if ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ); then \
@@ -1018,3 +1020,42 @@ EXTRA_DIST += docs/dsd/PHASE08_IMPLEMENTATION_STATUS_2026-11-21.md \
   tests/pcm64/qualification/vendor_audited_v2/dsdqual/analysis.py \
   tests/pcm64/qualification/vendor_audited_v2/dsdqual/common.py \
   tests/pcm64/qualification/vendor_audited_v2/dsdqual/dsf.py
+
+# Quick production checks, independent of the separately preserved oracle.
+.PHONY: check-dsd-sdm12 check-dsd-sdm12-reference
+check-dsd-sdm12: all
+	$(MAKE) -C test dsd_test_sdm12_native$(EXEEXT) dsd_test_sdm12_start_failure$(EXEEXT)
+	"$(abs_builddir)/test/dsd_test_sdm12_start_failure$(EXEEXT)"
+	"$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --negative
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_cli.py" --sox "$(abs_builddir)/src/sox"
+	if test -n "$(OPENMP_CFLAGS)"; then omp=yes; else omp=no; fi; \
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_correction.py" --sox "$(abs_builddir)/src/sox" --openmp $$omp
+if NATIVE_F64
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_binary64.py" --sox "$(abs_builddir)/src/sox"
+else
+	@echo "SKIP SDM-12 native binary64 checks: configured --disable-native-f64"
+endif
+
+# Explicit qualification against the unchanged audit-corrected archive.
+# Requires NumPy 2.3.5; the oracle and historical evidence are not build inputs.
+SDM12_R16_ROOT ?=
+SDM12_RESULTS ?= $(abs_builddir)/.dsd-check-results/sdm12
+check-dsd-sdm12-reference: check-dsd-sdm12
+	@test -f "$(SDM12_R16_ROOT)/correction_2026-11-30/HANDOFF.md" || { echo 'Set SDM12_R16_ROOT to the extracted audit-corrected SDM12_R8 tree' >&2; exit 2; }
+	cd "$(SDM12_R16_ROOT)" && sha256sum -c SHA256SUMS_R16_CORRECTION
+	python3 -c 'import numpy; assert numpy.__version__ == "2.3.5", "R16 requires NumPy 2.3.5"'
+	mkdir -p "$(SDM12_RESULTS)"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm12_reference.py" --r16-root "$(SDM12_R16_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm12_native$(EXEEXT)" --out "$(SDM12_RESULTS)/native.json"
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_native.py
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_machine.py
+	cd "$(SDM12_R16_ROOT)" && python3 correction_2026-11-30/tests/test_coverage.py
+
+EXTRA_DIST += tests/dsd/test_sdm12_cli.py tests/dsd/test_sdm12_correction.py tests/dsd/test_sdm12_reference.py \
+  tests/dsd/test_sdm12_replay.py tests/dsd/measure_sdm12_bands.py \
+  tests/dsd/benchmark_sdm12_integration.py tests/dsd/benchmark_sdm12_native_adapter.py \
+  tests/dsd/benchmark_sdm12_worker_cost.py \
+  docs/dsd/SDM12_R16_INTEGRATION.md docs/dsd/amendments/SDM12_PROFILE_ACCEPTANCE_2026-11-30.md
+
+EXTRA_DIST += tests/dsd/test_sdm12_binary64.py \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_2_2026-11-22.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_3_2026-12-01.md

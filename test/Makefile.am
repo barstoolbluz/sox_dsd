@@ -278,3 +278,28 @@ EXTRA_PROGRAMS += pcm64_cascade_probe
 pcm64_cascade_probe_SOURCES = ../tests/pcm64/qualification/cascade_probe.c
 pcm64_cascade_probe_CPPFLAGS = -I$(top_srcdir)/src
 pcm64_cascade_probe_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
+
+
+# Private native streaming qualification, linked against production objects.
+EXTRA_PROGRAMS += dsd_test_sdm12_native
+dsd_test_sdm12_native_SOURCES = ../tests/dsd/test_sdm12_native.c
+dsd_test_sdm12_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm12_native_LDADD = $(top_builddir)/src/libsdm12_dispatch.la $(top_builddir)/src/libsdm12_scalar.la
+if HAVE_SDM12_FULL
+dsd_test_sdm12_native_LDADD += $(top_builddir)/src/libsdm12_plan.la $(top_builddir)/src/libsdm12_gather.la $(top_builddir)/src/libsdm12_fma.la $(top_builddir)/src/libsdm12_rank4.la $(top_builddir)/src/libsdm12_rank6.la $(top_builddir)/src/libsdm12_rank9.la $(top_builddir)/src/libsdm12_triangular.la $(top_builddir)/src/libsdm12_avx512.la $(top_builddir)/src/libsdm12_avx2.la -lpthread
+endif
+dsd_test_sdm12_native_LDADD += -lm
+
+EXTRA_PROGRAMS += dsd_test_sdm12_start_failure
+dsd_test_sdm12_start_failure_SOURCES = ../tests/dsd/test_sdm12_start_failure.c
+dsd_test_sdm12_start_failure_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm12_start_failure_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
+
+if HAVE_SDM12_FULL
+# Target timing diagnostic with actual pthread call latency instrumentation.
+EXTRA_PROGRAMS += dsd_test_sdm12_worker_cost
+dsd_test_sdm12_worker_cost_SOURCES = ../tests/dsd/test_sdm12_worker_cost.c
+dsd_test_sdm12_worker_cost_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm12_worker_cost_LDFLAGS = -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_attr_init,--wrap=pthread_attr_setaffinity_np,--wrap=pthread_attr_destroy
+dsd_test_sdm12_worker_cost_LDADD = $(dsd_test_sdm12_native_LDADD)
+endif

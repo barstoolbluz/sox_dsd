@@ -70,20 +70,26 @@ def verify(source):
     p=expected()
     if p.get('schema')!='p08-accepted-source-independent-reference/1':
         raise AssertionError('unrecognized independent qualification baseline')
+    from immutable_reference_guard import (AM3_SOURCE_PINS, owner_approvals,
+        validate_am3_sources, validate_owner_pcmdsd, validate_decoder_table,
+        validate_am1_header, validate_am1_source, validate_pair)
+    owner_approvals()
+    validate_am3_sources(source)
     for relative,want in p['source_file_sha256'].items():
         path=source/relative
         if not path.is_file() or not path.resolve().is_relative_to(source):
             raise AssertionError('missing accepted production source: '+relative)
-        if digest(path) != want and relative not in PHASE08_CHANGED_SOURCES:
+        if (digest(path) != want and relative not in PHASE08_CHANGED_SOURCES
+                and relative not in AM3_SOURCE_PINS):
             raise AssertionError('unapproved production source changed: '+relative)
     # The changed encoder/decoder tables and headers have separate byte-exact
     # owner-scope verification; do not silently extend the old accepted
     # source identity to them.
-    from immutable_reference_guard import (owner_approvals,
-        validate_owner_pcmdsd, validate_decoder_table, validate_am1_header)
-    owner_approvals()
     validate_owner_pcmdsd((source/'src/pcmdsd.c').read_bytes())
     validate_decoder_table((source/'src/dsd.c').read_bytes())
+    validate_pair('src/pcmdsd.h', (source/'src/pcmdsd.h').read_bytes())
+    for name in ('src/dsd_decode.c','src/dsd_stats.c'):
+        validate_am1_source(name, (source/name).read_bytes())
     for name in ('src/dsd_coeffs_112.h','src/pcmdsd_coeffs_112.h'):
         validate_am1_header(name, (source/name).read_bytes())
     for relative,want in p['src_stage_files'].items():

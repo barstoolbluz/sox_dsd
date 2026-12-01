@@ -20,11 +20,14 @@ typedef struct {
   /* 2.0.0: nonzero selects the certified switched-resonator modulator for
    * this clock instead of the legacy SDM; bounds is then NULL. */
   int resonator;
+  int sdm12;
+  int development_selectable; /* explicit owner admission, not release qualification */
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
-  LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR
+  LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
+  LSX_PCMDSD_SDM12_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -40,6 +43,9 @@ typedef struct {
   sdm_normal_monitor_t monitor;
   /* Certified resonator recovery-mode counters; zero for the legacy SDM. */
   uint64_t recovery_entries, recovery_steps;
+  unsigned sdm12_workers_requested, sdm12_workers_min, sdm12_workers_max;
+  uint64_t sdm12_worker_calls;
+  int sdm12_status;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.
@@ -62,6 +68,7 @@ void lsx_pcmdsd_observe_admitted(lsx_pcmdsd *,
 /* Effect-only controls. Core qualification callers retain strict overload
  * refusal and exact unmodified modulation unless they opt in. */
 double lsx_pcmdsd_warn_clip_ceiling(uint32_t native_hz);
+double lsx_pcmdsd_profile_clip_ceiling(const lsx_pcmdsd_profile *);
 double lsx_pcmdsd_default_warn_gain(uint32_t native_hz);
 void lsx_pcmdsd_set_clip(lsx_pcmdsd *, int warn_and_clip);
 void lsx_pcmdsd_set_gain(lsx_pcmdsd *, double attenuation);
@@ -74,7 +81,15 @@ double lsx_pcmdsd_reference_scale(const lsx_pcmdsd *);
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find(uint32_t);
 /* Private exact-ID lookup for unqualified candidate instrumentation. */
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find_id(uint32_t, const char *);
+int lsx_pcmdsd_profile_selectable(const lsx_pcmdsd_profile *);
 int lsx_pcmdsd_qualified(uint32_t);
+/* channels is the concurrent effect-flow group size; zero denotes the
+ * serial binary64 coordinator, which reuses the entire permitted core set. */
+sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
+    const lsx_pcmdsd_profile *,double reference_scale,unsigned channel,
+    unsigned channels,unsigned workers,lsx_pcmdsd **);
+/* Report the actual speculative-worker shortfall once at route teardown. */
+void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t input_hz, uint32_t native_hz,
     double reference_scale, unsigned channel, lsx_pcmdsd **);
 /* Calibration is explicit: NULL bounds means training WITHOUT finite guard

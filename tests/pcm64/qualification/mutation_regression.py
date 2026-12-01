@@ -27,6 +27,7 @@ import mpmath as mp
 from attestation import (expected as pinned, verify as verify_accepted_source,
                          PHASE08_CHANGED_SOURCES)
 from audited_spectrum import analyze as audited_analysis, BANDS
+from immutable_reference_guard import AM3_SOURCE_PINS, AM3_FROZEN
 
 HERE=Path(__file__).resolve().parent
 SOURCE=HERE.parents[2]
@@ -61,7 +62,8 @@ def imported(name,path):
 
 def production_fault(name,patch,work):
     root=work/'source'; pin=pinned()['source_file_sha256']
-    for filename in (*pin, 'src/dsd_coeffs_112.h', 'src/pcmdsd_coeffs_112.h'):
+    for filename in sorted(set(pin) | set(AM3_SOURCE_PINS) | set(AM3_FROZEN) |
+                           {'src/dsd_coeffs_112.h', 'src/pcmdsd_coeffs_112.h'}):
         target=root/filename;target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(SOURCE/filename,target)
     # This fixture is an isolated source snapshot, not an executable mutant.
@@ -81,6 +83,7 @@ def production_fault(name,patch,work):
         demand(any(token in reason for token in (
                    'unapproved production source changed: '+mutated,
                    'UNAUTHORIZED SOURCE CHANGE: '+mutated,
+                   'UNAUTHORIZED AM3 SOURCE CHANGE: '+mutated,
                    'UNAUTHORIZED REFERENCE CHANGE: '+mutated)),
                'rejected for unrelated reason '+reason)
         return 'PROVENANCE_ONLY: pinned source or owner-scope rejection: '+reason

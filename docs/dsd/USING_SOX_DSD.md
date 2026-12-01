@@ -231,7 +231,7 @@ sox --decode wideband --dsd-bandwidth strict source64.dsf \
 sox --encode encode.mastering.v3.dsd128 source.wav -r dsd128 output.dsf
 ```
 
-For encoding, `--encode mastering` selects the certified mastering-v3
+For encoding, `--encode default` and `--encode mastering` select the certified mastering-v3
 switched-resonator modulator for DSD64/128, mastering-v1 for DSD256 and
 mastering-v2 CLANS-7 for DSD512/1024. These DSD256/512/1024 encoders
 remain usable, but stability with the 1.1.2 front end has **not yet been
@@ -247,6 +247,47 @@ is 0.45, below that threshold. Use
 `--dsd-clip error` to turn input-level overshoots into fatal errors, or
 `--headroom` / `--auto-headroom` to avoid clipping without modifying the
 mastering profile. See [Loud PCM masters](#loud-pcm-masters-clipping-and-headroom).
+
+### Explicit SDM-12 DSD64 encoder
+
+`--encode sdm8` selects the current v3 switched-resonator profile at DSD64
+or DSD128. `--encode sdm12` (exact ID `encode.sdm12.v1.dsd64`) selects the
+R16 predictive SDM-12 at DSD64 only. No selector changes the existing defaults.
+`sdm8` at other rates and `sdm12` at any other rate fail. The low-level
+`sdm -f sdm-8` and `dither -p 1` remain separate legacy paths; `--encode legacy`
+and `--encode experimental` are not supported.
+
+```sh
+sox --encode sdm12 source.wav -r dsd64 output.dsf
+sox --multi-threaded --encode sdm12 --sdm12-workers 3 --report encode.json \
+  source.wav -r dsd64 output.dff
+```
+
+The development profile uses unity SACD gain: 0 dBFS PCM maps to 0.5 native
+units and the interpolation clip ceiling is ±0.5. `--headroom 0` is unity;
+positive `--headroom` attenuates, and `--auto-headroom` measures against 0.5
+without boosting. Strict clipping and state/search errors fail the job.
+The default DSD64/128 profiles also use unity gain and a 0.5 ceiling;
+DSD256+ retain 0.9 gain and a 0.45 ceiling in warn mode. Both precision
+modes support SDM-12. Native binary64 encoding remains limited to DSD64/128.
+`pcmdsd --reference auto|pcm|dsd` sets the native amplitude per PCM unit:
+`auto` uses the planned reference (0.5 for PCM-origin input), `pcm` forces
+0.5, and `dsd` forces 1.0. SDM-12 retains its ±0.5 envelope in all cases.
+
+`--sdm12-workers 0|1|2|3` requests speculative workers **per channel**, in
+addition to its encoder thread. The default is three. Three workers require
+four eligible physical cores in total with serial channel flows; concurrent
+flows need four per channel (eight for stereo, 24 for six channels).
+With insufficient permitted cores or without a supported backend, fewer or
+zero workers may run. One warning per affected channel gives requested and
+minimum effective workers over calls committing at least 4096 samples, with
+the cause when known. Short final calls are excluded and encoding continues.
+The report records actual backend and effective worker range for eligible calls. `--multi-threaded` enables concurrent channel flows
+where supported by the legacy SoX effects chain. The native binary64
+coordinator calls channels serially and reuses the same physical-core group.
+Worker settings do not change the bits.
+The frozen R16 profile improves audio-band residual at the cost of increased
+ultrasonic residual in some bands. See [integration and qualification](SDM12_R16_INTEGRATION.md).
 
 The low-level `rate -v` effect changes the resampling response and can
 therefore change one-bit output relative to an unqualified legacy `rate`

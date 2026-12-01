@@ -1475,17 +1475,43 @@ pin the bank and input clock; a clock mismatch fails.  The historical
 and versioned decoder IDs (including mastering v2) are not accepted.
 Decoder naming is independent of the versioned mastering encoder IDs.
 .TP
-.B \-\-encode mastering|ID
-Select a qualified PCM-to-DSD modulator.  The default
+.B \-\-encode default|sdm8|sdm12|mastering|ID
+Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
-selects encode.mastering.v3.dsd64/128 (the certified switched-resonator
-modulators), encode.mastering.v1.dsd256 or
-encode.mastering.v2.dsd512/1024, depending on output clock.
-An explicit ID such as
-.B encode.mastering.v3.dsd128
-pins the DSD output clock.  Out-of-range modulation fails rather than
-silently clipping; lower the PCM input level and retry.  The legacy and
-experimental selectors do not authorize unqualified composite encoding.
+select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
+encode.mastering.v1.dsd256, encode.mastering.v2.dsd512, or
+encode.mastering.v2.dsd1024, according to the output clock.
+.B sdm8
+selects the v3 switched-resonator profiles at DSD64 and DSD128;
+.B sdm12
+selects the explicitly available development profile
+.B encode.sdm12.v1.dsd64
+at DSD64 only. Exact IDs pin their clock; unsupported combinations fail.
+The low-level
+.B sdm \-f sdm-8
+selects the older SDM-8 effect, distinct from the v3 composite.
+SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
+interpolation overs clipped at +/\-0.5 by default. The v3 DSD64/128 profiles also use unity gain and a +/\-0.5 ceiling.
+Both precision routes accept these selectors; binary64 encoding remains
+limited to DSD64/128.
+.B \-\-dsd\-clip error
+refuses overs; headroom controls apply before modulation. The explicit
+.B pcmdsd \-\-reference auto|pcm|dsd
+option uses the planned reference, forces 0.5, or forces 1.0 respectively
+(native amplitude per PCM unit). SDM-12 retains its +/\-0.5 envelope.
+.TP
+.B \-\-sdm12\-workers 0|1|2|3
+Request speculative workers per SDM-12 channel (default 3). The full
+request needs four physical cores including the encoder thread in serial
+channel mode, or four per channel in concurrent mode (eight for stereo,
+24 for six channels). The native binary64 coordinator processes channels
+serially and reuses the same core group.
+Fewer permitted physical cores, unavailable SIMD, or runtime binding
+may reduce the actual count. At default verbosity, one warning per
+affected channel reports the requested count, the minimum effective
+count over eligible calls (at least 4096 committed samples), and the
+cause when known; short tails are excluded.
+Encoding continues with identical bits. This option requires SDM-12.
 .TP
 .B \-\-dsd\-mode auto|native|legacy
 Advanced domain policy.  Automatic routing is the default for DSD
@@ -1514,8 +1540,9 @@ Choose the processing precision.  The default
 .B auto
 retains the established SoX processing path.  An explicit
 .B 64
-selects the qualified native binary64 route only for graphs and formats
+selects the native binary64 route only for graphs and formats
 that its planner admits; it does not enable binary64 processing by default.
+SDM-12 is admitted as a development profile at DSD64.
 For native PCM-to-DSD encoding, binary64 requires a built-in WAV or FLAC
 source whose actual input descriptor is a seekable regular file.  It
 refuses WAV and FLAC fed by a pipe or named FIFO, and WAV with an unknown
@@ -1551,7 +1578,7 @@ report.  No samples from the failed processing block are published.
 A pipe may already contain earlier completed blocks; a failed regular
 file is removed.  The ordinary integer-PCM graph boundary retains the
 standard SoX saturation behavior.  In warning mode, the certified DSD64 and
-DSD128 mastering modulators use unity gain (0 dB default headroom) and a
+DSD128 mastering modulators and the DSD64 SDM-12 profile use unity gain (0 dB default headroom) and a
 0.5 native input warning/clip ceiling, reflecting the owner-approved
 certified input envelope.  DSD256, DSD512 and DSD1024 retain the default
 0.9 linear gain (a 0.91515 dB cut) and the 0.45 warning/clip ceiling.
@@ -1563,7 +1590,8 @@ interpolated peaks above 0.5 nominal modulator-input units are refused,
 subject only to a two-source-int32-LSB admission tolerance (at 0.5 scale:
 2/2147483647 times 0.5, approximately 4.66e-10).  A peak within that
 tolerance is still checked against the selected kernel's safety guards;
-it is not silently clamped.  At DSD256/512/1024, the error-mode refusal
+it is not silently clamped.  SDM-12 admits no peak above 0.5.
+At DSD256/512/1024, the error-mode refusal
 threshold is therefore higher than the warning-mode 0.45 ceiling.  An
 explicit
 .B \-\-headroom

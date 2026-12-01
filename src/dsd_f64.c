@@ -235,15 +235,18 @@ pcm_f64_status lsx_dsd_f64_spool_close(lsx_dsd_f64_spool *s)
 /* Source input and DSD outputs are frame-interleaved; the existing composite
  * is mono and owns its state. Keep its per-channel input and bit buffers
  * separate, then submit output only after every channel agrees on progress. */
-sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *e,
+sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *e,
     uint32_t source_hz, uint32_t native_hz, unsigned channels,
-    double reference_scale, double attenuation, bool warn_and_clip)
+    double reference_scale, double attenuation, bool warn_and_clip,
+    const char *profile_id, unsigned workers)
 {
   size_t i;
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find_id(native_hz,profile_id);
   if (!e || !source_hz || !channels || channels>64 ||
       (reference_scale!=.5 && reference_scale!=1.) ||
       !isfinite(attenuation) || attenuation<=0. || attenuation>1. ||
-      (native_hz!=2822400 && native_hz!=5644800))
+      (native_hz!=2822400 && native_hz!=5644800) ||
+      !lsx_pcmdsd_profile_selectable(profile) || workers>3)
     return SOX_DSD_BAD_ARGUMENT;
   memset(e,0,sizeof(*e));
   e->channels=channels;e->native_hz=native_hz;e->source_hz=source_hz;
@@ -251,8 +254,8 @@ sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *e,
   e->bits=malloc((size_t)channels*LSX_DSD_F64_ENCODE_OUTPUT*sizeof(sox_sample_t));
   if (!e->planar || !e->bits) goto failure;
   for (i=0;i<channels;i++) {
-    sox_dsd_status_t rc=lsx_pcmdsd_create(source_hz,native_hz,
-        reference_scale,(unsigned)i,&e->channel[i]);
+    sox_dsd_status_t rc=lsx_pcmdsd_create_profile(source_hz,profile,
+        reference_scale,(unsigned)i,0,workers,&e->channel[i]);
     if (rc!=SOX_DSD_OK) goto failure;
     lsx_pcmdsd_set_gain(e->channel[i],attenuation);
     lsx_pcmdsd_set_clip(e->channel[i],warn_and_clip);
@@ -261,6 +264,15 @@ sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *e,
 failure:
   lsx_dsd_f64_encode_destroy(e);
   return SOX_DSD_UNSUPPORTED;
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *e,
+    uint32_t source_hz,uint32_t native_hz,unsigned channels,
+    double reference_scale,double attenuation,bool warn_and_clip)
+{
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(native_hz);
+  return lsx_dsd_f64_encode_init_selected(e,source_hz,native_hz,channels,
+      reference_scale,attenuation,warn_and_clip,profile?profile->id:NULL,0);
 }
 
 static sox_dsd_status_t encoder_failure(lsx_dsd_f64_encoder *e,
@@ -449,11 +461,12 @@ void lsx_dsd_f64_transcode_destroy(lsx_dsd_f64_transcode *t)
   memset(t,0,sizeof(*t));
 }
 
-sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *t,
+sox_dsd_status_t lsx_dsd_f64_transcode_init_selected(lsx_dsd_f64_transcode *t,
     const sox_dsd_decode_options_t *options, bool known, uint64_t native_frames,
     const double *gains, size_t gain_count, const unsigned *map,
     uint32_t output_hz, double reference, double attenuation,
-    bool warn_clip, bool clip_error, size_t fifo_capacity)
+    bool warn_clip, bool clip_error, size_t fifo_capacity,
+    const char *profile_id, unsigned workers)
 {
   pcm_f64_format format={0};
   sox_dsd_status_t st;
@@ -476,13 +489,25 @@ sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *t,
         known,t->decoder.pcm_expected)!=PCM_F64_OK) goto error;
   if (lsx_dsd_f64_init(&t->pcm,&format,gains,gain_count,map)!=PCM_F64_OK)
     goto error;
-  st=lsx_dsd_f64_encode_init(&t->encoder,options->output_hz,output_hz,
-      options->channels,reference,attenuation,warn_clip);
+  st=lsx_dsd_f64_encode_init_selected(&t->encoder,options->output_hz,output_hz,
+      options->channels,reference,attenuation,warn_clip,profile_id,workers);
   if (st!=SOX_DSD_OK) goto error;
   return SOX_DSD_OK;
 error:
   lsx_dsd_f64_transcode_destroy(t);
   return SOX_DSD_UNSUPPORTED;
+}
+
+sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *t,
+    const sox_dsd_decode_options_t *options,bool known,uint64_t native_frames,
+    const double *gains,size_t gain_count,const unsigned *map,
+    uint32_t output_hz,double reference,double attenuation,
+    bool warn_clip,bool clip_error,size_t fifo_capacity)
+{
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(output_hz);
+  return lsx_dsd_f64_transcode_init_selected(t,options,known,native_frames,
+      gains,gain_count,map,output_hz,reference,attenuation,warn_clip,clip_error,
+      fifo_capacity,profile?profile->id:NULL,0);
 }
 
 /* Reconstruction adapter clipping is evaluated at the exact legacy boundary:

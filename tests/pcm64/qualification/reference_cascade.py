@@ -30,7 +30,8 @@ sys.path.insert(0,str(SOURCE/'tests/dsd'))
 from p15_src_bound_operator import load_snapshot
 from fir_reference import BANKS, sha256, window_at
 from attestation import expected as accepted_manifest, digest as sha_file, REFERENCE
-from immutable_reference_guard import validate_owner_pcmdsd, baseline_bytes
+from immutable_reference_guard import (validate_owner_pcmdsd, baseline_bytes,
+    validate_pair, owner_approvals)
 
 PRECISIONS=(192,256,384)
 FRAMES=1537
@@ -53,6 +54,7 @@ def verify_frozen_encoder_frontend(source):
     full-tree guard correctly rejects the Phase 08 decoder changes and must
     not be weakened or regenerated as an implementation side effect.
     """
+    owner_approvals()
     contract=accepted_manifest()
     demand(contract.get('schema')=='p08-accepted-source-independent-reference/1',
            'invalid predecessor reference schema')
@@ -63,6 +65,9 @@ def verify_frozen_encoder_frontend(source):
         # then compare the pinned *predecessor* for the unchanged v3 rows.
         if name == 'src/pcmdsd.c':
             validate_owner_pcmdsd((source/name).read_bytes())
+            observed = hashlib.sha256(baseline_bytes(name)).hexdigest()
+        elif name == 'src/pcmdsd.h':
+            validate_pair(name, (source/name).read_bytes())
             observed = hashlib.sha256(baseline_bytes(name)).hexdigest()
         else:
             observed = sha_file(source/name)
