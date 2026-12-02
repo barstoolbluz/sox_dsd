@@ -248,6 +248,26 @@ is 0.45, below that threshold. Use
 `--headroom` / `--auto-headroom` to avoid clipping without modifying the
 mastering profile. See [Loud PCM masters](#loud-pcm-masters-clipping-and-headroom).
 
+### Explicit SDM-10 DSD64 encoder
+
+`--encode sdm10` (exact ID `encode.sdm10.v1.dsd64`) selects owner-qualified
+R9 candidate `1b9154348dda` at DSD64 only, with or without `--precision 64`.
+It does not change the default. Unity SACD gain maps PCM full scale to
+native 0.5; warn mode clips overs above ±0.5. Strict mode rejects overloads.
+
+```sh
+sox --encode sdm10 source.wav -r dsd64 output.dsf
+sox --precision 64 --encode sdm10 --report encode.json source.wav -r dsd64 output.dsf
+```
+
+Sustained near-full-scale DC may be unstable. In the owner’s signed-DC soak,
+the −0.4995 native DC case first failed in second 419 (821,729 interventions
+in that second). The owner accepts this limitation and waives the 1800 s
+soak on the basis of native qualification and the 240-entry music corpus.
+Guard interventions retain guarded decisions, warn once per affected channel,
+and are counted as `sdm10_guard_interventions` in each encoder report row.
+See [integration and qualification](SDM10_R9_INTEGRATION.md).
+
 ### Explicit SDM-12 DSD64 encoder
 
 `--encode sdm8` selects the current v3 switched-resonator profile at DSD64

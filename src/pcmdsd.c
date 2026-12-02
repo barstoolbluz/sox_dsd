@@ -18,6 +18,9 @@
 #include "dsd_coremath_gain.h"
 
 #include "dsd_sdm12.h"
+#include "sdm10/sdm10.h"
+/* R4 qualified opt_auto exposes this read-only dispatch query. */
+extern const char *sdm10_perf_kernel(void);
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -60,14 +63,14 @@ static const lsx_pcmdsd_profile profiles[] = {
    * certificate_sha256 names the front-end coefficient manifest; the
    * modulator's certificate is lsx_dsd_resonator_identity(). */
   {LSX_DSD_V3_DSD64_ID,2822400,88200,20000,40000,
-    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0},
+    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0,0},
   {LSX_DSD_V3_DSD128_ID,5644800,176400,30000,60000,
-    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0},
+    lsx_pcmdsd_coeff_master128,77,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,1,0,0,0},
   /* AM1: at DSD256+ only the FIR/front-end rate and pass/stop edges
    * change to 1.1.2. The v1/v2 SDM modulators and guards do not change.
    * P10 front-end certificate authenticates only unchanged DSD64/128. */
   {LSX_DSD_V1_DSD256_ID,11289600,352800,60000,100000,
-    lsx_dsd112_encoder_master256_1024,117,lsx_pcmdsd_guards[2],1,NULL,0,0,0},
+    lsx_dsd112_encoder_master256_1024,117,lsx_pcmdsd_guards[2],1,NULL,0,0,0,0},
   /* P21, 2026-10-23: the operator declared the high-rate evidence satisfied
    * and authorized both clocks. The qualified profile at each is the v2
    * CLANS-7 recurrence, which passed training 17/17, verify 17, holdout
@@ -87,20 +90,22 @@ static const lsx_pcmdsd_profile profiles[] = {
    * certificate_sha256 names the coefficient manifest, not the modulator;
    * the changed 1.1.2 high-rate FIRs carry no historical P10 certificate. */
   {LSX_DSD_V2_DSD512_ID,22579200,352800,88200,148200,
-    lsx_dsd112_encoder_master512,81,lsx_pcmdsd_p20_guards,1,NULL,0,0,0},
+    lsx_dsd112_encoder_master512,81,lsx_pcmdsd_p20_guards,1,NULL,0,0,0,0},
   {"encode.mastering.v1.dsd512",22579200,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0,0,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[3],0,NULL,0,0,0,0},
   {LSX_DSD_V2_DSD1024_ID,45158400,705600,120000,200000,
-    lsx_dsd112_encoder_master256_1024,117,lsx_pcmdsd_v2_guards,1,NULL,0,0,0},
+    lsx_dsd112_encoder_master256_1024,117,lsx_pcmdsd_v2_guards,1,NULL,0,0,0,0},
   {"encode.mastering.v1.dsd1024",45158400,176400,40000,80000,
-    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0,0,0},
+    lsx_pcmdsd_coeff_master64_256,61,lsx_pcmdsd_guards[4],0,NULL,0,0,0,0},
   /* Explicit only. The default lookup must keep returning the first row. */
   {lsx_dsd_encode_id_SDM12,LSX_DSD_ENCODE_HZ_SDM12,88200,20000,40000,
-    lsx_pcmdsd_coeff_master64_256,61,NULL,0,LSX_PCMDSD_CERTIFICATE_SHA256,0,1,1}
+    lsx_pcmdsd_coeff_master64_256,61,NULL,0,LSX_PCMDSD_CERTIFICATE_SHA256,0,1,1,0},
+  {lsx_dsd_encode_id_SDM10,LSX_DSD_ENCODE_HZ_SDM10,88200,20000,40000,
+    lsx_pcmdsd_coeff_master64_256,61,NULL,1,LSX_PCMDSD_CERTIFICATE_SHA256,0,0,0,1}
 };
 
 double lsx_pcmdsd_profile_clip_ceiling(const lsx_pcmdsd_profile *profile)
-{return profile && profile->sdm12 ? .5 : lsx_pcmdsd_warn_clip_ceiling(profile?profile->native_hz:0);}
+{return profile && (profile->sdm12 || profile->sdm10) ? .5 : lsx_pcmdsd_warn_clip_ceiling(profile?profile->native_hz:0);}
 
 struct lsx_pcmdsd {
   const lsx_pcmdsd_profile *profile;
@@ -118,6 +123,7 @@ struct lsx_pcmdsd {
   const lsx_dsd_kernel *sdm_kernel; /* context-owned, immutable */
   lsx_dsd_resonator resonator;
   lsx_sdm12_stream *sdm12;
+  sdm10_state sdm10;
   uint64_t native_received;
   lsx_pcmdsd_report report;
   sox_dsd_status_t error;
@@ -135,6 +141,7 @@ double lsx_pcmdsd_reference_scale(const lsx_pcmdsd *p)
 const char *lsx_pcmdsd_kernel_name(const lsx_pcmdsd *p)
 {
   if (p && p->profile->resonator) return "resonator";
+  if (p && p->profile->sdm10) return sdm10_perf_kernel();
   if (p && p->sdm12) return lsx_sdm12_stream_backend(p->sdm12);
   return p && p->sdm_kernel ? p->sdm_kernel->name : NULL;
 }
@@ -229,10 +236,10 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   if (!source_hz || (scale!=.5 && scale!=1.)) return SOX_DSD_BAD_ARGUMENT;
   if (!profile || profile->native_hz!=native_hz) return SOX_DSD_UNSUPPORTED;
   /* No legacy SDM control or guard exists at a resonator clock. */
-  if ((profile->resonator || profile->sdm12) && (control || bounds)) return SOX_DSD_UNSUPPORTED;
-  if (!profile->resonator && !profile->sdm12 && !control)
+  if ((profile->resonator || profile->sdm12 || profile->sdm10) && (control || bounds)) return SOX_DSD_UNSUPPORTED;
+  if (!profile->resonator && !profile->sdm12 && !profile->sdm10 && !control)
     control=sdm_profile_find(profile->id,native_hz);
-  if (!profile->resonator && !profile->sdm12 && (!control || sdm_profile_rate(control)!=native_hz))
+  if (!profile->resonator && !profile->sdm12 && !profile->sdm10 && (!control || sdm_profile_rate(control)!=native_hz))
     return SOX_DSD_UNSUPPORTED;
   /* An explicitly named candidate chooses its matching composite definition;
    * legacy diagnostic controls retain the existing per-clock default. */
@@ -251,7 +258,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   p->gain=1.;
   p->clip_ceiling=lsx_pcmdsd_profile_clip_ceiling(profile);
   /* Two SOURCE int32 LSBs in normalized PCM, mapped by the resolved scale. */
-  p->envelope=profile->sdm12?.5:.5+scale*(2./SOX_SAMPLE_MAX);
+  p->envelope=(profile->sdm12 || profile->sdm10)?.5:.5+scale*(2./SOX_SAMPLE_MAX);
   p->guarded=bounds!=NULL;
   if (bounds) memcpy(p->bounds,bounds,sizeof(p->bounds));
   p->report.channel=channel;
@@ -269,6 +276,13 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   cfg.input_hz=profile->working_hz;cfg.output_hz=native_hz;
   rc=lsx_rate_f64_create(&cfg,&p->interpolator);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
+  if (profile->sdm10) {
+    const char *id=sdm10_id(3);
+    if (!id || strcmp(id,LSX_SDM10_CANDIDATE_ID) || sdm10_init(&p->sdm10,3)!=SDM10_OK) {
+      lsx_pcmdsd_destroy(p);return SOX_DSD_UNSUPPORTED;
+    }
+    *out=p;return SOX_DSD_OK;
+  }
   if (profile->sdm12) {
     const char *force=getenv("SOX_DSD_SDM12_BACKEND");
     unsigned lane=0, lanes=1;
@@ -379,6 +393,40 @@ static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
       0,UINT_MAX);
 }
 
+/* The R9 predictor uses constant-input receding horizon, not future input.
+ * Each block can therefore commit immediately with no synthetic EOF tail. */
+static sox_dsd_status_t modulate_sdm10(lsx_pcmdsd *p,const double *in,
+    sox_sample_t *out,size_t n)
+{
+  size_t done=0;
+  while (done<n) {
+    int8_t bits[PCMDSD_NATIVE_BATCH];
+    size_t i,m=min(n-done,(size_t)PCMDSD_NATIVE_BATCH);
+    int status;
+    for (i=0;i<m;++i) {
+      double x=in[done+i];
+      if (!isfinite(x)) {
+        fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,x,UINT_MAX);
+        p->report.first_bad_frame=p->sdm.frames+i;return p->error;
+      }
+      if (fabs(x)>p->report.peak) p->report.peak=fabs(x);
+      if (fabs(x)>p->envelope) {
+        fail_stream(p,LSX_PCMDSD_INTERPOLATION_OVERLOAD,x,UINT_MAX);
+        p->report.first_bad_frame=p->sdm.frames+i;return p->error;
+      }
+    }
+    status=sdm10_process(&p->sdm10,in+done,bits,m);
+    if (status!=SDM10_OK) {
+      p->report.sdm10_status=status;
+      return fail_stream(p,LSX_PCMDSD_SDM10_FAILURE,status,UINT_MAX);
+    }
+    for (i=0;i<m;++i) out[done+i]=bits[i]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    p->sdm.frames=p->sdm10.samples;
+    done+=m;
+  }
+  return SOX_DSD_OK;
+}
+
 /* Called on already scaled samples. No clamp, gain rescue, reset or fallback.
  * The guarded recurrence checks its next bank before committing a decision. */
 sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
@@ -404,6 +452,7 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
     p->sdm.frames+=n;
     return SOX_DSD_OK;
   }
+  if (p->profile->sdm10) return modulate_sdm10(p,input,output,n);
   if (p->sdm12) return SOX_DSD_UNSUPPORTED; /* needs streaming lookahead */
   if (p->profile->resonator) return resonate(p,input,output,n);
   /* One immutable per-context call for the entire block. Each ISA kernel
@@ -632,6 +681,7 @@ sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *p,lsx_pcmdsd_report *r)
 {
   if (!p || !r) return SOX_DSD_BAD_ARGUMENT;
   *r=p->report;
+  if (p->profile->sdm10) r->sdm10_guard_interventions=p->sdm10.interventions;
   if (p->sdm12) lsx_sdm12_stream_workers(p->sdm12,&r->sdm12_workers_min,
       &r->sdm12_workers_max,&r->sdm12_worker_calls);
   return SOX_DSD_OK;
@@ -722,7 +772,7 @@ static int effect_failure(sox_effect_t *e)
   lsx_pcmdsd_report_get(p->encoder,&r);
   static const char *const failures[]={"none","nonfinite input",
     "interpolation overload","nonfinite modulator state","state guard exceeded",
-    "stream error","SDM-12 encoder failure"};
+    "stream error","SDM-12 encoder failure","SDM-10 encoder failure"};
   /* No allocation, buffer or formatting work on the successful read path.
    * The FIRST rejected sample supplies a lower bound, not the attenuation
    * that would admit the rest of the stream.  Keep that distinction visible. */
@@ -945,6 +995,13 @@ void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *p)
   }
 }
 
+void lsx_pcmdsd_warn_sdm10(const lsx_pcmdsd *p)
+{
+  if (p && p->profile->sdm10 && p->sdm10.interventions)
+    lsx_warn("SDM-10 channel %u: %" PRIu64 " guard interventions; encoding continued with guarded decisions",
+        p->report.channel+1,p->sdm10.interventions);
+}
+
 int lsx_pcmdsd_stop(sox_effect_t *e)
 {
   lsx_pcmdsd_private *p=e->priv;
@@ -953,6 +1010,7 @@ int lsx_pcmdsd_stop(sox_effect_t *e)
     lsx_pcmdsd_report_get(p->encoder,&r);
     lsx_dsd_report_note_encode(p->encoder);
     lsx_pcmdsd_warn_workers(p->encoder);
+    lsx_pcmdsd_warn_sdm10(p->encoder);
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
   }
   if (p->scan_file) {lsx_close_tmpfile(p->scan_file);p->scan_file=NULL;}

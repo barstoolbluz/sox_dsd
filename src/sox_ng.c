@@ -4576,7 +4576,7 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
 {
   static const char *const failures[]={"none","nonfinite input",
     "interpolation overload","nonfinite modulator state","state guard exceeded",
-    "stream error","SDM-12 encoder failure"};
+    "stream error","SDM-12 encoder failure","SDM-10 encoder failure"};
   static const char *const reasons[]={"ok","argument","floating-point environment",
     "input domain","state","search exhaustion","invariant breach"};
   unsigned i;
@@ -5134,6 +5134,7 @@ done:
     if (lsx_pcmdsd_report_get(core,&record)==SOX_DSD_OK) {
       lsx_dsd_report_note_encode(core);
       lsx_pcmdsd_warn_workers(core);
+      lsx_pcmdsd_warn_sdm10(core);
       if (record.clipped_native_samples)
         lsx_warn("native PCM-to-DSD: clipped %" PRIu64 " admitted native samples on channel %zu",
             record.clipped_native_samples,i+1);
@@ -5561,6 +5562,7 @@ cleanup:
     if (core && lsx_pcmdsd_report_get(core,&record)==SOX_DSD_OK) {
       lsx_dsd_report_note_encode(core);
       lsx_pcmdsd_warn_workers(core);
+      lsx_pcmdsd_warn_sdm10(core);
       if (record.clipped_native_samples)
         lsx_warn("native DSD transcode: channel %zu clipped %" PRIu64 " admitted samples",
             i+1,record.clipped_native_samples);
@@ -5816,6 +5818,7 @@ static void display_dsd_help(void)
        "--dsd-level preserve|sacd, --dsd-clip warn|error, --dsd-mode auto|native.\n"
        "--encode " LSX_DSD_ENCODE_HELP "\n"
        "Default/mastering selects the per-rate default; sdm8 selects v3 at DSD64/128.\n"
+       "SDM-10 (R9) at DSD64 only; owner-qualified, sustained near-full-scale DC may be unstable.\n"
        "SDM-12 (R16) at DSD64: --sdm12-workers 0..3 per channel (default 3).\n"
        "Legacy sdm -f sdm-8 is a separate low-level effect.\n"
        "Use --help-effect dsdpcm or pcmdsd for explicit effects.\n"

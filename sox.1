@@ -1475,7 +1475,7 @@ pin the bank and input clock; a clock mismatch fails.  The historical
 and versioned decoder IDs (including mastering v2) are not accepted.
 Decoder naming is independent of the versioned mastering encoder IDs.
 .TP
-.B \-\-encode default|sdm8|sdm12|mastering|ID
+.B \-\-encode default|sdm8|sdm10|sdm12|mastering|ID
 Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
 select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
@@ -1486,7 +1486,16 @@ selects the v3 switched-resonator profiles at DSD64 and DSD128;
 .B sdm12
 selects the explicitly available development profile
 .B encode.sdm12.v1.dsd64
-at DSD64 only. Exact IDs pin their clock; unsupported combinations fail.
+at DSD64 only.
+.B sdm10
+or
+.B encode.sdm10.v1.dsd64
+selects the owner-qualified R9 SDM-10 at DSD64 only, without changing the default.
+SDM-10 uses unity SACD gain and a +/\-0.5 ceiling. Sustained near-full-scale DC
+may be unstable: the \-0.4995 native DC qualification case first failed in
+second 419. Guard interventions retain guarded decisions, warn once per
+channel and appear as per-channel counts in the report.
+Exact IDs pin their clock; unsupported combinations fail.
 The low-level
 .B sdm \-f sdm-8
 selects the older SDM-8 effect, distinct from the v3 composite.
@@ -1498,7 +1507,7 @@ limited to DSD64/128.
 refuses overs; headroom controls apply before modulation. The explicit
 .B pcmdsd \-\-reference auto|pcm|dsd
 option uses the planned reference, forces 0.5, or forces 1.0 respectively
-(native amplitude per PCM unit). SDM-12 retains its +/\-0.5 envelope.
+(native amplitude per PCM unit). SDM-10 and SDM-12 retain their +/\-0.5 envelope.
 .TP
 .B \-\-sdm12\-workers 0|1|2|3
 Request speculative workers per SDM-12 channel (default 3). The full

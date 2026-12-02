@@ -231,6 +231,15 @@ endif
 # target-specific suffix also overrides user-wide optimization/ISA flags.
 SDM12_FLAGS = -std=c11 -O3 -fvisibility=hidden -fno-lto -fno-fast-math -fno-associative-math -ffp-contract=off -fexcess-precision=standard @SDM12_BASE_CFLAGS@
 SDM12_USER_CFLAGS := $(if @SDM12_BASE_CFLAGS@,$(filter-out -march=% -mtune=% -mcpu=% -mavx% -mno-avx% -mfma% -mno-fma% -mpopcnt -mno-popcnt -msse% -mno-sse% -mbmi% -mno-bmi% -mlzcnt -mno-lzcnt -mf16c -mno-f16c -msha -mno-sha -maes -mno-aes,$(CFLAGS)),$(CFLAGS))
+# R4 opt_auto: identical kernel and strict per-object arithmetic. ISA
+# selection is internal to the frozen kernel; no global AVX flags.
+noinst_LTLIBRARIES += libsdm10.la
+libsdm10_la_SOURCES = sdm10/sdm10.c sdm10/sdm10.h sdm10/core_tables.h sdm10/h8_tables.h sdm10/central4567.h sdm10/dominance3.h
+libsdm10_la_CPPFLAGS = $(AM_CPPFLAGS) -DSDM10_TEST_TABLES
+libsdm10_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsox_ng_la_LIBADD += libsdm10.la
+SDM10_OBJECTS = sdm10/libsdm10_la-sdm10.lo
+$(SDM10_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 SDM12_INCLUDES = -I$(srcdir)/sdm12/predictive -I$(srcdir)/sdm12/r7
 SDM12_FMA_FLAGS = @SDM12_TUNE_CFLAGS@ -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt
 noinst_LTLIBRARIES += libsdm12_scalar.la

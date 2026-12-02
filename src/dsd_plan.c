@@ -126,6 +126,12 @@ static int resolve_decode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
   return 1;
 }
 
+static int is_sdm10(const lsx_dsd_plan *p)
+{
+  const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(p->encoder_native_hz,p->encoder_id);
+  return enc && enc->sdm10;
+}
+
 static int is_sdm12(const lsx_dsd_plan *p)
 {
   /* The graph may end in PCM or DoP rather than a native writer. */
@@ -949,7 +955,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   if (p->encoder_id) json_string(fp,p->encoder_id); else fputs("null",fp);
   fprintf(fp,", \"modulator_input_scale\": %.17g, \"warning_clip_ceiling\": ",p->modulator_input_scale);
   {
-    uint32_t hz=is_sdm12(p)?p->encoder_native_hz:p->native_output_hz;
+    uint32_t hz=(is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz;
     const lsx_pcmdsd_profile *enc=hz?lsx_pcmdsd_profile_find_id(hz,p->encoder_id):NULL;
     /* Low-level modulation must not advertise a composite clip ceiling. */
     if (lsx_pcmdsd_profile_selectable(enc) && p->encoder_id &&
@@ -959,7 +965,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   }
   fputs(", \"planned_linear_gain\": ",fp);
   {
-    uint32_t hz=is_sdm12(p)?p->encoder_native_hz:p->native_output_hz;
+    uint32_t hz=(is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz;
     const lsx_pcmdsd_profile *enc=hz?lsx_pcmdsd_profile_find_id(hz,p->encoder_id):NULL;
     if (!lsx_pcmdsd_profile_selectable(enc) || !p->encoder_id ||
         strcmp(enc->id,p->encoder_id) || !p->executable ||
@@ -975,9 +981,9 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   /* Current low-level SDM/dither filters have no certified mastering ID. */
   if (p->encoder_filter_name) json_string(fp,p->encoder_filter_name);
   else fputs("null",fp);
-  if (p->encoder_id && (is_sdm12(p) || p->native_output_hz)) {
+  if (p->encoder_id && (is_sdm12(p) || is_sdm10(p) || p->native_output_hz)) {
     const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(
-        is_sdm12(p)?p->encoder_native_hz:p->native_output_hz,p->encoder_id);
+        (is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz,p->encoder_id);
     if (enc && !strcmp(enc->id,p->encoder_id)) {
       fprintf(fp,", \"qualified\": %s, \"working_hz\": %u, \"prefilter_design_hz\": %u, \"pass_hz\": %.9g, \"stop_hz\": %.9g, \"certificate_sha256\": ",
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
@@ -985,6 +991,8 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       else fputs("null",fp);
       if (enc->native_hz>=11289600)
         fputs(", \"front_end_stability\": \"not yet retested with 1.1.2 front end\"",fp);
+      if (enc->sdm10)
+        fputs(", \"sdm10_candidate\": \"" LSX_SDM10_CANDIDATE_ID "\", \"sdm10_release_qualification\": \"owner-qualified\"",fp);
       if (enc->sdm12)
         fputs(", \"sdm12_release_qualification\": \"" LSX_SDM12_RELEASE_QUALIFICATION "\"",fp);
     }

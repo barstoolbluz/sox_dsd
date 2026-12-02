@@ -308,3 +308,8 @@ dsd_test_sdm12_worker_cost_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm12_worker_cost_LDFLAGS = -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_attr_init,--wrap=pthread_attr_setaffinity_np,--wrap=pthread_attr_destroy
 dsd_test_sdm12_worker_cost_LDADD = $(dsd_test_sdm12_native_LDADD)
 endif
+
+EXTRA_PROGRAMS += dsd_test_sdm10_native
+dsd_test_sdm10_native_SOURCES = ../tests/dsd/test_sdm10_native.c
+dsd_test_sdm10_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm10_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)

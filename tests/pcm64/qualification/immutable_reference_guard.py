@@ -91,6 +91,30 @@ AM4_SOURCE_PINS = {'src/dsd_f64.c': ('1a7c7503addff79f613484dac73d17953bd77ed9ff
                          'a2191a5c0de6a3d84aa64876f990fd95d196e2663bf2cfc863676043a8450546'),
  'src/sox_ng.c': ('726b2bc6c7798f766f734f68c59ce45671755d189bc38d321a7d9f95603362e8',
                   '42417ee07e53142d5389bdd3ee04a8a6997ab9feb05bd37a3a468d39ba7e6b06')}
+# AM14: exact commission-authorized integration; prior pins stay intact.
+AMENDMENT5 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_5_2026-12-01.md'
+AMENDMENT5_SHA256 = '87de4754c06614afd68ce106651ec0ba18c47be3894ec827fcd6e3946078a3e9'
+AM5_SOURCE_PINS = {'src/Makefile.am': ('ea40f096acf0f2add177526cfabc2df7843e50164bb5d19563e125ce3ab7a36d',
+                     '3e2bc04d6ddfe320185464ace749d2399809bce919e114f27a0842abb071b08c'),
+ 'src/dsd.h': ('3d101a48a5757c4c8e32d734f681cc4cb77c16d254b4ee436f3f2a3f5076f4cf',
+               'b8399b86b9ab3ce06ba712571aa61ec480983b5dc6fd78b8ada779b42c1f00c3'),
+ 'src/dsd_plan.c': ('e8533dc3653d8a164c983b3055a97d530f127df70aa22ba6868390912f36b9fe',
+                    '9e3adecc3bedcf61048d5977ae9039c5383909474b48e37309e6e7ee42757032'),
+ 'src/dsd_stats.c': ('4db2ab834069b7a9ea8df73d2452ba995b6a85d9e98e5ae21e7e255ed43847b1',
+                     'f7fc71241debbcae650f697557d7964d030015e9caa315f91eb347126952faa0'),
+ 'src/pcmdsd.c': ('60e0f3220e42a35b11e95beb4f66f5eff18fd520bf78ace00599a11e2d32fab0',
+                  'a9b173075572c07b646afc9374a91a90d4ea12385695efc03978fcddb8c45f42'),
+ 'src/pcmdsd.h': ('1b72fbb72630d8c9799738491e35630924421ce8eaf4d97bec0067493de43e71',
+                  '84f2bde91483a3e1404d7a3e4c2d22138dae5c791f72d0e996d750a4a0190774'),
+ 'src/sox_ng.c': ('42417ee07e53142d5389bdd3ee04a8a6997ab9feb05bd37a3a468d39ba7e6b06',
+                  'e907ea05cb48e4fa140c8aec037bb60bf6f13e85b2bb1e9d974552283fd17569')}
+AM5_FROZEN = {'src/sdm10/central4567.h': '6e154d373a183781a042d151bb22436ce23378b441cbcbd32f7372046d72c176',
+ 'src/sdm10/core_tables.h': '4c8dacd103e52cbcf6e6391db91dddf06a52fcc7400968c338ce8649f72dac67',
+ 'src/sdm10/dominance3.h': '257aafd599ccdc165541f3d09a55739130793b6b373859acbe40a942636d3330',
+ 'src/sdm10/h8_tables.h': '4ea499b4a157bdbb75ef342ec5e122be90422aa8545fb32cb51dcad9ab789a55',
+ 'src/sdm10/sdm10.c': 'bc8d8b4dde15dfd6f8532f355511d8bebdcb032dacfab0c6039af0ed7856418c',
+ 'src/sdm10/sdm10.h': 'c5c117b7791f40c383f7c3923c89725c536eade0ad01c5fae3dbddf6a6a0e7fc'}
+
 AM3_FROZEN = {'src/sdm12/predictive/beam12.c': 'b459ac648b36703d9b22bd1b3ffe72be2d5908cda905b89ee70a4ba4b3bbb12f',
  'src/sdm12/predictive/beam12.h': 'aeaedb7b06413633c47c6f8d9f068b1139537a894192d004774cfe2606460644',
  'src/sdm12/r16/asm_hot.h': 'd23cb0db76ee795548e9f5e25c87a51192ccc2435f10912d631848729c2ba927',
@@ -136,6 +160,12 @@ def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None)
         if am3_after != AM3_SOURCE_PINS[path][1]:
             raise AssertionError(f'AM12 does not start from the AM9 identity: {path}')
         amendments += ['AM11', 'AM12']
+    if path in AM5_SOURCE_PINS:
+        prior, final = AM5_SOURCE_PINS[path]
+        if prior != after:
+            raise AssertionError(f'AM14 predecessor mismatch: {path}')
+        after = final
+        amendments += ['AM13', 'AM14']
     if predecessor is not None and digest(predecessor) != before:
         raise AssertionError(f'AM3 predecessor mismatch: {path}')
     if digest(raw) != after:
@@ -160,6 +190,15 @@ def validate_am3_sources(source: Path) -> list[dict]:
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM3 frozen encoder changed: {path}')
+    root = source / 'src/sdm10'
+    actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
+              if not p.is_dir() or p.is_symlink()}
+    if root.is_symlink() or actual != set(AM5_FROZEN):
+        raise AssertionError('AM14 frozen encoder membership changed')
+    for path, want in AM5_FROZEN.items():
+        f = source / path
+        if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
+            raise AssertionError(f'AM14 frozen encoder changed: {path}')
     return checked
 
 
@@ -191,7 +230,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT2.read_bytes()) != AMENDMENT2_SHA256 or
         digest(RECORD.read_bytes()) != RECORD_SHA256 or
         digest(AMENDMENT3.read_bytes()) != AMENDMENT3_SHA256 or
-        digest(AMENDMENT4.read_bytes()) != AMENDMENT4_SHA256):
+        digest(AMENDMENT4.read_bytes()) != AMENDMENT4_SHA256 or
+        digest(AMENDMENT5.read_bytes()) != AMENDMENT5_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -229,7 +269,8 @@ def owner_approvals() -> dict:
             'AM5': 'high-rate evidence comments only in pcmdsd.c',
             'AM6': 'sealed reference folder, source identities and approved scope',
             'AM7-AM10': 'commission-authorized port scope; signature recorded in Amendment 3',
-            'AM11-AM12': 'binary64 route follow-ups; signature recorded in Amendment 4'}
+            'AM11-AM12': 'binary64 route follow-ups; signature recorded in Amendment 4',
+            'AM13-AM14': 'commission-authorized SDM-10 integration; see pinned Amendment 5'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:
@@ -442,6 +483,7 @@ def run():
     return {'schema':'phase08-reference-immutability/1',
             'AM3_source_mutations_rejected': len(AM3_SOURCE_PINS),
             'AM3_frozen_files': len(AM3_FROZEN),
+            'AM5_frozen_files': len(AM5_FROZEN),
             'status':'PASS_LOCKED_PREDECESSOR',
             'baseline':PREDECESSOR, 'baseline_trees':PRED_TREES,
             'owner_approvals': approvals,

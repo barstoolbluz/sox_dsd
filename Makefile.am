@@ -245,6 +245,7 @@ check-dsd-cli: all
 	$(MAKE) check-dsd-loud-encode
 	$(MAKE) check-dsd-resonator
 	$(MAKE) check-dsd-sdm12
+	$(MAKE) check-dsd-sdm10
 
 # 2.0.0 certified resonators: exact certificate replay, independent bit-exact
 # oracle and CLI provenance at DSD64/128. No music files needed.
@@ -1062,3 +1063,11 @@ EXTRA_DIST += tests/dsd/test_sdm12_binary64.py \
   docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_3_2026-12-01.md \
   docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_4_2026-12-01.md \
   tests/dsd/test_fft_cache_init.c
+
+.PHONY: check-dsd-sdm10
+check-dsd-sdm10: all
+	$(MAKE) -C test dsd_test_sdm10_native$(EXEEXT)
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm10_cli.py" --sox "$(abs_builddir)/src/sox$(EXEEXT)"
+
+EXTRA_DIST += tests/dsd/test_sdm10_cli.py docs/dsd/SDM10_R9_INTEGRATION.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_5_2026-12-01.md

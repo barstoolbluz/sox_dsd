@@ -3742,6 +3742,14 @@ selects v3 at DSD64/128;
 or
 .B encode.sdm12.v1.dsd64
 selects R16 at DSD64 only, explicitly available pending release qualification.
+.B sdm10
+or
+.B encode.sdm10.v1.dsd64
+selects owner-qualified R9 SDM-10 at DSD64 only. It uses unity SACD gain
+and a 0.5 ceiling. Sustained near-full-scale DC may be unstable: the
+\-0.4995 native DC case first failed in second 419. Guard interventions
+retain guarded decisions, warn once per affected channel and are counted
+per channel in the report.
 Unsupported combinations fail. The retired legacy and experimental
 composite selectors are not accepted; use low-level sdm or dither.
 Both precision modes select the same profile at supported rates.

@@ -22,12 +22,13 @@ typedef struct {
   int resonator;
   int sdm12;
   int development_selectable; /* explicit owner admission, not release qualification */
+  int sdm10;
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
   LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
-  LSX_PCMDSD_SDM12_FAILURE
+  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -46,6 +47,8 @@ typedef struct {
   unsigned sdm12_workers_requested, sdm12_workers_min, sdm12_workers_max;
   uint64_t sdm12_worker_calls;
   int sdm12_status;
+  uint64_t sdm10_guard_interventions;
+  int sdm10_status;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.
@@ -90,6 +93,7 @@ sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
     unsigned channels,unsigned workers,lsx_pcmdsd **);
 /* Report the actual speculative-worker shortfall once at route teardown. */
 void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *);
+void lsx_pcmdsd_warn_sdm10(const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t input_hz, uint32_t native_hz,
     double reference_scale, unsigned channel, lsx_pcmdsd **);
 /* Calibration is explicit: NULL bounds means training WITHOUT finite guard
