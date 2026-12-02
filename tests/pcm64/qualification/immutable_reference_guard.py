@@ -93,7 +93,7 @@ AM4_SOURCE_PINS = {'src/dsd_f64.c': ('1a7c7503addff79f613484dac73d17953bd77ed9ff
                   '42417ee07e53142d5389bdd3ee04a8a6997ab9feb05bd37a3a468d39ba7e6b06')}
 # AM14: exact commission-authorized integration; prior pins stay intact.
 AMENDMENT5 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_5_2026-12-01.md'
-AMENDMENT5_SHA256 = '87de4754c06614afd68ce106651ec0ba18c47be3894ec827fcd6e3946078a3e9'
+AMENDMENT5_SHA256 = '6ea5d0cc6bc6ec98e12a9a3260156f5e9c61fbc79c61e214067b7c15a9c4b0f6'
 AM5_SOURCE_PINS = {'src/Makefile.am': ('ea40f096acf0f2add177526cfabc2df7843e50164bb5d19563e125ce3ab7a36d',
                      '3e2bc04d6ddfe320185464ace749d2399809bce919e114f27a0842abb071b08c'),
  'src/dsd.h': ('3d101a48a5757c4c8e32d734f681cc4cb77c16d254b4ee436f3f2a3f5076f4cf',

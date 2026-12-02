@@ -1,6 +1,6 @@
 # SoX DSD binary64 Phase 08: owner amendment 5
 
-**Status:** Commission-authorized draft, 2026-12-01. Owner signature pending acceptance. Prior signed amendments and their scopes remain unchanged.
+**Status:** Decided by the owner on 2026-12-01. Signed by the owner on 2026-12-01. Prior signed amendments and their scopes remain unchanged. This amendment does not represent release qualification.
 
 ## AM13. SDM-10 R9 DSD64 integration
 
@@ -57,6 +57,6 @@ The following frozen R4 production files are pinned individually and as an exact
 | `src/sdm10/sdm10.c` | `bc8d8b4dde15dfd6f8532f355511d8bebdcb032dacfab0c6039af0ed7856418c` |
 | `src/sdm10/sdm10.h` | `c5c117b7791f40c383f7c3923c89725c536eade0ad01c5fae3dbddf6a6a0e7fc` |
 
-The guard pins this draft's exact SHA-256. At acceptance the owner signs and updates that single hash; no source or reference pin may be changed as part of signing.
+The guard pins the exact bytes of this signed amendment (`AMENDMENT5_SHA256`). Any further source delta requires a separate approval.
 
-**Owner sign-off:** pending
+**Owner sign-off:** barstoolbluz (owner) Date: 2026-12-01
