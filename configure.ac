@@ -441,6 +441,19 @@ AC_SUBST([SDM12_BASE_CFLAGS])
 AC_SUBST([SDM12_TUNE_CFLAGS])
 AC_SUBST([SDM12_R3_CFLAGS])
 
+dnl SDM-7 baseline dispatcher plus isolated x86 planners. Parallel R13
+ dnl uses Linux affinity; other platforms retain the serial tiers.
+case "$host_cpu" in
+  x86_64|amd64) have_sdm7_x86=yes ;;
+  *) have_sdm7_x86=no ;;
+esac
+case "$have_sdm7_x86:$host_os" in
+  yes:linux*) have_sdm7_workers=yes ;;
+  *) have_sdm7_workers=no ;;
+esac
+AM_CONDITIONAL([HAVE_SDM7_X86], [test "$have_sdm7_x86" = yes])
+AM_CONDITIONAL([HAVE_SDM7_WORKERS], [test "$have_sdm7_workers" = yes])
+
 dnl aligned alloc required for sdm_x86.h using AVX (32-byte) or SSE2 (16-byte)
 AC_CHECK_FUNCS(aligned_alloc memalign posix_memalign)
 

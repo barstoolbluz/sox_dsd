@@ -250,6 +250,13 @@ mastering profile. See [Loud PCM masters](#loud-pcm-masters-clipping-and-headroo
 
 ### Explicit SDM-10 DSD64 encoder
 
+`--encode sdm7` (exact ID `encode.sdm7.v1.dsd64`) selects the R13-FP-01
+SDM-7 at DSD64 only, pending release qualification. Both precision routes
+retain unity SACD gain and the ±0.5 warn-and-clip ceiling. The default is
+unchanged. `--sdm7-workers 0..3` requests extra workers per channel (default 3);
+AVX2 and portable provisionally run serially with actual worker counts in
+reports. See [SDM-7 integration](SDM7_R13_INTEGRATION.md).
+
 `--encode sdm10` (exact ID `encode.sdm10.v1.dsd64`) selects owner-qualified
 R9 candidate `1b9154348dda` at DSD64 only, with or without `--precision 64`.
 It does not change the default. Unity SACD gain maps PCM full scale to

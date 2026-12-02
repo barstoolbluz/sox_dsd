@@ -23,12 +23,13 @@ typedef struct {
   int sdm12;
   int development_selectable; /* explicit owner admission, not release qualification */
   int sdm10;
+  int sdm7;
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
   LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
-  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE
+  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -49,6 +50,9 @@ typedef struct {
   int sdm12_status;
   uint64_t sdm10_guard_interventions;
   int sdm10_status;
+  unsigned sdm7_workers_requested, sdm7_workers_min, sdm7_workers_max;
+  uint64_t sdm7_worker_calls;
+  int sdm7_status;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.

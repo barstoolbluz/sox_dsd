@@ -353,6 +353,7 @@ static int dsd_getopts(sox_effect_t *eff, int argc, char **argv)
   opt->profile=LSX_DSD_PROFILE_MASTERING;
   opt->encode=LSX_DSD_ENCODE_MASTERING;
   opt->sdm12_workers=LSX_SDM12_DEFAULT_WORKERS;
+  opt->sdm7_workers=LSX_SDM7_DEFAULT_WORKERS;
   opt->level=LSX_DSD_LEVEL_PRESERVE;
   opt->reference=LSX_DSD_REF_AUTO;
   opt->clip=LSX_DSD_CLIP_WARN;
@@ -413,6 +414,7 @@ void lsx_dsd_effect_apply_policy(sox_effect_t *effect, const lsx_dsd_policy *pol
       opt->pinned_native_hz=policy->encode_pinned_native_hz;
     }
     opt->sdm12_workers=policy->sdm12_workers;
+    opt->sdm7_workers=policy->sdm7_workers;
     opt->clip=policy->clip;
     opt->headroom=policy->headroom;
     opt->headroom_db=policy->headroom_db;

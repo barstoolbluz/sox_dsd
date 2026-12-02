@@ -1475,7 +1475,7 @@ pin the bank and input clock; a clock mismatch fails.  The historical
 and versioned decoder IDs (including mastering v2) are not accepted.
 Decoder naming is independent of the versioned mastering encoder IDs.
 .TP
-.B \-\-encode default|sdm8|sdm10|sdm12|mastering|ID
+.B \-\-encode default|sdm7|sdm8|sdm10|sdm12|mastering|ID
 Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
 select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
@@ -1495,6 +1495,11 @@ SDM-10 uses unity SACD gain and a +/\-0.5 ceiling. Sustained near-full-scale DC
 may be unstable: the \-0.4995 native DC qualification case first failed in
 second 419. Guard interventions retain guarded decisions, warn once per
 channel and appear as per-channel counts in the report.
+.B sdm7
+or
+.B encode.sdm7.v1.dsd64
+selects the development-selectable R13 SDM-7 at DSD64 only, with unity
+SACD gain and a +/\-0.5 ceiling. Kernel failure aborts encoding.
 Exact IDs pin their clock; unsupported combinations fail.
 The low-level
 .B sdm \-f sdm-8
@@ -1507,7 +1512,7 @@ limited to DSD64/128.
 refuses overs; headroom controls apply before modulation. The explicit
 .B pcmdsd \-\-reference auto|pcm|dsd
 option uses the planned reference, forces 0.5, or forces 1.0 respectively
-(native amplitude per PCM unit). SDM-10 and SDM-12 retain their +/\-0.5 envelope.
+(native amplitude per PCM unit). SDM-7, SDM-10 and SDM-12 retain their +/\-0.5 envelope.
 .TP
 .B \-\-sdm12\-workers 0|1|2|3
 Request speculative workers per SDM-12 channel (default 3). The full
@@ -1521,6 +1526,12 @@ affected channel reports the requested count, the minimum effective
 count over eligible calls (at least 4096 committed samples), and the
 cause when known; short tails are excluded.
 Encoding continues with identical bits. This option requires SDM-12.
+.TP
+.B \-\-sdm7\-workers 0|1|2|3
+Request extra workers per SDM-7 channel (default 3). AVX-512 uses the
+selected R13 worker configuration where physical cores permit. AVX2 and
+portable tiers currently run serially; a shortfall warns and the report
+records actual workers. This option requires SDM-7.
 .TP
 .B \-\-dsd\-mode auto|native|legacy
 Advanced domain policy.  Automatic routing is the default for DSD

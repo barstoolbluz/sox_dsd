@@ -313,3 +313,16 @@ EXTRA_PROGRAMS += dsd_test_sdm10_native
 dsd_test_sdm10_native_SOURCES = ../tests/dsd/test_sdm10_native.c
 dsd_test_sdm10_native_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm10_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
+
+EXTRA_PROGRAMS += dsd_test_sdm7_native
+dsd_test_sdm7_native_SOURCES = ../tests/dsd/test_sdm7_native.c
+dsd_test_sdm7_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm7_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
+dsd_test_sdm7_native_LDADD = $(top_builddir)/src/libsdm7_dispatch.la $(top_builddir)/src/libsdm7_portable.la
+if HAVE_SDM7_X86
+dsd_test_sdm7_native_LDADD += $(top_builddir)/src/libsdm7_avx2.la $(top_builddir)/src/libsdm7_serial.la
+endif
+if HAVE_SDM7_WORKERS
+dsd_test_sdm7_native_LDADD += $(top_builddir)/src/libsdm7_weighted.la $(top_builddir)/src/libsdm7_stagger.la -lpthread
+endif
+dsd_test_sdm7_native_LDADD += -lm

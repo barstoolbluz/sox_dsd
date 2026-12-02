@@ -46,7 +46,8 @@ typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1} lsx_dsd_d
  * The profile's DSP data is separate; use the generated ID and rate there. */
 #define LSX_DSD_ADDITIONAL_ENCODERS(X) \
   X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400) \
-  X(SDM10, "sdm10", "encode.sdm10.v1.dsd64", 2822400)
+  X(SDM10, "sdm10", "encode.sdm10.v1.dsd64", 2822400) \
+  X(SDM7, "sdm7", "encode.sdm7.v1.dsd64", 2822400)
 /* One row per alias for help and parsing, plus additional rate rows in
  * dsd.c for aliases that select more than one immutable profile. */
 #define LSX_DSD_SDM8_NAME "sdm8"
@@ -68,6 +69,8 @@ typedef enum {LSX_DSD_ENCODE_MASTERING, LSX_DSD_ENCODE_SDM8,
 LSX_DSD_ADDITIONAL_ENCODERS(LSX_ENCODE_DECL)
 #undef LSX_ENCODE_DECL
 #define LSX_SDM10_CANDIDATE_ID "1b9154348dda83760c843df7a904b64f4b2f2c2a34e27343d88574f879da9641"
+#define LSX_SDM7_DEFAULT_WORKERS 3u
+#define LSX_SDM7_RELEASE_QUALIFICATION "pending-target-host-and-owner-acceptance"
 #define LSX_SDM12_DEFAULT_WORKERS 3u
 #define LSX_SDM12_RELEASE_QUALIFICATION "pending-target-host-and-owner-acceptance"
 typedef enum {LSX_DSD_LEVEL_PRESERVE, LSX_DSD_LEVEL_SACD} lsx_dsd_level;
@@ -83,7 +86,7 @@ typedef enum {LSX_DSD_COMBINE_SEQUENCE, LSX_DSD_COMBINE_CONCAT,
 typedef struct {
   lsx_dsd_decode profile;
   lsx_dsd_encode encode; /* pcmdsd only; separate from decoder enum */
-  unsigned sdm12_workers;
+  unsigned sdm12_workers, sdm7_workers;
   lsx_dsd_level level;
   uint32_t rate_hz;
   lsx_dsd_reference reference;
@@ -99,8 +102,8 @@ typedef struct {
   lsx_dsd_mode mode;
   lsx_dsd_decode decode;
   lsx_dsd_encode encode;
-  unsigned sdm12_workers;
-  int sdm12_workers_specified;
+  unsigned sdm12_workers, sdm7_workers;
+  int sdm12_workers_specified, sdm7_workers_specified;
   lsx_dsd_level level;
   lsx_dsd_clip clip;
   lsx_dsd_headroom headroom;

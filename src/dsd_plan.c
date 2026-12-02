@@ -6,6 +6,7 @@
 #include "dsd_coremath_gain.h"
 #include "dsd_kernels.h"
 #include "pcmdsd.h"
+#include "dsd_sdm7.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -124,6 +125,12 @@ static int resolve_decode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
   p->needs_unimplemented_dsp=1;
   p->unavailable_reason="DSD reconstruction is scheduled for P06/P07/P08";
   return 1;
+}
+
+static int is_sdm7(const lsx_dsd_plan *p)
+{
+  const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(p->encoder_native_hz,p->encoder_id);
+  return enc && enc->sdm7;
 }
 
 static int is_sdm10(const lsx_dsd_plan *p)
@@ -827,6 +834,8 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
     return fail(error,n,"explicit output precision conflicts with %s endpoint",lsx_dsd_domain_name(domain));
   /* A requested attenuation must never silently apply to PCM-only output,
    * native bit-preserving copies, or unqualified low-level sdm effects. */
+  if (spec->policy.sdm7_workers_specified && !is_sdm7(p))
+    return fail(error,n,"--sdm7-workers requires the SDM-7 encoder");
   if (spec->policy.sdm12_workers_specified && !is_sdm12(p))
     return fail(error,n,"--sdm12-workers requires the SDM-12 encoder");
   if (spec->policy.headroom!=LSX_DSD_HEADROOM_NONE) {
@@ -913,6 +922,8 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
    * Their internal SDM8 selector still pins v3 if the default changes. */
   json_string(fp,lsx_dsd_encode_name(spec->policy.encode==LSX_DSD_ENCODE_SDM8 &&
       spec->policy.encode_pinned_native_hz?LSX_DSD_ENCODE_MASTERING:spec->policy.encode));
+  if (is_sdm7(p))
+    fprintf(fp,", \"sdm7_workers_requested\": %u",spec->policy.sdm7_workers);
   if (is_sdm12(p))
     fprintf(fp,", \"sdm12_workers_requested\": %u",spec->policy.sdm12_workers);
   fprintf(fp,", \"level\": ");
@@ -955,7 +966,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   if (p->encoder_id) json_string(fp,p->encoder_id); else fputs("null",fp);
   fprintf(fp,", \"modulator_input_scale\": %.17g, \"warning_clip_ceiling\": ",p->modulator_input_scale);
   {
-    uint32_t hz=(is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz;
+    uint32_t hz=(is_sdm12(p) || is_sdm10(p) || is_sdm7(p))?p->encoder_native_hz:p->native_output_hz;
     const lsx_pcmdsd_profile *enc=hz?lsx_pcmdsd_profile_find_id(hz,p->encoder_id):NULL;
     /* Low-level modulation must not advertise a composite clip ceiling. */
     if (lsx_pcmdsd_profile_selectable(enc) && p->encoder_id &&
@@ -965,7 +976,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   }
   fputs(", \"planned_linear_gain\": ",fp);
   {
-    uint32_t hz=(is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz;
+    uint32_t hz=(is_sdm12(p) || is_sdm10(p) || is_sdm7(p))?p->encoder_native_hz:p->native_output_hz;
     const lsx_pcmdsd_profile *enc=hz?lsx_pcmdsd_profile_find_id(hz,p->encoder_id):NULL;
     if (!lsx_pcmdsd_profile_selectable(enc) || !p->encoder_id ||
         strcmp(enc->id,p->encoder_id) || !p->executable ||
@@ -981,9 +992,9 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
   /* Current low-level SDM/dither filters have no certified mastering ID. */
   if (p->encoder_filter_name) json_string(fp,p->encoder_filter_name);
   else fputs("null",fp);
-  if (p->encoder_id && (is_sdm12(p) || is_sdm10(p) || p->native_output_hz)) {
+  if (p->encoder_id && (is_sdm12(p) || is_sdm10(p) || is_sdm7(p) || p->native_output_hz)) {
     const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(
-        (is_sdm12(p) || is_sdm10(p))?p->encoder_native_hz:p->native_output_hz,p->encoder_id);
+        (is_sdm12(p) || is_sdm10(p) || is_sdm7(p))?p->encoder_native_hz:p->native_output_hz,p->encoder_id);
     if (enc && !strcmp(enc->id,p->encoder_id)) {
       fprintf(fp,", \"qualified\": %s, \"working_hz\": %u, \"prefilter_design_hz\": %u, \"pass_hz\": %.9g, \"stop_hz\": %.9g, \"certificate_sha256\": ",
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
@@ -991,6 +1002,8 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       else fputs("null",fp);
       if (enc->native_hz>=11289600)
         fputs(", \"front_end_stability\": \"not yet retested with 1.1.2 front end\"",fp);
+      if (enc->sdm7)
+        fputs(", \"sdm7_controller\": \"" LSX_SDM7_CONTROLLER_ID "\", \"sdm7_release_qualification\": \"" LSX_SDM7_RELEASE_QUALIFICATION "\"",fp);
       if (enc->sdm10)
         fputs(", \"sdm10_candidate\": \"" LSX_SDM10_CANDIDATE_ID "\", \"sdm10_release_qualification\": \"owner-qualified\"",fp);
       if (enc->sdm12)

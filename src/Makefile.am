@@ -240,6 +240,54 @@ libsdm10_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
 libsox_ng_la_LIBADD += libsdm10.la
 SDM10_OBJECTS = sdm10/libsdm10_la-sdm10.lo
 $(SDM10_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+# SDM-7: preserve the frozen sources, namespace each translation unit, and
+# keep dispatch and portable entry points at the baseline ISA.
+SDM7_FLAGS = $(SDM12_FLAGS) -fopenmp-simd
+SDM7_INCLUDES = -I$(srcdir)/sdm7/common -D_GNU_SOURCE
+noinst_LTLIBRARIES += libsdm7_dispatch.la libsdm7_portable.la
+libsdm7_dispatch_la_SOURCES = dsd_sdm7.c dsd_sdm7.h
+libsdm7_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES)
+libsdm7_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS)
+libsdm7_portable_la_SOURCES = sdm7/portable.c
+libsdm7_portable_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES)
+libsdm7_portable_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS)
+libsox_ng_la_LIBADD += libsdm7_dispatch.la libsdm7_portable.la
+SDM7_BASE_OBJECTS = libsdm7_dispatch_la-dsd_sdm7.lo sdm7/libsdm7_portable_la-portable.lo
+$(SDM7_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS)
+if HAVE_SDM7_X86
+libsdm7_dispatch_la_CPPFLAGS += -DSDM7_X86
+noinst_LTLIBRARIES += libsdm7_avx2.la
+libsdm7_avx2_la_SOURCES = sdm7/avx2.c
+libsdm7_avx2_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/avx2
+libsdm7_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS) -mavx2
+libsox_ng_la_LIBADD += libsdm7_avx2.la
+SDM7_AVX2_OBJECTS = sdm7/libsdm7_avx2_la-avx2.lo
+$(SDM7_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS) -mavx2
+noinst_LTLIBRARIES += libsdm7_serial.la
+libsdm7_serial_la_SOURCES = sdm7/serial.c
+libsdm7_serial_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/serial
+libsdm7_serial_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS)
+libsox_ng_la_LIBADD += libsdm7_serial.la
+SDM7_SERIAL_OBJECTS = sdm7/libsdm7_serial_la-serial.lo
+$(SDM7_SERIAL_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS)
+endif
+if HAVE_SDM7_WORKERS
+libsdm7_dispatch_la_CPPFLAGS += -DSDM7_X86_WORKERS
+noinst_LTLIBRARIES += libsdm7_weighted.la
+libsdm7_weighted_la_SOURCES = sdm7/weighted.c
+libsdm7_weighted_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/weighted
+libsdm7_weighted_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS) -pthread
+libsox_ng_la_LIBADD += libsdm7_weighted.la
+SDM7_WEIGHTED_OBJECTS = sdm7/libsdm7_weighted_la-weighted.lo
+$(SDM7_WEIGHTED_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS) -pthread
+noinst_LTLIBRARIES += libsdm7_stagger.la
+libsdm7_stagger_la_SOURCES = sdm7/stagger.c
+libsdm7_stagger_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/stagger
+libsdm7_stagger_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS) -pthread
+libsox_ng_la_LIBADD += libsdm7_stagger.la
+SDM7_STAGGER_OBJECTS = sdm7/libsdm7_stagger_la-stagger.lo
+$(SDM7_STAGGER_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS) -pthread
+endif
 SDM12_INCLUDES = -I$(srcdir)/sdm12/predictive -I$(srcdir)/sdm12/r7
 SDM12_FMA_FLAGS = @SDM12_TUNE_CFLAGS@ -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt
 noinst_LTLIBRARIES += libsdm12_scalar.la
@@ -495,3 +543,20 @@ installcheck: sox_sample_test $(SPARSE_FILE_TEST)
 
 check-am: sox_sample_test $(SPARSE_FILE_TEST)
 	sh $(srcdir)/tests.sh
+
+EXTRA_DIST += sdm7/avx2/overlap_simd.inc \
+  sdm7/common/adaptive-driver.c \
+  sdm7/common/block.h \
+  sdm7/common/overlap.h \
+  sdm7/common/overlap.inc \
+  sdm7/common/pinned.inc \
+  sdm7/common/predict.h \
+  sdm7/common/rank_direct.inc \
+  sdm7/common/rank_lyap.inc \
+  sdm7/common/sdm7.c \
+  sdm7/common/sdm7.h \
+  sdm7/common/viability.h \
+  sdm7/common/viability_fast.inc \
+  sdm7/serial/overlap_simd.inc \
+  sdm7/stagger/overlap_simd.inc \
+  sdm7/weighted/overlap_simd.inc
