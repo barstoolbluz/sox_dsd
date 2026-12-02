@@ -146,7 +146,7 @@ AM3_FROZEN = {'src/sdm12/predictive/beam12.c': 'b459ac648b36703d9b22bd1b3ffe72be
 
 # AM16: commission-authorized SDM-7 integration, draft pending signature.
 AMENDMENT6 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_6_2026-12-02.md'
-AMENDMENT6_SHA256 = '47706e74eb5989a4f435d532920b46681e85cf00407651d8e9148346c9b09bbd'
+AMENDMENT6_SHA256 = '860a072a30847645a1b1f71b2d2d1944748adcc1b15b70039bb171c505d07f8c'
 AM6_SOURCE_PINS = {'configure.ac': ('6d50ccb5f9f803da9659f24255712402d3b1ae1038ad44d66f5c4e3ad62d9490',
                   '4f6274c125aabcd36e0c5027f40289d7b6dd875d15b8c580e134e2b9aba07c4f'),
  'src/Makefile.am': ('3e2bc04d6ddfe320185464ace749d2399809bce919e114f27a0842abb071b08c',

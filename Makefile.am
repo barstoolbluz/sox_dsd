@@ -1074,6 +1074,7 @@ EXTRA_DIST += tests/dsd/test_sdm10_cli.py docs/dsd/SDM10_R9_INTEGRATION.md \
 
 .PHONY: check-dsd-sdm7 check-dsd-sdm7-reference
 check-dsd-sdm7: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_receipts.py"
 	$(MAKE) -C test dsd_test_sdm7_native$(EXEEXT)
 	SOX_DSD_SDM7_BACKEND=portable "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)" --self-test
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_integration.py" --sox "$(abs_builddir)/src/sox$(EXEEXT)" --unit "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)"
@@ -1086,5 +1087,5 @@ check-dsd-sdm7-reference: check-dsd-sdm7
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_reference.py" --r13 "$(SDM7_R13_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)" --out "$(SDM7_RESULTS)/native.json"
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_partial_reference.py" --r13 "$(SDM7_R13_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)" --out "$(SDM7_RESULTS)/partial.json"
 
-EXTRA_DIST += tests/dsd/test_sdm7_integration.py tests/dsd/test_sdm7_reference.py tests/dsd/test_sdm7_partial_reference.py \
+EXTRA_DIST += tests/dsd/test_sdm7_integration.py tests/dsd/test_sdm7_reference.py tests/dsd/test_sdm7_partial_reference.py tests/dsd/test_sdm7_receipts.py \
   docs/dsd/SDM7_R13_INTEGRATION.md docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_6_2026-12-02.md

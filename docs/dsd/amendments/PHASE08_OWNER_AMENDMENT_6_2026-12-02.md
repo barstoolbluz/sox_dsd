@@ -51,6 +51,7 @@ Complete changed-file list:
 - `tests/dsd/test_sdm7_native.c`
 - `tests/dsd/test_sdm7_partial_reference.py`
 - `tests/dsd/test_sdm7_reference.py`
+- `tests/dsd/test_sdm7_receipts.py`
 - `tests/pcm64/qualification/immutable_reference_guard.py`
 
 ## AM16. Exact authorized scope for the guard

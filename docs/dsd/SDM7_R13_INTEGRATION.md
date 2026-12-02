@@ -58,6 +58,18 @@ Run `make check-dsd-sdm7`. For differential evidence, set `SDM7_R13_ROOT` to
 the innermost extracted corrected tree and run `make check-dsd-sdm7-reference`.
 The reference script uses the frozen portable R6 binary, compares each bit,
 seven binary64 states and telemetry, and cross-checks the four supplied full
-spectral witness receipts. It writes atomic receipts per completed comparison.
+spectral witness receipts. It writes versioned atomic receipts per attempt. Version 2 binds the checker,
+frozen oracle, controller, native unit, exact stimulus and recomputed full
+expected result; execution diagnostics must identify the requested tier, sample
+count and actual worker interval. Only full-coverage successes are reusable.
+AVX-512 shortfalls are retained as scoped numerical evidence (exit 2, not
+qualification), and are rerun on resume. The authorized serial portable/AVX2
+policy remains full coverage for those tiers. Completed failures block a pass
+regardless of input receipt ordering; investigate, retain the failed campaign,
+and start a separately identified fresh campaign after resolving the cause.
+Interrupted or absent cases are rerun. Version 1 receipts are historical only
+and cannot be resumed: they do not bind the exact stimulus or checker semantics.
+Use distinct output files for each resumed campaign; the result records the
+selected scope, all selected attempts, and verified coverage by unique case.
 The supplied R3 1800-second DC soak is not a new R13 soak; no music corpus has
 qualified SDM-7. The release marker stays pending owner and target-host acceptance.
