@@ -1,6 +1,6 @@
 # SoX DSD binary64 Phase 08: owner amendment 7
 
-**Status:** Commission-authorized scope, 2026-12-03. Draft pending owner signature at acceptance. Prior amendments and sealed predecessor trees remain unchanged. Owner qualification applies to R5 at DSD256 only.
+**Status:** Decided by the owner on 2026-12-03. Signed by the owner on 2026-12-03. Prior amendments and sealed predecessor trees remain unchanged. Owner qualification applies to R5 at DSD256 only. This amendment does not represent release qualification.
 
 ## AM17. R5 DSD256 default, both PCM precisions
 
@@ -67,4 +67,4 @@ The following SHA-256 pairs extend the AM16 chain on the supplied `57c3a3daf` so
 | `src/sdm256/leader-fe64aaaaea.json` | new | `a0a897e886b0cd828597a07990bd3a43a0aa6c2ea045b60da4d2623747757564` |
 | `src/sdm256/portable.c` | new | `1a1247c90c4fe3bd0df15679c62fd160036bf27309c614330702683765133b43` |
 
-Owner signature: pending.
+**Owner sign-off:** barstoolbluz (owner) Date: 2026-12-03
