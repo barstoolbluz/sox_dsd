@@ -436,9 +436,9 @@ def main():
             # longer has an unconditional scalar default.
             # The user-facing default now clips/warns. This report-contract
             # test explicitly requests the historical fatal overload behavior.
-            # 2.0.0: DSD64/128 use the resonator, so SDM forcing is at DSD256.
+            # Preserve the historical legacy SDM dispatch test via exact v1 replay.
             p=run(args.candidate.resolve(),'--dsd-mode','auto','--dsd-clip','error',
-                  '--report',report,'-D',pcm,'-r','11289600',dst,
+                  '--encode','encode.mastering.v1.dsd256','--report',report,'-D',pcm,'-r','11289600',dst,
                   env={'SOX_DSD_KERNEL_SDM':'scalar'})
             require(p.returncode==0,p.stderr[-800:])
             doc=json.loads(report.read_text());valid_report(doc)
@@ -479,7 +479,7 @@ def main():
             # The user-facing default now clips/warns. This report-contract
             # test explicitly requests the historical fatal overload behavior.
             p=run(args.candidate.resolve(),'--dsd-mode','auto','--dsd-clip','error',
-                  '--report',report,'-D',pcm,'-r',native,dst,
+                  '--encode','encode.mastering.v1.dsd256','--report',report,'-D',pcm,'-r',native,dst,
                   env={'SOX_DSD_KERNEL_SDM':'scalar'})
             require(p.returncode!=0,'interpolation overload silently accepted')
             require('overload' in p.stderr,'missing P10 overload diagnostic')

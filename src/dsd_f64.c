@@ -245,8 +245,7 @@ sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *e,
   if (!e || !source_hz || !channels || channels>64 ||
       (reference_scale!=.5 && reference_scale!=1.) ||
       !isfinite(attenuation) || attenuation<=0. || attenuation>1. ||
-      (native_hz!=2822400 && native_hz!=5644800) ||
-      !lsx_pcmdsd_profile_selectable(profile) || workers>3)
+      !lsx_pcmdsd_f64_profile_supported(profile) || workers>3)
     return SOX_DSD_BAD_ARGUMENT;
   memset(e,0,sizeof(*e));
   e->channels=channels;e->native_hz=native_hz;e->source_hz=source_hz;
@@ -407,7 +406,7 @@ static sox_dsd_status_t headroom_gain(double peak,
 {
   double ceiling,attenuation;
   if (!gain || !profile || !isfinite(peak) || peak<0. ||
-      (profile->native_hz!=2822400u && profile->native_hz!=5644800u))
+      !lsx_pcmdsd_f64_profile_supported(profile))
     return SOX_DSD_BAD_ARGUMENT;
   ceiling=lsx_pcmdsd_profile_clip_ceiling(profile);
   attenuation=peak>ceiling?(ceiling*(1.-1e-12))/peak:1.;

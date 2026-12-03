@@ -39,7 +39,7 @@ struct lsx_dsd_stats {
 typedef struct {sox_dsd_report_t base; lsx_dsd_decode profile;
   lsx_dsd_level level; char kernel[24]; uint64_t clips;double peak;} decode_record;
 typedef struct {lsx_pcmdsd_report base; char kernel[24];
-  uint32_t native_hz; double reference_scale; int sdm12, sdm10, sdm7, qualified;
+  uint32_t native_hz; double reference_scale; int sdm12, sdm10, sdm7, sdm256_r5, qualified;
   char profile[64], certificate[68];} encode_record;
 struct lsx_dsd_report_context {
   decode_record *dec; size_t ndecs;
@@ -446,6 +446,7 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
     r->sdm12=profile->sdm12;
     r->sdm10=profile->sdm10;
     r->sdm7=profile->sdm7;
+    r->sdm256_r5=profile->sdm256_r5;
     r->qualified=profile->qualified;
     snprintf(r->profile,sizeof(r->profile),"%s",profile->id);
     if (profile->certificate_sha256)
@@ -560,6 +561,11 @@ static void json_enc(FILE *f,const encode_record *r)
   fputs(",\"coefficient_certificate_sha256\":",f);
   if (r->certificate[0]) jstr(f,r->certificate); else fputs("null",f);
   fputs(",\"sdm_kernel_actual\":",f);jstr(f,r->kernel);
+  if (r->sdm256_r5) {
+    fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
+    fputs(",\"sdm256_candidate\":",f);jstr(f,LSX_SDM256_CANDIDATE_ID);
+    fprintf(f,",\"sdm256_status\":%d",r->base.sdm256_status);
+  }
   if (r->sdm7) {
     fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
     fputs(",\"sdm7_release_qualification\":",f);jstr(f,LSX_SDM7_RELEASE_QUALIFICATION);

@@ -1089,3 +1089,12 @@ check-dsd-sdm7-reference: check-dsd-sdm7
 
 EXTRA_DIST += tests/dsd/test_sdm7_integration.py tests/dsd/test_sdm7_reference.py tests/dsd/test_sdm7_partial_reference.py tests/dsd/test_sdm7_receipts.py \
   docs/dsd/SDM7_R13_INTEGRATION.md docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_6_2026-12-02.md
+
+.PHONY: check-dsd-sdm256
+check-dsd-sdm256: all
+	$(MAKE) -C test dsd_test_sdm256_native$(EXEEXT)
+	SOX_DSD_SDM256_BACKEND=portable "$(abs_builddir)/test/dsd_test_sdm256_native$(EXEEXT)" --self-test
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm256_cli.py" --sox "$(abs_builddir)/src/sox$(EXEEXT)" --unit "$(abs_builddir)/test/dsd_test_sdm256_native$(EXEEXT)"
+
+EXTRA_DIST += tests/dsd/test_sdm256_cli.py docs/dsd/SDM256_R5_INTEGRATION.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_7_2026-12-03.md

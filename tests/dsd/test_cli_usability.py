@@ -184,8 +184,8 @@ def main():
             def enc(mult=mult):
                 dest=d/f'encoded{mult}.dsf'
                 doc=plan(exe,d/'input.wav','-r',f'dsd{mult}',dest)
-                # Binary64 line keeps the owner-selected v3/v1/v2 encoder IDs.
-                ident=f'encode.mastering.v{"3" if mult<=128 else "1" if mult==256 else "2"}.dsd{mult}'
+                # Binary64 line keeps the owner-selected v3/R5-v4/v2 encoder IDs.
+                ident=f'encode.mastering.v{"3" if mult<=128 else "4" if mult==256 else "2"}.dsd{mult}'
                 check(doc['output']['domain']=='DSD_NATIVE', 'encoder route')
                 check(doc['output']['rate_hz']==44100*mult, 'named native rate')
                 check(doc['encoder']['id']==ident, 'qualified encoder mismatch')

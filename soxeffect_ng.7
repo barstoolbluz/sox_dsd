@@ -3721,17 +3721,18 @@ Encode PCM to native DSD using the composite modulator at the specified
 native DSD bit clock.  The default,
 .BR mastering ,
 uses the certified mastering v3 switched-resonator encoder at DSD64 and
-DSD128, the available mastering v1 encoder at DSD256,
+DSD128, the owner-qualified mastering v4 R5 encoder at DSD256,
 and the available mastering v2 CLANS-7 encoder at DSD512 and DSD1024.
-These DSD256/512/1024 modulators remain usable, but the stability evidence
+The DSD512/1024 modulators and the DSD256 v1 replay profile remain usable, but the stability evidence
 for their former front end has not yet been retested with the 1.1.2 front
 end. Their encoder availability flag is not a 1.1.2 stability certificate.
 Versioned selectors such as
 .B encode.mastering.v3.dsd128
 and
 .B encode.mastering.v2.dsd512
-pin their output rate.  The high-rate v1 encoders are unqualified and
-cannot be requested as CLI production profiles.  The aliases
+pin their output rate. The DSD256 v1 encoder is unqualified but remains
+selectable by exact ID for replay at default precision only. The DSD512
+and DSD1024 v1 encoders cannot be requested as CLI production profiles.  The aliases
 .B default
 and
 .B mastering

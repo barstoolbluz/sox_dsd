@@ -169,14 +169,20 @@ def main() -> int:
             executable=True,output__domain='PCM_AUDIO',graph_decoder_count=0))
         # AM5 retains encoder availability without treating P15/P21 stability
         # evidence obtained with the former FIR front end as current proof.
-        for rate, profile in ((11289600, 'encode.mastering.v1.dsd256'),
-                              (22579200, 'encode.mastering.v2.dsd512'),
+        for rate, profile in ((22579200, 'encode.mastering.v2.dsd512'),
                               (45158400, 'encode.mastering.v2.dsd1024')):
             run(f'am5_encoder_evidence_{rate}', [w88, '-r', str(rate), '@OUT@'],
                 inspect=expect(encoder__id=profile, encoder__qualified=True,
                     encoder__certificate_sha256=None,
                     encoder__front_end_stability='not yet retested with 1.1.2 front end'),
                 suffix='.dsf')
+
+        run('r5_encoder_evidence', [w88, '-r', '11289600', '@OUT@'],
+            inspect=expect(encoder__id='encode.mastering.v4.dsd256', encoder__qualified=True,
+                encoder__certificate_sha256=None), suffix='.dsf')
+        run('v1_dsd256_replay_evidence', ['--encode','encode.mastering.v1.dsd256',w88,'-r','11289600','@OUT@'],
+            inspect=expect(encoder__id='encode.mastering.v1.dsd256',encoder__qualified=False,
+                encoder__front_end_stability='not yet retested with 1.1.2 front end'),suffix='.dsf')
 
         # Phase 08 unifies mastering on the former v1 bank; profile IDs are unversioned.
         # P08 activates the existing binary64 decoder for planned graph boundaries.

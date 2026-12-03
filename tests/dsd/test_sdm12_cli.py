@@ -146,7 +146,7 @@ def main():
         run(d/'st.wav','-r','dsd64',d/'effect.dsf','pcmdsd','-p','sdm12','dsd64')
         require(payload_dsf(d/'effect.dsf',2,frames)==ref,'explicit composite mismatch')
         for rate in (64,128,256,512,1024):
-            exact={64:'encode.mastering.v3.dsd64',128:'encode.mastering.v3.dsd128',256:'encode.mastering.v1.dsd256',512:'encode.mastering.v2.dsd512',1024:'encode.mastering.v2.dsd1024'}[rate]
+            exact={64:'encode.mastering.v3.dsd64',128:'encode.mastering.v3.dsd128',256:'encode.mastering.v4.dsd256',512:'encode.mastering.v2.dsd512',1024:'encode.mastering.v2.dsd1024'}[rate]
             variants=['default','mastering',exact]+(['sdm8'] if rate<=128 else [])
             expected=json.loads(run('--plan',d/'st.wav','-r',f'dsd{rate}',d/'p.dsf').stdout)['encoder']['id']
             for name in variants:
@@ -163,7 +163,7 @@ def main():
             run('--encode',name,d/'st.wav','-r','dsd64',d/'invalid.dsf',ok=False)
             run(d/'st.wav','-r','dsd64',d/'invalid.dsf','pcmdsd','-p',name,'dsd64',ok=False)
         p=run('--encode',ok=False)
-        require(all(s in p.stderr for s in ('default','mastering','sdm8','sdm12','encode.mastering.v3.dsd64','encode.mastering.v3.dsd128','encode.mastering.v1.dsd256','encode.mastering.v2.dsd512','encode.mastering.v2.dsd1024','encode.sdm12.v1.dsd64')),p.stderr)
+        require(all(s in p.stderr for s in ('default','mastering','sdm8','sdm12','encode.mastering.v3.dsd64','encode.mastering.v3.dsd128','encode.mastering.v1.dsd256','encode.mastering.v4.dsd256','encode.mastering.v2.dsd512','encode.mastering.v2.dsd1024','encode.sdm12.v1.dsd64')),p.stderr)
         results['bare_encode']=p.stderr
         for opts in ((),flags):
             p=run(*opts,d/'st.wav','-r','dsd128',d/'invalid.dsf','pcmdsd','-p','sdm12','dsd128',ok=False)

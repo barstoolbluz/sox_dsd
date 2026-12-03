@@ -39,6 +39,7 @@ typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1} lsx_dsd_d
 /* Stable IDs shared by the rate descriptors, aliases and DSP profile rows. */
 #define LSX_DSD_V3_DSD64_ID "encode.mastering.v3.dsd64"
 #define LSX_DSD_V3_DSD128_ID "encode.mastering.v3.dsd128"
+#define LSX_DSD_R5_DSD256_ID "encode.mastering.v4.dsd256"
 #define LSX_DSD_V1_DSD256_ID "encode.mastering.v1.dsd256"
 #define LSX_DSD_V2_DSD512_ID "encode.mastering.v2.dsd512"
 #define LSX_DSD_V2_DSD1024_ID "encode.mastering.v2.dsd1024"
@@ -47,7 +48,8 @@ typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1} lsx_dsd_d
 #define LSX_DSD_ADDITIONAL_ENCODERS(X) \
   X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400) \
   X(SDM10, "sdm10", "encode.sdm10.v1.dsd64", 2822400) \
-  X(SDM7, "sdm7", "encode.sdm7.v1.dsd64", 2822400)
+  X(SDM7, "sdm7", "encode.sdm7.v1.dsd64", 2822400) \
+  X(V1_DSD256, LSX_DSD_V1_DSD256_ID, LSX_DSD_V1_DSD256_ID, 11289600)
 /* One row per alias for help and parsing, plus additional rate rows in
  * dsd.c for aliases that select more than one immutable profile. */
 #define LSX_DSD_SDM8_NAME "sdm8"

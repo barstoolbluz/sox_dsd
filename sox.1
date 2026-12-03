@@ -1479,7 +1479,7 @@ Decoder naming is independent of the versioned mastering encoder IDs.
 Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
 select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
-encode.mastering.v1.dsd256, encode.mastering.v2.dsd512, or
+encode.mastering.v4.dsd256, encode.mastering.v2.dsd512, or
 encode.mastering.v2.dsd1024, according to the output clock.
 .B sdm8
 selects the v3 switched-resonator profiles at DSD64 and DSD128;
@@ -1500,6 +1500,10 @@ or
 .B encode.sdm7.v1.dsd64
 selects the development-selectable R13 SDM-7 at DSD64 only, with unity
 SACD gain and a +/\-0.5 ceiling. Kernel failure aborts encoding.
+At DSD256, the default R5 profile is owner-qualified at both precisions.
+.B encode.mastering.v1.dsd256
+selects the unqualified historical profile for replay at default precision
+only, retaining its 0.9 gain, 0.45 ceiling, guards and warning.
 Exact IDs pin their clock; unsupported combinations fail.
 The low-level
 .B sdm \-f sdm-8
@@ -1507,7 +1511,7 @@ selects the older SDM-8 effect, distinct from the v3 composite.
 SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
 interpolation overs clipped at +/\-0.5 by default. The v3 DSD64/128 profiles also use unity gain and a +/\-0.5 ceiling.
 Both precision routes accept these selectors; binary64 encoding remains
-limited to DSD64/128.
+limited to DSD64/128/256 (R5 only at DSD256).
 .B \-\-dsd\-clip error
 refuses overs; headroom controls apply before modulation. The explicit
 .B pcmdsd \-\-reference auto|pcm|dsd
@@ -1568,8 +1572,9 @@ source whose actual input descriptor is a seekable regular file.  It
 refuses WAV and FLAC fed by a pipe or named FIFO, and WAV with an unknown
 sample length even from a regular file.  Standard input redirected from
 a seekable regular WAV or FLAC file is eligible; a regular FLAC source
-may omit its declared sample count.  Binary64 DSD64-to-DSD128 (or reverse)
-transcoding can read DSF or uncompressed DSDIFF from a pipe; this does not
+may omit its declared sample count.  Binary64 encoding supports DSD64,
+DSD128 and the R5 DSD256 default, but not DSD512 or DSD1024. Binary64
+transcoding from DSD64 or DSD128 to a supported encoder can read DSF or uncompressed DSDIFF from a pipe; this does not
 relax the separate WAV/FLAC source restrictions.  Ineligible binary64
 graphs and sources fail instead of silently falling back to integer PCM.
 .TP
@@ -1598,9 +1603,9 @@ report.  No samples from the failed processing block are published.
 A pipe may already contain earlier completed blocks; a failed regular
 file is removed.  The ordinary integer-PCM graph boundary retains the
 standard SoX saturation behavior.  In warning mode, the certified DSD64 and
-DSD128 mastering modulators and the DSD64 SDM-12 profile use unity gain (0 dB default headroom) and a
+DSD128 mastering modulators, the DSD256 R5 default and the DSD64 SDM-12 profile use unity gain (0 dB default headroom) and a
 0.5 native input warning/clip ceiling, reflecting the owner-approved
-certified input envelope.  DSD256, DSD512 and DSD1024 retain the default
+certified input envelope or owner qualification.  DSD512, DSD1024 and DSD256 v1 replay retain the default
 0.9 linear gain (a 0.91515 dB cut) and the 0.45 warning/clip ceiling.
 Native clipped samples are counted and warned about.  In
 .B error
@@ -1610,8 +1615,8 @@ interpolated peaks above 0.5 nominal modulator-input units are refused,
 subject only to a two-source-int32-LSB admission tolerance (at 0.5 scale:
 2/2147483647 times 0.5, approximately 4.66e-10).  A peak within that
 tolerance is still checked against the selected kernel's safety guards;
-it is not silently clamped.  SDM-12 admits no peak above 0.5.
-At DSD256/512/1024, the error-mode refusal
+it is not silently clamped.  SDM-12 and DSD256 R5 admit no peak above 0.5.
+At DSD512/1024 and DSD256 v1 replay, the error-mode refusal
 threshold is therefore higher than the warning-mode 0.45 ceiling.  An
 explicit
 .B \-\-headroom
@@ -1631,10 +1636,10 @@ cuts exactly 2 dB.  Explicit fixed headroom replaces the rate- and
 mode-specific default gain rather than adding to it.
 .B --headroom 0
 requests unity gain: this agrees with the default in warning mode for
-DSD64/128 and in error mode at every rate; for DSD256/512/1024 warning
+DSD64/128/256 defaults and in error mode at every rate; for DSD512/1024 or DSD256 v1 replay warning
 mode it instead bypasses the implicit 0.91515 dB cut.  If warn mode is
-selected, residual interpolated peaks are clipped at 0.5 for DSD64/128
-or 0.45 for DSD256/512/1024 with a warning.  Under
+selected, residual interpolated peaks are clipped at 0.5 for DSD64/128/256 defaults
+or 0.45 for DSD512/1024 and DSD256 v1 replay with a warning.  Under
 .B --dsd-clip error
 excessive peaks are refused, not clipped.  This option neither
 normalizes audio nor changes input files.  It is unavailable for PCM-only
@@ -1645,8 +1650,8 @@ modulation.
 .B \-\-auto\-headroom
 Scan the entire interpolated PCM-to-DSD signal, including the filter
 tail, then apply the smallest common attenuation needed to avoid the
-rate-specific warning ceiling: 0.5 for certified DSD64/128 or 0.45 for
-DSD256/512/1024.  A quiet input is never amplified.  This scan stores
+rate-specific warning ceiling: 0.5 for DSD64/128/256 defaults or 0.45 for
+DSD512/1024 and DSD256 v1 replay.  A quiet input is never amplified.  This scan stores
 source-rate, binary64 PCM in a temporary file (8 bytes per input sample
 per channel), and requires two interpolation passes, extra temporary
 storage and a delay before native DSD output begins.  With

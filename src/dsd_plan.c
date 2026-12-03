@@ -1000,7 +1000,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
       if (enc->certificate_sha256) json_string(fp,enc->certificate_sha256);
       else fputs("null",fp);
-      if (enc->native_hz>=11289600)
+      if (enc->native_hz>=11289600 && !enc->sdm256_r5)
         fputs(", \"front_end_stability\": \"not yet retested with 1.1.2 front end\"",fp);
       if (enc->sdm7)
         fputs(", \"sdm7_controller\": \"" LSX_SDM7_CONTROLLER_ID "\", \"sdm7_release_qualification\": \"" LSX_SDM7_RELEASE_QUALIFICATION "\"",fp);
@@ -1165,8 +1165,11 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
   else if (p->output_domain==LSX_DOP_TRANSPORT)
     why="binary64 graph cannot terminate in DoP transport";
   else if (p->encode_count && p->native_output_hz!=2822400u &&
-      p->native_output_hz!=5644800u)
-    why="binary64 composite encoder is qualified only at DSD64 and DSD128";
+      p->native_output_hz!=5644800u && p->native_output_hz!=11289600u)
+    why="binary64 composite encoder is qualified only at DSD64, DSD128 and DSD256";
+  else if (p->encode_count && p->native_output_hz==11289600u &&
+      !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
+    why="binary64 DSD256 requires the R5 mastering profile; v1 is not qualified";
   else if (p->encode_count &&
       (!p->encoder_id ||
        !lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id))))
@@ -1251,7 +1254,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         !p->input_decode_count && !p->graph_decode_count &&
         p->encode_count==1 && p->output_domain==LSX_DSD_NATIVE &&
         spec->output_native64_dsd_capable &&
-        (p->native_output_hz==2822400u || p->native_output_hz==5644800u) &&
+        (p->native_output_hz==2822400u || p->native_output_hz==5644800u || p->native_output_hz==11289600u) &&
         p->encoder_id &&
         lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
     int transcode=spec->input_count==1 &&
@@ -1261,7 +1264,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         spec->output_native64_dsd_capable &&
         (p->inputs[0].native_rate==2822400. ||
          p->inputs[0].native_rate==5644800.) &&
-        (p->native_output_hz==2822400u || p->native_output_hz==5644800u) &&
+        (p->native_output_hz==2822400u || p->native_output_hz==5644800u || p->native_output_hz==11289600u) &&
         p->decoder_id && strcmp(p->decoder_id,"decode.legacy.generic") &&
         p->encoder_id &&
         lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));

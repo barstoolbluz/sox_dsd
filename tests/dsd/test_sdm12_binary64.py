@@ -51,8 +51,13 @@ def main():
             plan(selector,rate,ok=False)
         # High-rate native64 refusal remains in force. Plan may be printed
         # even on refusal, so test the actual command and output absence.
-        run(src,'-r','dsd256',d/'refused.dsf',ok=False)
+        for rate in ('dsd512','dsd1024'):
+            run(src,'-r',rate,d/'refused.dsf',ok=False)
+            assert not (d/'refused.dsf').exists()
+        run('--encode','encode.mastering.v1.dsd256',src,'-r','dsd256',d/'refused.dsf',ok=False)
         assert not (d/'refused.dsf').exists()
+        r5=plan('mastering','dsd256')
+        assert r5['encoder']['id']=='encode.mastering.v4.dsd256' and r5['precision']['actual_route']=='native-binary64-encode',r5
         def encode(name, source=src, flags=(), cpus=None, route='native-binary64-encode'):
             out,rep=d/(name+'.dsf'),d/(name+'.json')
             p=run('--encode','sdm12','--report',rep,*flags,source,'-r','dsd64',out,cpus=cpus)

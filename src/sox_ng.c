@@ -4584,7 +4584,7 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
 {
   static const char *const failures[]={"none","nonfinite input",
     "interpolation overload","nonfinite modulator state","state guard exceeded",
-    "stream error","SDM-12 encoder failure","SDM-10 encoder failure","SDM-7 encoder failure"};
+    "stream error","SDM-12 encoder failure","SDM-10 encoder failure","SDM-7 encoder failure","R5 DSD256 encoder failure"};
   static const char *const reasons[]={"ok","argument","floating-point environment",
     "input domain","state","search exhaustion","invariant breach"};
   unsigned i;
@@ -4595,7 +4595,11 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
     if (!core || lsx_pcmdsd_report_get(core,&r)!=SOX_DSD_OK ||
         r.failure==LSX_PCMDSD_NO_ERROR)continue;
     f=(unsigned)r.failure;
-    if (r.failure==LSX_PCMDSD_SDM7_FAILURE) {
+    if (r.failure==LSX_PCMDSD_SDM256_FAILURE) {
+      lsx_fail("native %s: R5 DSD256 %s (status %d) at native frame %" PRIu64
+          ", channel %u; output block discarded",kind,lsx_sdm256_status_reason(r.sdm256_status),
+          r.sdm256_status,r.first_bad_frame,i);
+    } else if (r.failure==LSX_PCMDSD_SDM7_FAILURE) {
       lsx_fail("native %s: SDM-7 %s (status %d) at native frame %" PRIu64
           ", channel %u; output block discarded",kind,lsx_sdm7_status_reason(r.sdm7_status),
           r.sdm7_status,r.first_bad_frame,i);
@@ -4811,7 +4815,7 @@ static int dsd_run_native_encode(void)
   if (!channels || channels>64 || plan->input_count!=1 ||
       plan->output_domain!=LSX_DSD_NATIVE || plan->encode_count!=1 ||
       plan->input_decode_count || plan->graph_decode_count ||
-      (native_hz!=2822400u && native_hz!=5644800u) ||
+      !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(native_hz,plan->encoder_id)) ||
       plan->output_rate!=(double)native_hz ||
       plan->output_channels!=channels ||
       plan->output_encoding!=SOX_ENCODING_DSD || plan->output_bits!=1 ||
@@ -5204,7 +5208,7 @@ static int dsd_run_native_transcode(void)
       !lsx_dsd_integer_rate(source->signal.rate,&in_hz) ||
       info.native_hz!=in_hz || info.channels!=source->signal.channels ||
       (in_hz!=2822400u && in_hz!=5644800u) ||
-      (out_hz!=2822400u && out_hz!=5644800u) ||
+      !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(out_hz,plan->encoder_id)) ||
       !source->signal.channels || source->signal.channels>64 ||
       plan->input_count!=1 ||
       plan->input_decode_count+plan->graph_decode_count!=1 ||

@@ -113,11 +113,11 @@ def main():
                 call(sox,'--report',encreport,'-D','-t','wav',wav,'-r',native,dsd)
                 enc=json.loads(encreport.read_text())['processing']['encoder'][0]
                 assert enc['profile_id']=={64:'encode.mastering.v3.dsd64',128:'encode.mastering.v3.dsd128',
-                                            256:'encode.mastering.v1.dsd256',512:'encode.mastering.v2.dsd512',
+                                            256:'encode.mastering.v4.dsd256',512:'encode.mastering.v2.dsd512',
                                             1024:'encode.mastering.v2.dsd1024'}[rate],enc
                 assert enc['clipped_interpolated_samples']=='0',enc
                 assert (enc['coefficient_certificate_sha256'] is None)==(rate>=256),enc
-                assert abs(enc['headroom_applied_db']-(-20*math.log10(.9) if rate>=256 else 0.))<1e-10,enc
+                assert abs(enc['headroom_applied_db']-(-20*math.log10(.9) if rate>=512 else 0.))<1e-10,enc
                 if ultra and test=='wide':
                     assert enc['effective_passband_hz']==EXPECTED[rate][0],enc
                 dst=root/f'{rate}-{test}-master.f64'

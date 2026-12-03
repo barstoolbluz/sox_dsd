@@ -125,10 +125,8 @@ def main():
         fixture(quiet, False)
         source_hash = digest(hot)
         for native in (64, 128, 256):
-            # Only the certified resonators (DSD64/128) use nominal 0.5
-            # full-scale input without the v1 stability-protection margin.
-            # Uncertified DSD256 retains the legacy 0.45/0.9 policy.
-            ceiling = 0.5 if native in (64, 128) else 0.45
+            # The owner-qualified defaults all use nominal 0.5 full scale.
+            ceiling = 0.5
             fixed_db = 4
             output = root / f'out-{native}.dsf'
             report = root / 'run.json'
@@ -141,7 +139,7 @@ def main():
             assert planned['encoder']['planned_linear_gain'] is None
             default_plan = json.loads(accepted(run(sox, '--plan', hot, '-r',
                                                    rate, output), 'default plan').stdout)
-            expected_gain = 1.0 if native in (64, 128) else 0.9
+            expected_gain = 1.0
             assert abs(default_plan['encoder']['planned_linear_gain'] -
                        expected_gain) < 1e-14
             strict_plan = json.loads(accepted(run(sox, '--plan', '--dsd-clip',
@@ -174,16 +172,11 @@ def main():
             assert digest(output) == default_hash, 'report changed default clipping'
             accepted(run(sox, '--headroom', '0', hot, '-r', rate, output),
                      'zero fixed headroom')
-            if native in (64, 128):
-                assert digest(output) == default_hash, \
-                    'certified default must equal explicit unity (no implicit cut)'
-            else:
-                assert digest(output) != default_hash, \
-                    'legacy --headroom 0 must override implicit attenuation'
+            assert digest(output) == default_hash, 'default must equal explicit unity'
             assert declined(run(sox, '--dsd-clip', 'error', hot, '-r', rate,
                                 output), 'strict').returncode == 2
             assert not output.exists(), 'failed strict conversion left a partial file'
-            if native in (64, 128):
+            if native in (64, 128, 256):
                 # The binary64 route names the failed channel and cause, as
                 # the legacy route does.
                 refused = declined(run(sox, '--precision', '64', '--dsd-clip', 'error',
@@ -228,7 +221,7 @@ def main():
 
         # A legal 0.95-FS sine must pass DSD64/128 at full requested level:
         # no old 0.9 default cut, no old 0.45 clip, no THD penalty.
-        # DSD256 retains v1's measured attenuation policy.
+        # DSD256 R5 follows the same unity policy.
         sine = root/'sine-0.95.wav'
         fullscale_sine(sine)
         for native in (64, 128, 256):
@@ -239,20 +232,17 @@ def main():
                      f'DSD{native} fullscale sine')
             enc = encoders(report)
             assert all(int(e['clipped_interpolated_samples']) == 0 for e in enc)
-            expected_gain = 1 if native in (64, 128) else 0.9
+            expected_gain = 1
             assert all(abs(e['headroom_applied_db'] + 20 * math.log10(expected_gain)) < 1e-12
                        for e in enc)
             default_hash = digest(output)
-            if native in (64, 128):
+            if native in (64, 128, 256):
                 accepted(run(sox, '--headroom', '0', sine, '-r', rate, output),
                          f'DSD{native} explicit unity sine')
                 assert digest(output) == default_hash, \
                     'certified default modified in-range programme level'
             fundamental, distortion = decoded_thd(sox, output, root/'sine.f64')
-            if native in (64, 128):
-                assert 0.467 < fundamental < 0.484, fundamental
-            else:
-                assert 0.42 < fundamental < 0.435, fundamental
+            assert 0.467 < fundamental < 0.484, fundamental
             assert distortion < -100, f'DSD{native} THD {distortion:.1f} dBc'
             print(f'PASS DSD{native} legal 0.95-FS sine: '
                   f'0 clips, default gain {expected_gain:.1f}, THD {distortion:.1f} dBc')

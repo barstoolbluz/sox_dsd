@@ -6,6 +6,7 @@
 #define LSX_PCMDSD_H
 #include "dsd.h"
 #include "sdm.h"
+#include "dsd_sdm256.h"
 
 typedef struct lsx_pcmdsd lsx_pcmdsd;
 typedef struct {
@@ -24,12 +25,13 @@ typedef struct {
   int development_selectable; /* explicit owner admission, not release qualification */
   int sdm10;
   int sdm7;
+  int sdm256_r5;
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
   LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
-  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE
+  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE, LSX_PCMDSD_SDM256_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -53,6 +55,7 @@ typedef struct {
   unsigned sdm7_workers_requested, sdm7_workers_min, sdm7_workers_max;
   uint64_t sdm7_worker_calls;
   int sdm7_status;
+  int sdm256_status;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.
@@ -114,6 +117,9 @@ sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *, lsx_pcmdsd_report *);
  * reconstructs opaque SRC/FIR history by deterministic replay, not reset. */
 sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
+/* R5 native diagnostic snapshot, not a public ABI. */
+sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);
+int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *);
 /* Modulation primitive used by the pipeline and envelope/fault unit tests.
  * Failure latches. No output from the failed call is committed. */
 sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *, const double *,

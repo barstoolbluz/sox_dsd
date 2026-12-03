@@ -130,9 +130,9 @@ def main():
                     return dict(requested=ident,exit=cp.returncode)
                 case(f'versioned_decode_wrong_clock_{rate//44100}_{profile}',wrong_clock)
 
-        # 2.0.0: DSD64/128 encode with the v3 resonators; DSD256 keeps v1.
+        # 2.0.0: DSD64/128 encode with the v3 resonators; DSD256 defaults to owner-qualified R5 v4.
         def encode_id(rate):
-            return f'encode.mastering.v{3 if rate<=5644800 else 1}.dsd{rate//44100}'
+            return f'encode.mastering.v{3 if rate<=5644800 else 4}.dsd{rate//44100}'
         for rate in RATES:
             ident=encode_id(rate)
             def encode_plan(rate=rate,ident=ident):

@@ -15,7 +15,7 @@ static lsx_dsd_rate const dsd_rates[] = {
   {5644800, 128, "DSD128", CAPS_QUALIFIED,
    "decode.mastering.dsd128", "decode.wideband.dsd128", LSX_DSD_V3_DSD128_ID},
   {11289600, 256, "DSD256", CAPS_QUALIFIED,
-   "decode.mastering.dsd256", "decode.wideband.dsd256", LSX_DSD_V1_DSD256_ID},
+   "decode.mastering.dsd256", "decode.wideband.dsd256", LSX_DSD_R5_DSD256_ID},
   {22579200, 512, "DSD512", CAPS_QUALIFIED,
    "decode.mastering.dsd512", "decode.wideband.dsd512", LSX_DSD_V2_DSD512_ID},
   {45158400, 1024, "DSD1024", CAPS_QUALIFIED,
@@ -297,7 +297,7 @@ void lsx_dsd_encode_usage(void)
     append_choice(choices,sizeof(choices),dsd_rates[i].encode_mastering_id);
   for (i=0;i<array_length(encode_names);++i) {
     const char *id=encode_names[i].id;
-    if (!id) continue;
+    if (!id || !strcmp(id,encode_names[i].name)) continue;
     for (j=0;j<array_length(dsd_rates);++j)
       if (!strcmp(id,dsd_rates[j].encode_mastering_id)) break;
     if (j==array_length(dsd_rates)) append_choice(choices,sizeof(choices),id);
@@ -313,10 +313,10 @@ int lsx_dsd_profile_parse(char const *text, int encode, int *out, uint32_t *nati
   *native=0;
   if (encode) {
     for (i=0;i<sizeof(encode_names)/sizeof(*encode_names);++i) {
-      if (!strcmp(text,encode_names[i].name)) {*out=encode_names[i].kind;return 1;}
       if (encode_names[i].id && !strcmp(text,encode_names[i].id)) {
         *out=encode_names[i].kind;*native=encode_names[i].hz;return 1;
       }
+      if (!strcmp(text,encode_names[i].name)) {*out=encode_names[i].kind;return 1;}
     }
   }
   for (i=0;i<sizeof(dsd_rates)/sizeof(dsd_rates[0]);i++) {

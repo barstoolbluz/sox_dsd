@@ -45,7 +45,7 @@ static void envelope(void)
      * resurrect its pre-P15 unavailable-profile assumption. */
     CHECK(d && d->native_hz==rates[i] && d->qualified);
     /* 2.0.0: DSD64/128 are the certified resonators, with no SDM guard. */
-    CHECK(d->resonator==(i<2) && (d->resonator?!d->bounds:d->bounds!=NULL));
+    CHECK(d->resonator==(i<2) && d->sdm256_r5==(i==2) && !d->bounds);
     CHECK(d->working_hz==(i==0?88200u:i==1?176400u:352800u));
     CHECK(d->pass_hz==(i==0?20000u:i==1?30000u:60000u));
     p=(void *)1;

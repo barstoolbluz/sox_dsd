@@ -240,6 +240,29 @@ libsdm10_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
 libsox_ng_la_LIBADD += libsdm10.la
 SDM10_OBJECTS = sdm10/libsdm10_la-sdm10.lo
 $(SDM10_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+# R5 DSD256: frozen source, namespaced and compiled twice. The portable
+# dispatcher never inherits the AVX2 tier's instruction-set flags.
+noinst_LTLIBRARIES += libsdm256_dispatch.la libsdm256_portable.la
+libsdm256_dispatch_la_SOURCES = dsd_sdm256.c dsd_sdm256.h
+libsdm256_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm256_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsdm256_portable_la_SOURCES = sdm256/portable.c
+libsdm256_portable_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm256_portable_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -Wno-misleading-indentation
+libsox_ng_la_LIBADD += libsdm256_dispatch.la libsdm256_portable.la
+SDM256_BASE_OBJECTS = libsdm256_dispatch_la-dsd_sdm256.lo sdm256/libsdm256_portable_la-portable.lo
+$(SDM256_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+if HAVE_SDM7_X86
+libsdm256_dispatch_la_CPPFLAGS += -DSDM256_X86
+noinst_LTLIBRARIES += libsdm256_avx2.la
+libsdm256_avx2_la_SOURCES = sdm256/avx2.c
+libsdm256_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm256_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx2 -mpopcnt -Wno-misleading-indentation
+libsox_ng_la_LIBADD += libsdm256_avx2.la
+SDM256_AVX2_OBJECTS = sdm256/libsdm256_avx2_la-avx2.lo
+$(SDM256_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx2 -mpopcnt
+endif
+
 # SDM-7: preserve the frozen sources, namespace each translation unit, and
 # keep dispatch and portable entry points at the baseline ISA.
 SDM7_FLAGS = $(SDM12_FLAGS) -fopenmp-simd
@@ -560,3 +583,5 @@ EXTRA_DIST += sdm7/avx2/overlap_simd.inc \
   sdm7/serial/overlap_simd.inc \
   sdm7/stagger/overlap_simd.inc \
   sdm7/weighted/overlap_simd.inc
+
+EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json

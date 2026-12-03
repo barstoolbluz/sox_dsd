@@ -108,7 +108,7 @@ def main():
         require(not ref['warnings'], ref)
         plans = {}
         for rate, exact in ((64, 'encode.mastering.v3.dsd64'), (128, 'encode.mastering.v3.dsd128'),
-                            (256, 'encode.mastering.v1.dsd256'), (512, 'encode.mastering.v2.dsd512'),
+                            (256, 'encode.mastering.v4.dsd256'), (512, 'encode.mastering.v2.dsd512'),
                             (1024, 'encode.mastering.v2.dsd1024')):
             for selector in ('omitted', 'mastering', 'default', exact) + (('sdm8',) if rate <= 128 else ()):
                 opts = () if selector == 'omitted' else ('--encode', selector)
@@ -137,7 +137,7 @@ def main():
         if not a.observe:
             choices = error.split('choose ', 1)[1].strip().split(', ')
             names = [v for v in choices if '.' not in v]
-            expected = '|'.join(names + ['encode.<profile>.vN.dsdNNN'])
+            expected = '|'.join(names + ['encode.mastering.v1.dsd256', 'encode.<profile>.vN.dsdNNN'])
             require(all(expected in v for v in helps.values()), (expected, helps))
 
         cpus = []
