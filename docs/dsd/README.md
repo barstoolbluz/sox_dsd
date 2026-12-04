@@ -18,6 +18,8 @@ upstream audio formats, effects, libraries and build system.
   publication boundaries.
 - [Noise-shaper bench](NOISE_SHAPER_BENCH_2026-11-07.md): every shaper and the
   default encoder measured through the real conversion chain at all five rates.
+- [lut reconstruction tier](LUT_TIER_2026-12-04.md): table-driven DSD64/DSD128
+  decoding, its equivalence evidence and measured speed.
 
 ## Technical references
 

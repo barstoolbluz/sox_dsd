@@ -437,6 +437,10 @@ static void json_dec(FILE *f,const decode_record *r)
   fputs(",\"fir_kernel_actual\":",f);jstr(f,r->kernel);
   fputs(",\"coefficients\":{\"bank_halfband_sha256\":\"140a07d78b4d31f55680554298b8f1a2d4e444643123af570e3f2f552361f125\",\"bank_last_sha256\":",f);
   if(p && bank_hash(p->last_bank))jstr(f,bank_hash(p->last_bank));else fputs("null",f);
+  /* The lut tier evaluates stages 0..2 through their exact composite; name
+   * that bank too (LSX_DSD_LUT_COMPOSITE_SHA256 in dsd_coeffs_lut.h). */
+  if(!strcmp(r->kernel,"lut"))
+    fputs(",\"bank_lut_composite_sha256\":\"57df470cd1384802153c3789e0472e76f5660966591928c957f00206a9a45bb3\"",f);
   fputs("},\"source_native_hz\":",f);fprintf(f,"%u",r->base.native_hz);
   fputs(",\"output_pcm_hz\":",f);fprintf(f,"%u",r->base.output_hz);
   fputs(",\"intermediate_pcm_hz\":",f);fprintf(f,"%u",r->base.intermediate_hz);

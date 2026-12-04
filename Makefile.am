@@ -65,7 +65,8 @@ EXTRA_DIST = sox.txt soxi.txt soxeffect_ng.txt soxformat_ng.txt libsox_ng.txt \
   tests/dsd/results/P112/full-path.json \
   tests/dsd/results/P112/test-comparison.json \
   tests/dsd/results/P112/BASELINE_VS_112.md \
-  docs/dsd/UNIFIED_DECODER_2026-11-09.md docs/dsd/NOISE_SHAPER_BENCH_2026-11-07.md
+  docs/dsd/UNIFIED_DECODER_2026-11-09.md docs/dsd/NOISE_SHAPER_BENCH_2026-11-07.md \
+  docs/dsd/LUT_TIER_2026-12-04.md
 
 # Repository cleanup tools are distributed beside the evidence archive, not in-tree.
 
@@ -730,6 +731,20 @@ EXTRA_DIST += tests/dsd/benchmarks/profile_decode.py tests/dsd/checks/test_perf_
 check-dsd-optimization: all
 	$(MAKE) -C test dsd_test_decode_optimization$(EXEEXT)
 	$(abs_builddir)/test/dsd_test_decode_optimization$(EXEEXT) scalar
+
+# lut FIR tier: generated composite is current, report hash agrees, native
+# equivalence suite, and the existing streaming contract run on the tier.
+EXTRA_DIST += tests/dsd/generators/generate_lut_composite.py \
+  tests/dsd/reference/lut_composite.json tests/dsd/native/test_lut.c \
+  tests/dsd/checks/test_lut_cli.py
+.PHONY: check-dsd-lut
+check-dsd-lut: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/generators/generate_lut_composite.py" --check
+	$(MAKE) -C test dsd_test_lut$(EXEEXT) dsd_test_decode_optimization$(EXEEXT)
+	$(abs_builddir)/test/dsd_test_lut$(EXEEXT)
+	$(abs_builddir)/test/dsd_test_decode_optimization$(EXEEXT) lut
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/checks/test_lut_cli.py" \
+	  --sox "$(abs_builddir)/src/sox"
 
 # Decoder optimization measurements; production policy remains unchanged.
 EXTRA_DIST += tests/dsd/benchmarks/bench_decode_optimization.py

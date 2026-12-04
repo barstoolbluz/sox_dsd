@@ -491,6 +491,14 @@ SOX_DSD_KERNEL_FIR=scalar SOX_DSD_KERNEL_SDM=scalar \
 
 Supported compiled kernel tiers depend on the CPU, OS, and build; named tiers include `scalar`, `sse2`, `avx1`, `avx2`, and `avx512`, with additional FMA variants where available. An unavailable forced tier is an error, not a silent fallback. For everyday work, leave dispatch automatic. These variables apply to qualified composite DSP contexts, not the separate low-level `sdm` effect.
 
+`SOX_DSD_KERNEL_FIR` also accepts `lut`, a reconstruction strategy rather than an instruction set. It evaluates the first three half-band stages as one exact composite filter read from packed bits through lookup tables, then runs the remaining stages as block decimators. The filter response is unchanged. Automatic selection uses `lut` for DSD64 and DSD128 input and keeps the earlier tier at higher clocks; any clock accepts `lut` when forced. Reports name it in `fir_kernel_actual` and add `bank_lut_composite_sha256`. See [the lut tier note](LUT_TIER_2026-12-04.md) for its equivalence evidence and measured speed.
+
+```bash
+# Compare the table-driven tier with the scalar oracle on the same input.
+SOX_DSD_KERNEL_FIR=lut    sox -D source64.dsf -t s32 lut.raw
+SOX_DSD_KERNEL_FIR=scalar sox -D source64.dsf -t s32 scalar.raw
+```
+
 ## 9. DSD command and effect reference
 
 ### DSD-specific global options

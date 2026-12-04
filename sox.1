@@ -1603,6 +1603,11 @@ Reproducible FIR/SDM kernel tier selection is available through
 and
 .B SOX_DSD_KERNEL_SDM
 (scalar, sse2, avx1, avx2, avx512, subject to CPU/build support).
+.B SOX_DSD_KERNEL_FIR
+also accepts
+.BR lut ,
+the table-driven reconstruction front end that automatic selection uses
+for DSD64 and DSD128 input.
 .PP
 For explicit graph effects
 .BR dsdpcm ,

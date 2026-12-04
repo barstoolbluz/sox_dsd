@@ -85,6 +85,13 @@ dsd_test_decode_faults_SOURCES = ../tests/dsd/native/test_decode_faults.c
 dsd_test_decode_faults_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_decode_faults_LDADD = $(top_builddir)/src/libsox_ng.la
 
+# lut FIR tier: lock-step equivalence with the scalar oracle, chunking and
+# packed parity, tail-kernel invariance, policy and allocation cleanup.
+EXTRA_PROGRAMS += dsd_test_lut
+dsd_test_lut_SOURCES = ../tests/dsd/native/test_lut.c
+dsd_test_lut_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_lut_LDADD = $(top_builddir)/src/libsox_ng.la
+
 # P07 final SRC + public binary64 decoder contract (opt-in, not generic).
 EXTRA_PROGRAMS += dsd_test_p07
 dsd_test_p07_SOURCES = ../tests/dsd/native/test_p07.c

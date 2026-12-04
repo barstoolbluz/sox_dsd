@@ -137,6 +137,27 @@ static const char *sdm_auto_name(unsigned features, unsigned native_hz)
 #endif
 }
 
+/* Automatic reconstruction policy. The lut tier is preferred only where it
+ * has decode qualification evidence (DSD64 and DSD128); higher clocks keep
+ * the established conservative tier until they receive their own. Builds
+ * with excess intermediate precision keep the scalar-family default because
+ * the lut tables and composite edges are binary64 sums. A zero rate means a
+ * rate-less caller and always yields the established choice. */
+static const char *fir_auto_name(unsigned features, unsigned native_hz)
+{
+#if !defined(__i386__) && FLT_EVAL_METHOD == 0
+  if (native_hz == 2822400u || native_hz == 5644800u) return "lut";
+#else
+  (void)native_hz;
+#endif
+#if defined(HAVE_DSD_SSE2)
+  return (features & LSX_DSD_CPU_SSE2) ? "sse2" : "scalar";
+#else
+  (void)features;
+  return "scalar";
+#endif
+}
+
 static int select_features_at_rate(enum lsx_dsd_kernel_family family,
     const char *requested, unsigned features, unsigned native_hz,
     const lsx_dsd_kernel **out)
@@ -147,13 +168,14 @@ static int select_features_at_rate(enum lsx_dsd_kernel_family family,
   if (family != LSX_DSD_FIR && family != LSX_DSD_SDM) return -1;
   if (!requested || !*requested || !strcmp(requested, "auto")) {
     if (family == LSX_DSD_SDM) requested = sdm_auto_name(features,native_hz);
-#if defined(HAVE_DSD_SSE2)
-    else requested = (features & LSX_DSD_CPU_SSE2) ? "sse2" : "scalar";
-#else
-    else requested = "scalar";
-#endif
+    else requested = fir_auto_name(features,native_hz);
   }
-  if (!strcmp(requested, "scalar")) k = &lsx_dsd_kernel_scalar;
+  if (!strcmp(requested, "lut")) {
+    /* An algorithmic FIR strategy; it names no modulator. */
+    if (family != LSX_DSD_FIR) return -1;
+    k = &lsx_dsd_kernel_lut;
+  }
+  else if (!strcmp(requested, "scalar")) k = &lsx_dsd_kernel_scalar;
 #if defined(HAVE_DSD_SSE2)
   else if (!strcmp(requested, "sse2")) k = &lsx_dsd_kernel_sse2;
 #else
@@ -228,6 +250,18 @@ int lsx_dsd_kernel_select_sdm_rate(const char *requested,
     unsigned native_hz, const lsx_dsd_kernel **out)
 {
   return select_host_rate(LSX_DSD_SDM,requested,native_hz,out);
+}
+
+int lsx_dsd_kernel_select_fir_rate(const char *requested,
+    unsigned native_hz, const lsx_dsd_kernel **out)
+{
+  return select_host_rate(LSX_DSD_FIR,requested,native_hz,out);
+}
+
+int lsx_dsd_kernel_select_fir_rate_features(const char *requested,
+    unsigned features, unsigned native_hz, const lsx_dsd_kernel **out)
+{
+  return select_features_at_rate(LSX_DSD_FIR,requested,features,native_hz,out);
 }
 
 #if defined(__GNUC__) && !defined(__clang__) && \

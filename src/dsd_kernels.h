@@ -84,6 +84,16 @@ unsigned lsx_dsd_features_host(void);
  * *out is NULL and the caller must reject context creation. */
 int lsx_dsd_kernel_select(enum lsx_dsd_kernel_family family,
     const char *requested, const lsx_dsd_kernel **out);
+/* Rate-aware reconstruction FIR selection. "lut" is an algorithmic tier,
+ * not an ISA: the first three half-bands become one composite FIR applied
+ * from packed bytes through lookup tables, and the remaining stages run as
+ * block decimators whose lanes keep the scalar arithmetic order. Automatic
+ * selection chooses it at DSD64 and DSD128 only; any rate accepts it when
+ * forced. The rate-less entry points keep their established auto choice. */
+int lsx_dsd_kernel_select_fir_rate(const char *requested,
+    unsigned native_hz, const lsx_dsd_kernel **out);
+int lsx_dsd_kernel_select_fir_rate_features(const char *requested,
+    unsigned features, unsigned native_hz, const lsx_dsd_kernel **out);
 /* Rate-aware SDM selection; honours the same environment-variable precedence
  * and the same explicit overrides as lsx_dsd_kernel_select. */
 int lsx_dsd_kernel_select_sdm_rate(const char *requested,
@@ -98,6 +108,10 @@ int lsx_dsd_kernel_select_features(enum lsx_dsd_kernel_family family,
  * AVX1 object is independently compiled without AVX2 or FMA, and never
  * entered without OSXSAVE/XCR0 checking. */
 extern const lsx_dsd_kernel lsx_dsd_kernel_scalar;
+/* FIR-only descriptor for the lut tier. Its block/single members are the
+ * scalar reference so generic validity checks hold; the reconstruction
+ * engine recognizes the descriptor and runs its own front end. */
+extern const lsx_dsd_kernel lsx_dsd_kernel_lut;
 #if defined(HAVE_DSD_SSE2)
 extern const lsx_dsd_kernel lsx_dsd_kernel_sse2;
 double lsx_dsd_fir_sse2_direct(const double *, size_t, const double *, int);

@@ -90,6 +90,11 @@ const lsx_dsd_kernel lsx_dsd_kernel_scalar = {
   "scalar", 0, fir_scalar_block, lsx_dsd_fir_scalar, sdm_scalar_block
 };
 
+/* No SDM member: "lut" names a reconstruction strategy, not a modulator. */
+const lsx_dsd_kernel lsx_dsd_kernel_lut = {
+  "lut", 0, fir_scalar_block, lsx_dsd_fir_scalar, NULL
+};
+
 #if defined(__GNUC__) && !defined(__clang__) && \
    (defined(__x86_64__) || defined(__i386__))
 # pragma GCC pop_options

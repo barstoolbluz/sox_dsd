@@ -1,0 +1,19 @@
+{
+  "bank_sha256_algorithm": "sha256 of ASCII float.hex() words joined by newline, terminating newline",
+  "composite_sha256": "57df470cd1384802153c3789e0472e76f5660966591928c957f00206a9a45bb3",
+  "construction": "exact rational H0(z)H0(z^2)H0(z^4) of the stored binary64 half-band words, each composite word rounded once to nearest binary64",
+  "dc_gain": 1.0000000000000002,
+  "folded_stages": 3,
+  "generator": "tests/dsd/generators/generate_lut_composite.py",
+  "l1_norm": 1.649007601449547,
+  "max_abs_rounding_error": 6.912924068696971e-18,
+  "schema": "sox-dsd/lut-composite/1",
+  "source_bank": "lsx_dsd_coeff_halfband (src/dsd_coeffs.h)",
+  "source_bank_sha256": "140a07d78b4d31f55680554298b8f1a2d4e444643123af570e3f2f552361f125",
+  "table_count": 48,
+  "table_first": 1,
+  "table_phase": 4,
+  "tables_construction": "entry [t][v] is the exact sum over bits b of +/-composite[8t+4-b], sign + for set bits, rounded once to nearest binary64",
+  "tables_sha256": "cc99a1fee0fe9783c12d0e35444c654d1a3df6e503eab0f0d8ce06a47b577cde",
+  "taps": 393
+}

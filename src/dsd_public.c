@@ -15,11 +15,18 @@
 
 #define DSD_QUEUE 64
 #define DSD_MAX_CHANNELS 64
+/* The lut front end is a block engine. Its decoder asks for up to
+ * DSD_LUT_MID intermediate frames per reconstruction call and holds up to
+ * DSD_LUT_QUEUE PCM frames per channel. DSD_QUEUE remains the bound on one
+ * pushed frame's SRC output, as for every per-frame tier. */
+#define DSD_LUT_QUEUE 4096
+#define DSD_LUT_MID 1024
 struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
   lsx_rate_f64_t **src;
   double *queue, *intermediate;
+  unsigned qcap, mid_cap;
   unsigned qhead, qlen, front_done, src_done, finishing, done;
   uint64_t native_frames, intermediate_frames, delivered, target;
   uint64_t native_limit; /* same finite-tail reserve as the reconstruction */
@@ -120,9 +127,7 @@ sox_dsd_status_t sox_dsd_decoder_create(
       profile->intermediate_hz, resolved.output_hz);
   ctx->gain = resolved.level == SOX_DSD_LEVEL_SACD ? 2. : 1.;
   ctx->src = calloc(resolved.channels, sizeof(*ctx->src));
-  ctx->queue = calloc((size_t)resolved.channels * DSD_QUEUE, sizeof(double));
-  ctx->intermediate = calloc(resolved.channels, sizeof(double));
-  if (!ctx->src || !ctx->queue || !ctx->intermediate) goto fail;
+  if (!ctx->src) goto fail;
   st=lsx_dsd_reconstruction_create_kernel(resolved.native_hz,
       (lsx_dsd_decode)resolved.profile, resolved.channels,
       resolved.kernel_fir,&ctx->front);
@@ -130,6 +135,16 @@ sox_dsd_status_t sox_dsd_decoder_create(
     sox_dsd_decoder_destroy(ctx);
     return st; /* Preserve UNSUPPORTED, do not disguise it as NUMERIC_ERROR. */
   }
+  {
+    const char *tier = lsx_dsd_reconstruction_kernel_name(ctx->front);
+    const int block = tier && !strcmp(tier, "lut");
+    ctx->qcap = block ? DSD_LUT_QUEUE : DSD_QUEUE;
+    ctx->mid_cap = block ? DSD_LUT_MID : 1;
+  }
+  ctx->queue = calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
+  ctx->intermediate = calloc((size_t)resolved.channels * ctx->mid_cap,
+      sizeof(double));
+  if (!ctx->queue || !ctx->intermediate) goto fail;
   rc.input_hz = profile->intermediate_hz;
   rc.output_hz = resolved.output_hz;
   rc.bandwidth_0db_pct = 95.;
@@ -147,15 +162,16 @@ fail:
 
 /* Push one intermediate frame to every private SRC. Each frontend frame can
  * produce at most eight PCM frames at the admitted output clocks. */
-static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx)
+static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, const double *frame)
 {
   unsigned c;
   size_t count = (size_t)-1;
   for (c = 0; c < ctx->cfg.channels; ++c) {
     double tmp[DSD_QUEUE];
-    size_t consumed = 1, produced = DSD_QUEUE - ctx->qlen;
+    size_t consumed = 1, produced = ctx->qcap - ctx->qlen;
     sox_dsd_status_t st;
-    st = lsx_rate_f64_process(ctx->src[c], &ctx->intermediate[c],
+    if (produced > DSD_QUEUE) produced = DSD_QUEUE;
+    st = lsx_rate_f64_process(ctx->src[c], &frame[c],
                               &consumed, tmp, &produced);
     if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) ||
         consumed != 1 || (c && produced != count))
@@ -165,8 +181,8 @@ static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx)
     {
       size_t j;
       for (j = 0; j < produced; ++j)
-        ctx->queue[(size_t)c * DSD_QUEUE +
-            (ctx->qhead + ctx->qlen + j) % DSD_QUEUE] = tmp[j];
+        ctx->queue[(size_t)c * ctx->qcap +
+            (ctx->qhead + ctx->qlen + j) % ctx->qcap] = tmp[j];
     }
   }
   ctx->qlen += (unsigned)count;
@@ -179,8 +195,8 @@ static int pop(sox_dsd_decoder_t *ctx, double *output)
   unsigned c;
   if (!ctx->qlen || ctx->delivered >= ctx->target) return 0;
   for (c = 0; c < ctx->cfg.channels; ++c)
-    output[c] = ctx->gain * ctx->queue[(size_t)c * DSD_QUEUE + ctx->qhead];
-  ctx->qhead = (ctx->qhead + 1) % DSD_QUEUE;
+    output[c] = ctx->gain * ctx->queue[(size_t)c * ctx->qcap + ctx->qhead];
+  ctx->qhead = (ctx->qhead + 1) % ctx->qcap;
   --ctx->qlen;
   ++ctx->delivered;
   return 1;
@@ -230,6 +246,16 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         uint64_t remaining = ctx->native_limit - ctx->native_frames;
         consumed = avail - used;
         if (consumed > remaining) consumed = (size_t)remaining;
+        /* A block front end may complete many intermediate frames now. Ask
+         * for no more than the queue can absorb: an identity SRC returns
+         * exactly one PCM frame per pushed frame, any other at most
+         * DSD_QUEUE. Per-frame tiers keep their single-event request. */
+        if (ctx->mid_cap > 1) {
+          size_t per = ctx->cfg.output_hz == ctx->intermediate_hz ? 1 : DSD_QUEUE;
+          produced = (ctx->qcap - ctx->qlen) / per;
+          if (produced > ctx->mid_cap) produced = ctx->mid_cap;
+          if (!produced) produced = 1;
+        }
       }
       st = packed ? lsx_dsd_reconstruction_process_packed(ctx->front,
           packed, start + used, &consumed, ctx->intermediate, &produced) :
@@ -246,8 +272,13 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
       if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) ||
           !consumed) return ctx->error = SOX_DSD_NUMERIC_ERROR;
-      if (produced && push_mid(ctx) != SOX_DSD_OK)
-        return ctx->error;
+      {
+        size_t i;
+        for (i = 0; i < produced; ++i)
+          if (push_mid(ctx, ctx->intermediate + i * ctx->cfg.channels)
+              != SOX_DSD_OK)
+            return ctx->error;
+      }
     }
   }
   *input_frames = used;
@@ -302,7 +333,8 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
           ctx->intermediate, &produced);
       if (st == SOX_DSD_DONE) ctx->front_done = 1;
       else if (st != SOX_DSD_NEED_OUTPUT) return ctx->error = st;
-      if (produced && push_mid(ctx) != SOX_DSD_OK) return ctx->error;
+      if (produced && push_mid(ctx, ctx->intermediate) != SOX_DSD_OK)
+        return ctx->error;
     } else {
       unsigned c;
       size_t count = (size_t)-1;
@@ -317,7 +349,7 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
         if (c && count != produced) return ctx->error = SOX_DSD_NUMERIC_ERROR;
         if (!c) count = produced;
         for (j = 0; j < produced; ++j)
-          ctx->queue[(size_t)c * DSD_QUEUE + j] = tmp[j];
+          ctx->queue[(size_t)c * ctx->qcap + j] = tmp[j];
       }
       ctx->qhead = 0;
       ctx->qlen = (unsigned)count;
