@@ -400,7 +400,11 @@ static void policy(void)
   for (r = 0; r < 5; ++r) {
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features(NULL, all, natives[r], &k));
 #if !defined(__i386__) && FLT_EVAL_METHOD == 0
+#if defined(HAVE_DSD_SSE2)
     REQUIRE(!strcmp(k->name, r < 2 ? "lut" : "sse2"));
+#else
+    REQUIRE(!strcmp(k->name, r < 2 ? "lut" : "scalar"));
+#endif
 #endif
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features("auto", 0, natives[r], &k));
 #if !defined(__i386__) && FLT_EVAL_METHOD == 0
