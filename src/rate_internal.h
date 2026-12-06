@@ -18,5 +18,16 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *, const double *,
     size_t *input_frames, double *, size_t *output_frames);
 sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *, uint64_t final_frames,
     double *, size_t *output_frames);
+typedef struct lsx_rate_f64_checkpoint lsx_rate_f64_checkpoint;
+int lsx_rate_f64_save(const lsx_rate_f64_t *, lsx_rate_f64_checkpoint **);
+/* Ordered batch only: previous is the immediately preceding successful
+ * save of this same core. Keep every slot alive until one restoration or
+ * discard; restoring any slot invalidates its shared storage group. */
+int lsx_rate_f64_save_after(const lsx_rate_f64_t *, lsx_rate_f64_checkpoint **,
+    const lsx_rate_f64_checkpoint *previous);
+void lsx_rate_f64_restore(lsx_rate_f64_t *, lsx_rate_f64_checkpoint *);
+void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *);
 void lsx_rate_f64_destroy(lsx_rate_f64_t *);
+int lsx_rate_f64_restore_ready(const lsx_rate_f64_t *, const lsx_rate_f64_checkpoint *);
+size_t lsx_rate_f64_checkpoint_bytes(const lsx_rate_f64_checkpoint *);
 #endif

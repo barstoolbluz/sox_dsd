@@ -17,6 +17,12 @@ static double *p15_capture_design_lpf(double, double, double, double, int *, int
 #define lsx_rate_f64_process p15_local_rate_f64_process
 #define lsx_rate_f64_finish p15_local_rate_f64_finish
 #define lsx_rate_f64_destroy p15_local_rate_f64_destroy
+#define lsx_rate_f64_save p15_local_rate_f64_save
+#define lsx_rate_f64_save_after p15_local_rate_f64_save_after
+#define lsx_rate_f64_restore p15_local_rate_f64_restore
+#define lsx_rate_f64_checkpoint_destroy p15_local_rate_f64_checkpoint_destroy
+#define lsx_rate_f64_restore_ready p15_local_rate_f64_restore_ready
+#define lsx_rate_f64_checkpoint_bytes p15_local_rate_f64_checkpoint_bytes
 #include "../../src/rate.c"
 #undef lsx_design_lpf
 #include <inttypes.h>

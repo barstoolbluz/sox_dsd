@@ -9,12 +9,24 @@
 #define lsx_rate_f64_process src_opt_test_process
 #define lsx_rate_f64_finish src_opt_test_finish
 #define lsx_rate_f64_destroy src_opt_test_destroy
+#define lsx_rate_f64_save src_opt_test_save
+#define lsx_rate_f64_save_after src_opt_test_save_after
+#define lsx_rate_f64_restore src_opt_test_restore
+#define lsx_rate_f64_checkpoint_destroy src_opt_test_checkpoint_destroy
+#define lsx_rate_f64_restore_ready src_opt_test_restore_ready
+#define lsx_rate_f64_checkpoint_bytes src_opt_test_checkpoint_bytes
 #include "../../src/rate.c"
 #undef lsx_rate_effect_fn
 #undef lsx_rate_f64_create
 #undef lsx_rate_f64_process
 #undef lsx_rate_f64_finish
 #undef lsx_rate_f64_destroy
+#undef lsx_rate_f64_save
+#undef lsx_rate_f64_save_after
+#undef lsx_rate_f64_restore
+#undef lsx_rate_f64_checkpoint_destroy
+#undef lsx_rate_f64_restore_ready
+#undef lsx_rate_f64_checkpoint_bytes
 #include <fenv.h>
 #include <float.h>
 #include <inttypes.h>
