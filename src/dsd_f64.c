@@ -269,7 +269,7 @@ sox_dsd_status_t lsx_dsd_f64_encode_init(lsx_dsd_f64_encoder *e,
     uint32_t source_hz,uint32_t native_hz,unsigned channels,
     double reference_scale,double attenuation,bool warn_and_clip)
 {
-  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(native_hz);
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_f64_profile_find(native_hz);
   return lsx_dsd_f64_encode_init_selected(e,source_hz,native_hz,channels,
       reference_scale,attenuation,warn_and_clip,profile?profile->id:NULL,0);
 }
@@ -313,14 +313,18 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
   }
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
-    sox_dsd_status_t status=lsx_pcmdsd_process(e->channel[c],
-        e->planar+c*LSX_DSD_F64_ENCODE_INPUT,&n,
+    int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
+    sox_dsd_status_t status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
+        e->planar+c*LSX_DSD_F64_ENCODE_INPUT,e->planar+(c+1)*LSX_DSD_F64_ENCODE_INPUT,&n,
+        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0):
+        lsx_pcmdsd_process(e->channel[c],e->planar+c*LSX_DSD_F64_ENCODE_INPUT,&n,
         e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m);
     if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT)
       return encoder_failure(e,status);
     if (c && (n!=used || m!=produced))
       return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     used=n;produced=m;rc=status;
+    if (pair) ++c;
   }
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
@@ -349,14 +353,17 @@ sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
   for (c=0;c<e->channels;c++) {
-    size_t n=capacity;
-    sox_dsd_status_t status=lsx_pcmdsd_finish(e->channel[c],
-        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&n);
+    size_t n=capacity, ni=0;
+    int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
+    sox_dsd_status_t status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
+        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&n,1):
+        lsx_pcmdsd_finish(e->channel[c],e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&n);
     if (status!=SOX_DSD_DONE && status!=SOX_DSD_NEED_OUTPUT)
       return encoder_failure(e,status);
     if (c && (n!=produced || status!=rc))
       return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     produced=n;rc=status;
+    if (pair) ++c;
   }
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
@@ -419,7 +426,7 @@ static sox_dsd_status_t headroom_gain(double peak,
 sox_dsd_status_t lsx_dsd_f64_headroom_gain(double peak,uint32_t native_hz,
     double *gain)
 {
-  return headroom_gain(peak,lsx_pcmdsd_profile_find(native_hz),gain);
+  return headroom_gain(peak,lsx_pcmdsd_f64_profile_find(native_hz),gain);
 }
 /* The profile the encoder actually runs; every channel must agree. */
 sox_dsd_status_t lsx_dsd_f64_encode_headroom_gain(
@@ -522,7 +529,7 @@ sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *t,
     uint32_t output_hz,double reference,double attenuation,
     bool warn_clip,bool clip_error,size_t fifo_capacity)
 {
-  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(output_hz);
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_f64_profile_find(output_hz);
   return lsx_dsd_f64_transcode_init_selected(t,options,known,native_frames,
       gains,gain_count,map,output_hz,reference,attenuation,warn_clip,clip_error,
       fifo_capacity,profile?profile->id:NULL,0);

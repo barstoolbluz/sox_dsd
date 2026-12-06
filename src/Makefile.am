@@ -263,6 +263,66 @@ SDM256_AVX2_OBJECTS = sdm256/libsdm256_avx2_la-avx2.lo
 $(SDM256_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx2 -mpopcnt
 endif
 
+# DSD1024 R10: separate translation units, strict arithmetic, baseline dispatcher.
+noinst_LTLIBRARIES += libsdm1024_dispatch.la libsdm1024_portable.la
+libsdm1024_dispatch_la_SOURCES = dsd_sdm1024.c dsd_sdm1024.h
+libsdm1024_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsdm1024_portable_la_SOURCES = sdm1024/tree_portable.c
+libsdm1024_portable_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_portable_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsox_ng_la_LIBADD += libsdm1024_dispatch.la libsdm1024_portable.la
+SDM1024_BASE_OBJECTS = libsdm1024_dispatch_la-dsd_sdm1024.lo sdm1024/libsdm1024_portable_la-tree_portable.lo
+$(SDM1024_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+if HAVE_SDM7_X86
+libsdm1024_dispatch_la_CPPFLAGS += -DSDM1024_X86
+noinst_LTLIBRARIES += libsdm1024_avx.la
+libsdm1024_avx_la_SOURCES = sdm1024/tree_avx.c sdm1024/tree_avx_pair.c
+libsdm1024_avx_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_avx_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx -mno-avx2 -mno-fma
+libsox_ng_la_LIBADD += libsdm1024_avx.la
+SDM1024_AVX_OBJECTS = sdm1024/libsdm1024_avx_la-tree_avx.lo sdm1024/libsdm1024_avx_la-tree_avx_pair.lo
+$(SDM1024_AVX_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx -mno-avx2 -mno-fma
+noinst_LTLIBRARIES += libsdm1024_avx2.la
+libsdm1024_avx2_la_SOURCES = sdm1024/tree_avx2.c sdm1024/tree_avx2_pair.c
+libsdm1024_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx2 -mno-fma
+libsox_ng_la_LIBADD += libsdm1024_avx2.la
+SDM1024_AVX2_OBJECTS = sdm1024/libsdm1024_avx2_la-tree_avx2.lo sdm1024/libsdm1024_avx2_la-tree_avx2_pair.lo
+$(SDM1024_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx2 -mno-fma
+noinst_LTLIBRARIES += libsdm1024_vl.la
+libsdm1024_vl_la_SOURCES = sdm1024/tree_vl.c sdm1024/tree_vl_pair.c
+libsdm1024_vl_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_vl_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx512f -mavx512vl -mavx2
+libsox_ng_la_LIBADD += libsdm1024_vl.la
+SDM1024_VL_OBJECTS = sdm1024/libsdm1024_vl_la-tree_vl.lo sdm1024/libsdm1024_vl_la-tree_vl_pair.lo
+$(SDM1024_VL_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx512f -mavx512vl -mavx2
+noinst_LTLIBRARIES += libsdm1024_fma.la
+libsdm1024_fma_la_SOURCES = sdm1024/tree_fma.c sdm1024/tree_fma_pair.c
+libsdm1024_fma_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_fma_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx2 -mfma
+libsox_ng_la_LIBADD += libsdm1024_fma.la
+SDM1024_FMA_OBJECTS = sdm1024/libsdm1024_fma_la-tree_fma.lo sdm1024/libsdm1024_fma_la-tree_fma_pair.lo
+$(SDM1024_FMA_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx2 -mfma
+noinst_LTLIBRARIES += libsdm1024_zmm.la
+libsdm1024_zmm_la_SOURCES = sdm1024/tree_zmm.c sdm1024/tree_zmm_pair.c
+libsdm1024_zmm_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_zmm_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS) -mavx512f
+libsox_ng_la_LIBADD += libsdm1024_zmm.la
+SDM1024_ZMM_OBJECTS = sdm1024/libsdm1024_zmm_la-tree_zmm.lo sdm1024/libsdm1024_zmm_la-tree_zmm_pair.lo
+$(SDM1024_ZMM_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS) -mavx512f
+endif
+if HAVE_SDM1024_NEON
+libsdm1024_dispatch_la_CPPFLAGS += -DSDM1024_NEON
+noinst_LTLIBRARIES += libsdm1024_neon.la
+libsdm1024_neon_la_SOURCES = sdm1024/tree_neon.c sdm1024/tree_neon_pair.c
+libsdm1024_neon_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm1024_neon_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsox_ng_la_LIBADD += libsdm1024_neon.la
+SDM1024_NEON_OBJECTS = sdm1024/libsdm1024_neon_la-tree_neon.lo sdm1024/libsdm1024_neon_la-tree_neon_pair.lo
+$(SDM1024_NEON_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+endif
+
 # SDM-7: preserve the frozen sources, namespace each translation unit, and
 # keep dispatch and portable entry points at the baseline ISA.
 SDM7_FLAGS = $(SDM12_FLAGS) -fopenmp-simd
@@ -596,3 +656,5 @@ EXTRA_DIST += sdm7/avx/overlap_simd.inc sdm7/avx2.c sdm7/avx2/overlap_simd.inc \
   sdm7/weighted/overlap_simd.inc
 
 EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
+
+EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json

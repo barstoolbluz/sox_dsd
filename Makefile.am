@@ -1100,3 +1100,11 @@ check-dsd-sdm256: all
 
 EXTRA_DIST += tests/dsd/test_sdm256_cli.py docs/dsd/SDM256_R5_INTEGRATION.md \
   docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_7_2026-12-03.md
+
+.PHONY: check-dsd-sdm1024
+check-dsd-sdm1024: all
+	$(MAKE) -C test dsd_test_sdm1024_native$(EXEEXT)
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm1024_cli.py" --sox "$(abs_builddir)/src/sox$(EXEEXT)" --unit "$(abs_builddir)/test/dsd_test_sdm1024_native$(EXEEXT)"
+
+EXTRA_DIST += tests/dsd/test_sdm1024_cli.py docs/dsd/SDM1024_INTEGRATION.md
+EXTRA_DIST += tests/dsd/qualify_sdm1024.py

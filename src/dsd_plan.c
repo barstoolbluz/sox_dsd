@@ -146,20 +146,31 @@ static int is_sdm12(const lsx_dsd_plan *p)
   return enc && enc->sdm12;
 }
 
-static int resolve_encode(lsx_dsd_plan *p, const lsx_dsd_policy *policy,
-    uint32_t hz,
+/* Resolve aliases and exact versioned IDs consistently for both selection
+ * and conflict checking. Each selector retains its own native-clock pin. */
+static const char *effective_encode_id(lsx_dsd_encode profile, uint32_t hz,
+    lsx_precision_policy precision, uint32_t pinned_native_hz)
+{
+  if (precision==LSX_PRECISION_64 && hz==45158400u &&
+      profile==LSX_DSD_ENCODE_MASTERING && !pinned_native_hz)
+    return lsx_pcmdsd_f64_profile_find(hz)->id;
+  return lsx_dsd_encode_id(profile,hz);
+}
+
+static int resolve_encode(lsx_dsd_plan *p, uint32_t pinned_native_hz,
+    uint32_t hz, lsx_precision_policy precision,
     lsx_dsd_encode profile, const char *option, char *error, size_t n)
 {
   lsx_dsd_rate const *r=lsx_dsd_rate_find(hz);
-  if (policy->encode_pinned_native_hz && policy->encode_pinned_native_hz != hz)
-    return fail(error,n,"versioned --encode ID requires %s (%u Hz); requested native clock %u Hz",
-        lsx_dsd_rate_find(policy->encode_pinned_native_hz) ?
-        lsx_dsd_rate_find(policy->encode_pinned_native_hz)->name : "its pinned rate",
-        policy->encode_pinned_native_hz,hz);
+  if (pinned_native_hz && pinned_native_hz != hz)
+    return fail(error,n,"versioned %s ID requires %s (%u Hz); requested native clock %u Hz",
+        option,lsx_dsd_rate_find(pinned_native_hz) ?
+        lsx_dsd_rate_find(pinned_native_hz)->name : "its pinned rate",
+        pinned_native_hz,hz);
   if (!r || !(r->capabilities & LSX_DSD_MODULATE))
     return fail(error,n,"no supported composite DSD encoder at %u Hz",hz);
   p->encoder_native_hz=hz;
-  p->encoder_id=lsx_dsd_encode_id(profile,hz);
+  p->encoder_id=effective_encode_id(profile,hz,precision,pinned_native_hz);
   if (!p->encoder_id) {
     char rates[128];
     return fail(error,n,"%s %s supports %s; requested native clock %u Hz",
@@ -573,8 +584,8 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
           e->dsd.pinned_native_hz != spec->policy.encode_pinned_native_hz)
         return fail(error,n,"conflicting versioned --encode and pcmdsd -p native clocks");
       if (is(e->name,"pcmdsd") && e->dsd.profile_specified && spec->policy.encode_specified) {
-        const char *local=lsx_dsd_encode_id(e->dsd.encode,target);
-        const char *global=lsx_dsd_encode_id(spec->policy.encode,target);
+        const char *local=effective_encode_id(e->dsd.encode,target,spec->precision,e->dsd.pinned_native_hz);
+        const char *global=effective_encode_id(spec->policy.encode,target,spec->precision,spec->policy.encode_pinned_native_hz);
         char rates[128];
         if (!global) return fail(error,n,"--encode %s supports %s; requested native clock %u Hz",
             lsx_dsd_encode_name(spec->policy.encode),lsx_dsd_encode_rates(spec->policy.encode,rates,sizeof(rates)),target);
@@ -606,7 +617,10 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
         uint32_t integer_source;
         if (!lsx_dsd_integer_rate(rate,&integer_source))
           return fail(error,n,"pcmdsd requires integer source Hz; insert an explicit rate effect");
-        if (!resolve_encode(p,&spec->policy,target,
+        if (spec->policy.encode_pinned_native_hz && spec->policy.encode_pinned_native_hz!=target)
+          return fail(error,n,"versioned --encode ID is for a different native DSD clock");
+        if (!resolve_encode(p,e->dsd.profile_specified?e->dsd.pinned_native_hz:spec->policy.encode_pinned_native_hz,
+          target,spec->precision,
           e->dsd.profile_specified?e->dsd.encode:spec->policy.encode,
           e->dsd.profile_specified?"pcmdsd -p":"--encode",error,n)) return 0;
       }
@@ -628,7 +642,7 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
         if (!append_norm(spec,p,&domain,&rate,&ref,channels,decoder,level,
               error,n)) return 0;
         norm_inserted=1;
-        if (!resolve_encode(p,&spec->policy,target,spec->policy.encode,"--encode",error,n)) return 0;
+        if (!resolve_encode(p,spec->policy.encode_pinned_native_hz,target,spec->precision,spec->policy.encode,"--encode",error,n)) return 0;
         append(p,"implicit_pcmdsd",domain,LSX_DSD_NATIVE,rate,target,
             channels,channels,1,-1,ref);
         domain=LSX_DSD_NATIVE;
@@ -751,7 +765,7 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
         if (!lsx_dsd_integer_rate(rate,&integer_source))
           return fail(error,n,"pcmdsd requires integer source Hz; insert an explicit rate effect");
       }
-      if (!resolve_encode(p,&spec->policy,output_hz,spec->policy.encode,"--encode",error,n)) return 0;
+      if (!resolve_encode(p,spec->policy.encode_pinned_native_hz,output_hz,spec->precision,spec->policy.encode,"--encode",error,n)) return 0;
       append(p,"implicit_pcmdsd",domain,LSX_DSD_NATIVE,rate,output_hz,
           channels,channels,1,-1,ref);
       domain=LSX_DSD_NATIVE;rate=output_hz;
@@ -970,7 +984,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
     const lsx_pcmdsd_profile *enc=hz?lsx_pcmdsd_profile_find_id(hz,p->encoder_id):NULL;
     /* Low-level modulation must not advertise a composite clip ceiling. */
     if (lsx_pcmdsd_profile_selectable(enc) && p->encoder_id &&
-        !strcmp(enc->id,p->encoder_id) && spec->policy.clip==LSX_DSD_CLIP_WARN)
+        !strcmp(enc->id,p->encoder_id) && !enc->sdm1024 && spec->policy.clip==LSX_DSD_CLIP_WARN)
       fprintf(fp,"%.17g",lsx_pcmdsd_profile_clip_ceiling(enc));
     else fputs("null",fp);
   }
@@ -984,7 +998,7 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       fputs("null",fp);
     else if (spec->policy.headroom==LSX_DSD_HEADROOM_FIXED)
       fprintf(fp,"%.17g",dsd_coremath_gain_from_db(-spec->policy.headroom_db));
-    else if (spec->policy.clip==LSX_DSD_CLIP_WARN)
+    else if (spec->policy.clip==LSX_DSD_CLIP_WARN && !enc->sdm1024)
       fprintf(fp,"%.17g",lsx_pcmdsd_profile_clip_ceiling(enc)/.5);
     else fputs("1",fp);
   }
@@ -1002,6 +1016,8 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
       else fputs("null",fp);
       if (enc->native_hz>=11289600 && !enc->sdm256_r5)
         fputs(", \"front_end_stability\": \"not yet retested with 1.1.2 front end\"",fp);
+      if (enc->sdm1024)
+        fputs(", \"sdm1024_candidate\": \"" LSX_SDM1024_ID "\", \"sdm1024_release_qualification\": \"pending\"",fp);
       if (enc->sdm7)
         fputs(", \"sdm7_controller\": \"" LSX_SDM7_CONTROLLER_ID "\", \"sdm7_release_qualification\": \"" LSX_SDM7_RELEASE_QUALIFICATION "\"",fp);
       if (enc->sdm10)
@@ -1165,8 +1181,12 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
   else if (p->output_domain==LSX_DOP_TRANSPORT)
     why="binary64 graph cannot terminate in DoP transport";
   else if (p->encode_count && p->native_output_hz!=2822400u &&
-      p->native_output_hz!=5644800u && p->native_output_hz!=11289600u)
-    why="binary64 composite encoder is qualified only at DSD64, DSD128 and DSD256";
+      p->native_output_hz!=5644800u && p->native_output_hz!=11289600u &&
+      p->native_output_hz!=45158400u)
+    why="binary64 composite encoder is available only at DSD64, DSD128, DSD256 and DSD1024 SDM-8";
+  else if (p->encode_count && p->native_output_hz==45158400u &&
+      !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
+    why="binary64 DSD1024 requires an SDM-8 controller; the legacy profile is available at precision 32";
   else if (p->encode_count && p->native_output_hz==11289600u &&
       !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
     why="binary64 DSD256 requires the R5 mastering profile; v1 is not qualified";
@@ -1254,9 +1274,8 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         !p->input_decode_count && !p->graph_decode_count &&
         p->encode_count==1 && p->output_domain==LSX_DSD_NATIVE &&
         spec->output_native64_dsd_capable &&
-        (p->native_output_hz==2822400u || p->native_output_hz==5644800u || p->native_output_hz==11289600u) &&
         p->encoder_id &&
-        lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
+        lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
     int transcode=spec->input_count==1 &&
         spec->inputs[0].encoding==SOX_ENCODING_DSD &&
         (p->input_decode_count+p->graph_decode_count)==1 &&
@@ -1264,10 +1283,9 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         spec->output_native64_dsd_capable &&
         (p->inputs[0].native_rate==2822400. ||
          p->inputs[0].native_rate==5644800.) &&
-        (p->native_output_hz==2822400u || p->native_output_hz==5644800u || p->native_output_hz==11289600u) &&
         p->decoder_id && strcmp(p->decoder_id,"decode.legacy.generic") &&
         p->encoder_id &&
-        lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
+        lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
     p->precision_runner_available=!why &&
         (transcode || pcm_to_dsd || ((pcm_only || dsd_decode) &&
          p->output_domain==LSX_PCM_AUDIO && spec->output_pcm64_wav_capable)) &&
@@ -1290,6 +1308,13 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         "ordinary PCM auto policy selects the historical legacy graph";
   if (spec->precision==LSX_PRECISION_32)
     p->precision_reason="explicit 32-bit legacy PCM policy";
+  if (p->encode_count && p->native_output_hz==45158400u && spec->precision!=LSX_PRECISION_64) {
+    const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id);
+    if (enc && enc->sdm1024) {
+      p->executable=0;
+      p->unavailable_reason="explicit DSD1024 SDM-8 requires --precision 64";
+    }
+  }
   if (spec->precision==LSX_PRECISION_64) {
     p->precision_refused=!p->precision_runner_available;
     if (p->precision_refused) {

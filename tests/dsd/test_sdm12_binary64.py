@@ -49,9 +49,9 @@ def main():
             assert p['policy']['sdm12_workers_requested']==3, p
         for selector,rate in [('sdm12','dsd128'),('sdm8','dsd256'),('legacy','dsd64'),('experimental','dsd64')]:
             plan(selector,rate,ok=False)
-        # High-rate native64 refusal remains in force. Plan may be printed
+        # DSD512 native64 refusal remains in force. Plan may be printed
         # even on refusal, so test the actual command and output absence.
-        for rate in ('dsd512','dsd1024'):
+        for rate in ('dsd512',):
             run(src,'-r',rate,d/'refused.dsf',ok=False)
             assert not (d/'refused.dsf').exists()
         run('--encode','encode.mastering.v1.dsd256',src,'-r','dsd256',d/'refused.dsf',ok=False)

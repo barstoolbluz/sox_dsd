@@ -49,6 +49,7 @@ typedef enum {LSX_DSD_PROFILE_MASTERING=0, LSX_DSD_PROFILE_WIDEBAND=1} lsx_dsd_d
   X(SDM12, "sdm12", "encode.sdm12.v1.dsd64", 2822400) \
   X(SDM10, "sdm10", "encode.sdm10.v1.dsd64", 2822400) \
   X(SDM7, "sdm7", "encode.sdm7.v1.dsd64", 2822400) \
+  X(SDM1024, "sdm1024", "encode.sdm1024.v1.dsd1024", 45158400) \
   X(V1_DSD256, LSX_DSD_V1_DSD256_ID, LSX_DSD_V1_DSD256_ID, 11289600)
 /* One row per alias for help and parsing, plus additional rate rows in
  * dsd.c for aliases that select more than one immutable profile. */

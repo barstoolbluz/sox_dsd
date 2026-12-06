@@ -4584,7 +4584,7 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
 {
   static const char *const failures[]={"none","nonfinite input",
     "interpolation overload","nonfinite modulator state","state guard exceeded",
-    "stream error","SDM-12 encoder failure","SDM-10 encoder failure","SDM-7 encoder failure","R5 DSD256 encoder failure"};
+    "stream error","SDM-12 encoder failure","SDM-10 encoder failure","SDM-7 encoder failure","R5 DSD256 encoder failure","DSD1024 SDM-8 encoder failure"};
   static const char *const reasons[]={"ok","argument","floating-point environment",
     "input domain","state","search exhaustion","invariant breach"};
   unsigned i;
@@ -4595,7 +4595,11 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
     if (!core || lsx_pcmdsd_report_get(core,&r)!=SOX_DSD_OK ||
         r.failure==LSX_PCMDSD_NO_ERROR)continue;
     f=(unsigned)r.failure;
-    if (r.failure==LSX_PCMDSD_SDM256_FAILURE) {
+    if (r.failure==LSX_PCMDSD_SDM1024_FAILURE) {
+      lsx_fail("native %s: DSD1024 SDM-8 %s (status %u) at native frame %" PRIu64
+          ", channel %u, coordinate %u; output block discarded",kind,
+          lsx_sdm1024_status_reason(r.sdm1024_status),r.sdm1024_status,r.first_bad_frame,i,r.coordinate);
+    } else if (r.failure==LSX_PCMDSD_SDM256_FAILURE) {
       lsx_fail("native %s: R5 DSD256 %s (status %d) at native frame %" PRIu64
           ", channel %u; output block discarded",kind,lsx_sdm256_status_reason(r.sdm256_status),
           r.sdm256_status,r.first_bad_frame,i);

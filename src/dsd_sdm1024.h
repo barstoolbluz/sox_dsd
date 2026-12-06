@@ -1,0 +1,30 @@
+/* Private DSD1024 SDM-8 native interface. No installed ABI. */
+#ifndef LSX_DSD_SDM1024_H
+#define LSX_DSD_SDM1024_H
+#include <stdint.h>
+#include <stddef.h>
+#define LSX_SDM1024_ID "a2d3a44c9d11d956"
+#define LSX_SDM1024_HZ 45158400u
+#define LSX_SDM1024_BATCH 512u
+typedef struct { double a[8],g[8],bias; uint32_t order; } lsx_sdm1024_config;
+typedef struct {
+  double s[8],peak[8],vpeak,prev;
+  uint64_t frames,ones,excursions,maxrun,run;
+  uint32_t hist,histn,pop,minpop,maxpop,status,coord;
+} lsx_sdm1024_state;
+typedef size_t (*lsx_sdm1024_mono)(const lsx_sdm1024_config *,lsx_sdm1024_state *,const double *,size_t,size_t,uint8_t *);
+typedef size_t (*lsx_sdm1024_pair)(const lsx_sdm1024_config *,lsx_sdm1024_state *,const double *,size_t,uint8_t *,size_t);
+typedef struct {
+  lsx_sdm1024_state state;
+  const lsx_sdm1024_config *config;
+  lsx_sdm1024_mono mono;
+  lsx_sdm1024_pair pair;
+  const char *backend, *pair_backend;
+} lsx_sdm1024;
+/* Frozen tree-sum controller. Unknown forced ISA tier fails closed. */
+int lsx_sdm1024_init(lsx_sdm1024 *);
+size_t lsx_sdm1024_process(lsx_sdm1024 *,const double *,size_t,uint8_t *);
+/* Common-prefix stereo. x is interleaved; packed output is planar. */
+size_t lsx_sdm1024_process_pair(lsx_sdm1024 *,lsx_sdm1024 *,const double *,size_t,uint8_t *,size_t);
+const char *lsx_sdm1024_status_reason(unsigned);
+#endif

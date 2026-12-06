@@ -452,6 +452,11 @@ case "$have_sdm7_x86:$host_os" in
   *) have_sdm7_workers=no ;;
 esac
 AM_CONDITIONAL([HAVE_SDM7_X86], [test "$have_sdm7_x86" = yes])
+case "$host_cpu" in
+  aarch64|arm64) have_sdm1024_neon=yes ;;
+  *) have_sdm1024_neon=no ;;
+esac
+AM_CONDITIONAL([HAVE_SDM1024_NEON], [test "$have_sdm1024_neon" = yes])
 AM_CONDITIONAL([HAVE_SDM7_WORKERS], [test "$have_sdm7_workers" = yes])
 
 dnl aligned alloc required for sdm_x86.h using AVX (32-byte) or SSE2 (16-byte)

@@ -1480,7 +1480,8 @@ Select a composite PCM-to-DSD modulator.  The per-rate default and
 .B mastering
 select encode.mastering.v3.dsd64, encode.mastering.v3.dsd128,
 encode.mastering.v4.dsd256, encode.mastering.v2.dsd512, or
-encode.mastering.v2.dsd1024, according to the output clock.
+encode.mastering.v2.dsd1024, according to the output clock. At DSD1024
+with explicit binary64 precision, mastering selects the SDM1024 profile below.
 .B sdm8
 selects the v3 switched-resonator profiles at DSD64 and DSD128;
 .B sdm12
@@ -1500,6 +1501,15 @@ or
 .B encode.sdm7.v1.dsd64
 selects the development-selectable R13 SDM-7 at DSD64 only, with unity
 SACD gain and a +/\-0.5 ceiling. Kernel failure aborts encoding.
+At DSD1024 with
+.B \-\-precision 64
+both the default and
+.B sdm1024
+select the same development SDM-8 (exact ID encode.sdm1024.v1.dsd1024).
+Unity SACD gain; native input outside +/\-0.5 is fatal, even in warn mode.
+No clipping, recovery or controller fallback. Explicit headroom remains
+available. Legacy PCM precision retains the incumbent profile. Production
+qualification is pending.
 At DSD256, the default R5 profile is owner-qualified at both precisions.
 .B encode.mastering.v1.dsd256
 selects the unqualified historical profile for replay at default precision
@@ -1511,7 +1521,7 @@ selects the older SDM-8 effect, distinct from the v3 composite.
 SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
 interpolation overs clipped at +/\-0.5 by default. The v3 DSD64/128 profiles also use unity gain and a +/\-0.5 ceiling.
 Both precision routes accept these selectors; binary64 encoding remains
-limited to DSD64/128/256 (R5 only at DSD256).
+available at DSD64/128/256/1024 (R5 only at DSD256; SDM1024 only at DSD1024).
 .B \-\-dsd\-clip error
 refuses overs; headroom controls apply before modulation. The explicit
 .B pcmdsd \-\-reference auto|pcm|dsd
@@ -1637,10 +1647,10 @@ cuts exactly 2 dB.  Explicit fixed headroom replaces the rate- and
 mode-specific default gain rather than adding to it.
 .B --headroom 0
 requests unity gain: this agrees with the default in warning mode for
-DSD64/128/256 defaults and in error mode at every rate; for DSD512/1024 or DSD256 v1 replay warning
+DSD64/128/256 defaults and in error mode at every rate; for DSD512, legacy-precision DSD1024 or DSD256 v1 replay warning
 mode it instead bypasses the implicit 0.91515 dB cut.  If warn mode is
 selected, residual interpolated peaks are clipped at 0.5 for DSD64/128/256 defaults
-or 0.45 for DSD512/1024 and DSD256 v1 replay with a warning.  Under
+or 0.45 for DSD512, legacy-precision DSD1024 and DSD256 v1 replay with a warning.  Under
 .B --dsd-clip error
 excessive peaks are refused, not clipped.  This option neither
 normalizes audio nor changes input files.  It is unavailable for PCM-only
@@ -1652,7 +1662,7 @@ modulation.
 Scan the entire interpolated PCM-to-DSD signal, including the filter
 tail, then apply the smallest common attenuation needed to avoid the
 rate-specific warning ceiling: 0.5 for DSD64/128/256 defaults or 0.45 for
-DSD512/1024 and DSD256 v1 replay.  A quiet input is never amplified.  This scan stores
+DSD512, legacy-precision DSD1024 and DSD256 v1 replay. SDM1024 binary64 uses the strict 0.5 admission ceiling. A quiet input is never amplified.  This scan stores
 source-rate, binary64 PCM in a temporary file (8 bytes per input sample
 per channel), and requires two interpolation passes, extra temporary
 storage and a delay before native DSD output begins.  With

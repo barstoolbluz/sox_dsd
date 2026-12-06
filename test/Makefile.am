@@ -332,3 +332,11 @@ dsd_test_sdm256_native_SOURCES = ../tests/dsd/test_sdm256_native.c
 dsd_test_sdm256_native_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm256_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
 dsd_test_sdm256_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+
+# Frozen reference is compiled only into this differential test executable.
+EXTRA_PROGRAMS += dsd_test_sdm1024_native
+dsd_test_sdm1024_native_SOURCES = ../tests/dsd/test_sdm1024_native.c
+dsd_test_sdm1024_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm1024_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
+dsd_test_sdm1024_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+EXTRA_DIST += ../tests/dsd/fixtures/sdm1024-oracle/sdm.h ../tests/dsd/fixtures/sdm1024-oracle/pair_ref.c

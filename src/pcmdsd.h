@@ -7,6 +7,7 @@
 #include "dsd.h"
 #include "sdm.h"
 #include "dsd_sdm256.h"
+#include "dsd_sdm1024.h"
 
 typedef struct lsx_pcmdsd lsx_pcmdsd;
 typedef struct {
@@ -26,12 +27,13 @@ typedef struct {
   int sdm10;
   int sdm7;
   int sdm256_r5;
+  int sdm1024; /* selected SDM-8; binary64 only */
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
   LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
-  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE, LSX_PCMDSD_SDM256_FAILURE
+  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE, LSX_PCMDSD_SDM256_FAILURE, LSX_PCMDSD_SDM1024_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -56,6 +58,7 @@ typedef struct {
   uint64_t sdm7_worker_calls;
   int sdm7_status;
   int sdm256_status;
+  unsigned sdm1024_status;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.
@@ -89,6 +92,7 @@ const lsx_pcmdsd_profile *lsx_pcmdsd_profile_of(const lsx_pcmdsd *);
 double lsx_pcmdsd_reference_scale(const lsx_pcmdsd *);
 
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find(uint32_t);
+const lsx_pcmdsd_profile *lsx_pcmdsd_f64_profile_find(uint32_t);
 /* Private exact-ID lookup for unqualified candidate instrumentation. */
 const lsx_pcmdsd_profile *lsx_pcmdsd_profile_find_id(uint32_t, const char *);
 int lsx_pcmdsd_profile_selectable(const lsx_pcmdsd_profile *);
@@ -119,6 +123,11 @@ sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 /* R5 native diagnostic snapshot, not a public ABI. */
 sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);
+/* Private common-prefix two-channel native binary64 pump, max 512 frames. */
+int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *, const lsx_pcmdsd *);
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *,lsx_pcmdsd *,
+    const double *,const double *,size_t *,sox_sample_t *,sox_sample_t *,size_t *,int);
+sox_dsd_status_t lsx_pcmdsd_sdm1024_state_get(const lsx_pcmdsd *,lsx_sdm1024_state *);
 int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *);
 /* Modulation primitive used by the pipeline and envelope/fault unit tests.
  * Failure latches. No output from the failed call is committed. */
