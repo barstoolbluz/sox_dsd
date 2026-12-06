@@ -98,6 +98,17 @@ int lsx_check_read_params(sox_format_t * ft, unsigned channels,
   return SOX_EOF;
 }
 
+/* Release the buffer of bytes that were read but not yet returned.
+ * Every path that empties it comes here, so pending_buffer and
+ * pending_bytes never outlive the storage they point into.
+ */
+void lsx_discard_pending(sox_format_t * ft)
+{
+  free(ft->pending_buffer);
+  ft->pending_buffer = ft->pending_bytes = NULL;
+  ft->pending_count = 0;
+}
+
 /* Read in a buffer of data of length len bytes.
  * Returns number of bytes read.
  */
@@ -112,7 +123,7 @@ size_t lsx_readbuf(sox_format_t * ft, void *buf, size_t len)
     ft->pending_bytes += bytes_read;
     ft->pending_count -= bytes_read;
     if (ft->pending_count == 0)
-      free(ft->pending_buffer);
+      lsx_discard_pending(ft);
   }
 
   clearerr((FILE*)ft->fp);  /* So that we can read again from a file being written */
@@ -144,6 +155,7 @@ void lsx_unreadbuf(sox_format_t * ft, void *buf, size_t len)
 
   /* If there is no pending buffer, allocate it afresh */
   if (ft->pending_count == 0) {
+    lsx_discard_pending(ft);
     ft->pending_buffer = lsx_malloc(len);
     memcpy(ft->pending_buffer, buf, len);
     ft->pending_bytes = ft->pending_buffer;
@@ -153,7 +165,7 @@ void lsx_unreadbuf(sox_format_t * ft, void *buf, size_t len)
      * add the new stuff before the existing ones.
      */
     /* Is there already room for them? */
-    if ((size_t)(ft->pending_bytes - ft->pending_buffer) <= len) {
+    if ((size_t)(ft->pending_bytes - ft->pending_buffer) >= len) {
       memcpy(ft->pending_bytes -= len, buf, len);
       ft->pending_count += len;
     } else {
@@ -164,8 +176,8 @@ void lsx_unreadbuf(sox_format_t * ft, void *buf, size_t len)
       memcpy(new_buffer, buf, len);
       memcpy(new_buffer + len, ft->pending_bytes, ft->pending_count);
       free(ft->pending_buffer);
-      ft->pending_buffer = new_buffer;
-      ft->pending_bytes += len;
+      ft->pending_buffer = ft->pending_bytes = new_buffer;
+      ft->pending_count += len;
     }
   }
   ft->tell_off -= len;
@@ -181,12 +193,10 @@ size_t lsx_readbuf_rewind(sox_format_t * ft, void *buf, size_t len)
   size_t bytes_read = 0;
 
   if (ft->pending_count) {
+    /* Don't consume them from the buffer: a second call must return the
+     * same bytes again. */
     bytes_read = min(len, ft->pending_count);
     memcpy(buf, ft->pending_bytes, bytes_read);
-    /* We don't need to "consume" them from the buffer because
-     * readbuf_rewind called twice wuold return the same again
-     */
-    if (bytes_read < len) lsx_warn("won't be able to rewind again");
   }
 
   clearerr((FILE*)ft->fp);  /* So that we can read again from a file being written */
@@ -206,12 +216,18 @@ size_t lsx_readbuf_rewind(sox_format_t * ft, void *buf, size_t len)
 
   if (!ft->seekable) {
     /* Remember the bytes that were returned so that we can return them again
-     * when lsx_readbuf() or lsx_readbuf_rewind() is next called.
+     * when lsx_readbuf() or lsx_readbuf_rewind() is next called. If all of
+     * them were already pending, the buffer may hold more: keep it as it is.
      */
-    ft->pending_bytes = ft->pending_buffer = lsx_malloc(bytes_read);
-    memcpy(ft->pending_bytes, buf, bytes_read);
-    ft->pending_count = bytes_read;
+    if (bytes_read > ft->pending_count) {
+      sox_uint8_t *new_buffer = lsx_malloc(bytes_read);
+      memcpy(new_buffer, buf, bytes_read);
+      lsx_discard_pending(ft);
+      ft->pending_buffer = ft->pending_bytes = new_buffer;
+      ft->pending_count = bytes_read;
+    }
   } else {
+    lsx_discard_pending(ft);
     rewind((FILE *)ft->fp);
   }
   ft->tell_off = 0;
@@ -349,14 +365,16 @@ int lsx_seeki(sox_format_t * ft, off_t offset, int whence)
         if (whence != SEEK_CUR) {
             lsx_fail_errno(ft,SOX_EPERM, "file not seekable");
         } else {
-            while (offset > 0 && ft->pending_count > 0) {
-                ++ft->pending_bytes;
-                --ft->pending_count;
-                --offset;
-                ++ft->tell_off;
+            if (offset > 0 && ft->pending_count > 0) {
+                size_t n = (sox_uint64_t)offset < ft->pending_count ?
+                    (size_t)offset : ft->pending_count;
+                ft->pending_bytes += n;
+                ft->pending_count -= n;
+                offset -= (off_t)n;
+                ft->tell_off += n;
+                if (ft->pending_count == 0)
+                    lsx_discard_pending(ft);
             }
-            if (ft->pending_count == 0)
-                free(ft->pending_buffer);
 
             /* If a stream peel off chars else EPERM */
             while (offset > 0 && !feof((FILE*)ft->fp)) {
@@ -370,6 +388,14 @@ int lsx_seeki(sox_format_t * ft, off_t offset, int whence)
                 ft->sox_errno = SOX_SUCCESS;
         }
     } else {
+        /* Bytes given back with lsx_unreadbuf() lie between the logical
+         * position and the stream's own: a seek makes them stale. */
+        if (ft->pending_count) {
+            if (whence == SEEK_CUR)
+                offset -= (off_t)ft->pending_count;
+            lsx_discard_pending(ft);
+        }
+
         /* If we are writing sparse files, actually write the last byte.
          * See lsx_writebuf() */
         if (ft->last_byte_was_zero) {

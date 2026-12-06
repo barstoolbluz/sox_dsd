@@ -1093,6 +1093,7 @@ static sox_format_t * open_read(
 error:
   if (ft->fp && ft->fp != stdin)
     xfclose(ft->fp, ft->io_type);
+  lsx_discard_pending(ft);
   {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
     if (state) sox_dsd_layout_free(state->layout);
@@ -1723,6 +1724,7 @@ int sox_close(sox_format_t * ft)
     lsx_fail("closing output or input stream failed: %s", strerror(errno));
     result = SOX_EOF;
   }
+  lsx_discard_pending(ft);
   {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
     if (state) sox_dsd_layout_free(state->layout);
