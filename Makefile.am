@@ -50,7 +50,8 @@ EXTRA_DIST = sox.txt soxi.txt soxeffect_ng.txt soxformat_ng.txt libsox_ng.txt \
   tests/dsd/checks/test_mastering_baseline_identity_111.py \
   docs/dsd/USING_SOX_DSD.md \
   docs/dsd/CLI_USABILITY_DESIGN.md docs/dsd/RELEASE_NOTES_1.1.1.md \
-  docs/dsd/RELEASE_NOTES_1.1.2.md tests/dsd/checks/test_passband_112.py \
+  docs/dsd/RELEASE_NOTES_1.1.2.md docs/dsd/RELEASE_NOTES_1.1.3.md \
+  tests/dsd/checks/test_passband_112.py \
   tests/dsd/checks/test_full_path_112.py \
   tests/dsd/qualification/compare_112_tests.py \
   tests/dsd/generators/generate_112_passbands.py \
