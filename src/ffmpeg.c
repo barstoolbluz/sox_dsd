@@ -24,8 +24,127 @@
 
 #include <ctype.h>
 #include <unistd.h>
+#if HAVE_PIPE && HAVE_FORK
+#include <signal.h>
+#if HAVE___FREADAHEAD
+#include <stdio_ext.h>
+#endif
+#endif
 
 extern sox_format_handler_t const * lsx_au_format_fn(void);
+
+#if HAVE_PIPE && HAVE_FORK
+static void feed_write(int fd, char const * p, size_t n)
+{
+  while (n) {
+    ssize_t written = write(fd, p, n);
+    if (written < 0) {
+      if (errno == EINTR)
+        continue;
+      _exit(errno == EPIPE ? LSX_FEED_UNWANTED : LSX_FEED_FAILED);
+    }
+    p += written;
+    n -= (size_t)written;
+  }
+}
+
+/* The number of bytes that stdio has read from fp's descriptor and not
+ * yet returned, or -1 if this C library does not tell. */
+static long stdio_read_ahead(FILE * fp)
+{
+#if defined __GLIBC__
+#ifndef _IO_IN_BACKUP
+#define _IO_IN_BACKUP 0x100   /* as in glibc's libio.h */
+#endif
+  if (fp->_flags & _IO_IN_BACKUP)   /* bytes given back with ungetc() */
+    return -1;
+  return (long)(fp->_IO_read_end - fp->_IO_read_ptr);
+#elif defined __APPLE__
+  if (fp->_ub._base)                /* bytes given back with ungetc() */
+    return -1;
+  return fp->_r > 0 ? (long)fp->_r : 0;
+#elif HAVE___FREADAHEAD
+  return (long)__freadahead(fp);
+#else
+  (void)fp;
+  return -1;
+#endif
+}
+
+/* In a child process: write to out the bytes of the input that
+ * autodetection has already read and kept, then the rest of the input.
+ * Leave only with _exit(): the stdio buffers are copies of the parent's
+ * and must not be flushed a second time. */
+static void feed_decoder(sox_format_t * ft, int out)
+{
+  FILE * in = (FILE *)ft->fp;
+  long ahead = stdio_read_ahead(in);
+  char buf[8192];
+  int fd;
+
+  /* A decoder that stops reading is not a failure of this process. */
+  signal(SIGPIPE, SIG_IGN);
+  /* Hold no other descriptor open, in particular stdout's. */
+  for (fd = 1; fd < 1024; ++fd)
+    if (fd != out && fd != 2 && fd != fileno(in))
+      close(fd);
+  if (ft->pending_count)
+    feed_write(out, (char const *)ft->pending_bytes, ft->pending_count);
+  if (ahead < 0) {
+    /* Unknown: read through stdio. fread() waits for a full buffer, so
+     * the decoder can get the input later than it is written. */
+    for (;;) {
+      size_t n = fread(buf, (size_t)1, sizeof(buf), in);
+      feed_write(out, buf, n);
+      if (n < sizeof(buf)) {
+        if (feof(in))
+          _exit(LSX_FEED_DONE);
+        if (ferror(in)) {
+          if (errno != EINTR)
+            _exit(LSX_FEED_FAILED);
+          clearerr(in);
+        }
+      }
+    }
+  }
+  /* What stdio holds comes first; fread() returns it without reading the
+   * descriptor. Then read the descriptor, and pass on each part as soon as
+   * it arrives. */
+  while (ahead > 0) {
+    size_t n = fread(buf, (size_t)1,
+        (size_t)ahead < sizeof(buf) ? (size_t)ahead : sizeof(buf), in);
+    if (n == 0)
+      _exit(LSX_FEED_FAILED);
+    feed_write(out, buf, n);
+    ahead -= (long)n;
+  }
+  for (;;) {
+    ssize_t n = read(fileno(in), buf, sizeof(buf));
+    if (n > 0)
+      feed_write(out, buf, (size_t)n);
+    else if (n == 0)
+      _exit(LSX_FEED_DONE);
+    else if (errno != EINTR)
+      _exit(LSX_FEED_FAILED);
+  }
+}
+
+/* If stdin is a file, give FFmpeg its descriptor at stdio's logical
+ * position. Autodetection read ahead and rewound, and stdio may have only
+ * moved within its buffer, leaving the descriptor further on. FFmpeg then
+ * reads stdin itself and can seek in it, as some formats need (MP4 with its
+ * index at the end, for example). */
+static sox_bool stdin_at_logical_position(sox_format_t * ft)
+{
+  FILE * fp = (FILE *)ft->fp;
+  off_t position;
+
+  if (!ft->seekable || ft->pending_count)
+    return sox_false;
+  position = ftello(fp);
+  return position >= 0 && lseek(fileno(fp), position, SEEK_SET) == position;
+}
+#endif
 
 /*
  * Open file with ffmpeg
@@ -55,59 +174,51 @@ static int startread_ffmpeg(sox_format_t * ft, sox_bool info_only)
   }
   command_argv[output_index] = "-";
 
-  /* If the input is stdin, sox may already have read 256 bytes from it
-   * for autodetection so we have to lauch something that feeds ffmpeg
-   * the data we've read and then all the rest.
-   * Empirically, if stdin comes from a file, ffmpeg rewinds it anyway
-   * so the pipe/fork trick is only needed when reading from a pipe.
+  /* Which process reads the input:
+   * - A file or URL by name: FFmpeg opens it itself.
+   * - stdin that is a file: FFmpeg reads the descriptor itself (see
+   *   stdin_at_logical_position()).
+   * - Any other stdin, or an input by name that cannot seek, such as a
+   *   FIFO: FFmpeg could not get back the bytes that autodetection has read
+   *   from it, and kept in the replay buffer and in stdio's. FFmpeg reads
+   *   "-" from a pipe instead, fed by a child process with those bytes and
+   *   then the rest. The feeder is collected with FFmpeg when the input
+   *   closes, and the caller's stdin descriptor is left as it is.
    */
-  if (strcmp(ft->filename, "-") == 0 && !ft->seekable) {
-#if defined(HAVE_PIPE) && defined(HAVE_FORK)
-    int pipefd[2]; /* [0] is the read end, [1] the write end */
+#if HAVE_PIPE && HAVE_FORK
+  if (strcmp(ft->filename, "-") == 0 ? !stdin_at_logical_position(ft) :
+      ft->io_type == lsx_io_file && !ft->seekable && source) {
+    int feed[2]; /* [0] is the read end, [1] the write end */
+    pid_t feeder;
 
-    if (pipe(pipefd) != 0) {
-      lsx_fail_errno(ft, errno, "cannot make a pipe\n");
+    if (pipe(feed) != 0) {
+      lsx_fail_errno(ft, errno, "cannot make a pipe to feed ffmpeg");
       return SOX_EOF;
     }
-    switch (fork()) {
-    case -1:
-      lsx_fail_errno(ft, errno, "cannot fork to copy stdin\n");
+    feeder = fork();
+    if (feeder < 0) {
+      int fork_errno = errno;
+      close(feed[0]);
+      close(feed[1]);
+      lsx_fail_errno(ft, fork_errno, "cannot fork to feed ffmpeg");
       return SOX_EOF;
-    case 0:
-      /* Child: Regurgitate the already-read data into the pipe
-       * then copy the rest. lsx_rewind() will already have been called.
-       */
-      close(pipefd[0]);
-      {
-	char buf[4096];
-	int nread;
-
-	while ((nread = lsx_readbuf(ft, buf, sizeof(buf))) > 0) {
-	  int nwritten = 0;
-	  while (nwritten < nread) {
-	      int n = write(pipefd[1], buf + nwritten, nread - nwritten);
-	      if (n <= 0) exit(EIO);
-	      nwritten += n;
-	  }
-	}
-	exit(nread == 0 ? 0 : EIO);
-      }
-      break;
-    default: /* Parent */
-      /* Make ffmpeg's stdin read the pipe; ft->fp will read from ffmpeg */
-      close(pipefd[1]);
-      if (dup2(pipefd[0], 0) != 0) {
-	  lsx_fail_errno(ft, errno, "cannot redirect stdin into a pipe\n");
-	  return SOX_EOF;
-      }
-      close(pipefd[0]);
     }
-#else
-    lsx_warn("when stdin is a pipe, bypass filetype autodetection using -t ffmpeg -");
-#endif
+    if (feeder == 0) {
+      close(feed[0]);
+      feed_decoder(ft, feed[1]);
+    }
+    close(feed[1]);
+    command_argv[filename_index] = "-";
+    decoder = lsx_popen_input(command_argv, feed[0], feeder);
+    close(feed[0]);
   }
-
+  else
+    decoder = lsx_popen(command_argv, 'r', filename_index);
+#else
+  if (strcmp(ft->filename, "-") == 0 && !ft->seekable)
+    lsx_warn("when stdin is a pipe, bypass filetype autodetection using -t ffmpeg -");
   decoder = lsx_popen(command_argv, 'r', filename_index);
+#endif
   if (!decoder) {
     lsx_fail_errno(ft, errno, "could not create a pipe for ffmpeg");
     return SOX_EOF;
@@ -139,6 +250,15 @@ static int startread_ffmpeg(sox_format_t * ft, sox_bool info_only)
 int lsx_ffmpeg_startread(sox_format_t *ft)
 {
   return startread_ffmpeg(ft, sox_false);
+}
+
+/* True if ft reads stdin through FFmpeg. Its stream is then FFmpeg's
+ * output, but stdin stays reserved for it until it is closed. */
+sox_bool lsx_ffmpeg_reads_stdin(sox_format_t const *ft)
+{
+  return (ft->handler.startread == lsx_ffmpeg_startread ||
+          ft->handler.startread == lsx_ffmpeg_startread_info) &&
+         ft->filename && !strcmp(ft->filename, "-");
 }
 
 int lsx_ffmpeg_startread_info(sox_format_t *ft)

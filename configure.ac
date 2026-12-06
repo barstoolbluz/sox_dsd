@@ -260,7 +260,7 @@ dnl Checks for library functions.
 AC_CHECK_FUNCS(strcasecmp strdup popen vsnprintf gettimeofday mkstemp fmemopen)
 AC_CHECK_MEMBERS([struct stat.st_blocks], [], [], [[#include <sys/stat.h>]])
 AC_CHECK_FUNCS(getenv setenv execvp)
-AC_CHECK_FUNCS(posix_fadvise)
+AC_CHECK_FUNCS(posix_fadvise __freadahead)
 
 dnl P11: independently compiled ISA convenience libraries. Never extend global
 dnl CFLAGS with ISA switches. Reject a compiler that cannot isolate AVX1

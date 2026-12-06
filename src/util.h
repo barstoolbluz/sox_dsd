@@ -286,6 +286,13 @@ extern int lsx_sscanf(const char *str, const char *format, ...);
 #define sscanf lsx_sscanf
 
 extern FILE *lsx_popen(char **argv, char type, int filename_index);
+#if HAVE_PIPE && HAVE_FORK
+extern FILE *lsx_popen_input(char **argv, int child_stdin, pid_t helper);
+#endif
+/* Exit statuses of a process that feeds a child's stdin */
+#define LSX_FEED_DONE     0   /* copied all of its input */
+#define LSX_FEED_FAILED   1   /* could not read its input or write the pipe */
+#define LSX_FEED_UNWANTED 2   /* the child stopped reading */
 extern int lsx_is_child_pipe(FILE *stream);
 extern void lsx_abort_child_pipe(FILE *stream);
 extern int lsx_close_pipe_or_file(FILE *stream, int libc_pipe);

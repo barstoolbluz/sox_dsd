@@ -186,6 +186,7 @@ void lsx_unreadbuf(sox_format_t * ft, void *buf, size_t len)
 /* Read in a buffer of data of length len bytes and rewind the stream.
  * Returns number of bytes read. Unlike lsx_readbuf, it always tries to
  * read the number of bytes that were requested.
+ * Call it before any other read from the stream.
  */
 size_t lsx_readbuf_rewind(sox_format_t * ft, void *buf, size_t len)
 {

@@ -1040,6 +1040,7 @@ static sox_format_t * open_read(
   char const * type = "";
   size_t   input_bufsiz = sox_globals.input_bufsiz?
       sox_globals.input_bufsiz : sox_globals.bufsiz;
+  sox_bool reserved_stdin = sox_false;
   ft->pending_count = 0;
 
   if (filetype) {
@@ -1057,6 +1058,7 @@ static sox_format_t * open_read(
         goto error;
       }
       sox_globals.stdin_in_use_by = "audio input";
+      reserved_stdin = sox_true;
       SET_BINARY_MODE(stdin);
       ft->fp = stdin;
     }
@@ -1171,6 +1173,8 @@ static sox_format_t * open_read(
 error:
   if (ft->fp && ft->fp != stdin)
     xfclose(ft->fp, ft->io_type);
+  if (reserved_stdin)
+    sox_globals.stdin_in_use_by = NULL;
   lsx_discard_pending(ft);
   {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
@@ -1736,11 +1740,15 @@ size_t sox_write(sox_format_t * ft, const sox_sample_t *buf, size_t len)
 int sox_close(sox_format_t * ft)
 {
   int result = SOX_SUCCESS;
+  sox_bool release_stdin = sox_false;
 
   if (ft->mode == 'r') {
     result = ft->handler.stopread? (*ft->handler.stopread)(ft) : SOX_SUCCESS;
-    if (ft->fp == stdin)
-      sox_globals.stdin_in_use_by = NULL;
+    release_stdin = ft->fp == stdin;
+#if USING_FFMPEG
+    /* FFmpeg's feeder reads stdin until its stream is closed below. */
+    release_stdin |= lsx_ffmpeg_reads_stdin(ft);
+#endif
   }
   else {
     if (ft->handler.flags & SOX_FILE_REWIND) {
@@ -1807,6 +1815,8 @@ int sox_close(sox_format_t * ft)
     lsx_fail("closing output or input stream failed: %s", strerror(errno));
     result = SOX_EOF;
   }
+  if (release_stdin)
+    sox_globals.stdin_in_use_by = NULL;
   lsx_discard_pending(ft);
   {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);

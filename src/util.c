@@ -37,6 +37,8 @@ typedef struct lsx_child_pipe {
   FILE *stream;
 #if HAVE_PIPE && HAVE_FORK
   pid_t pid;
+  pid_t helper;   /* 0, or a process that feeds the child's stdin */
+  int aborted;    /* lsx_abort_child_pipe() stopped both */
 #endif
   struct lsx_child_pipe *next;
 } lsx_child_pipe;
@@ -59,7 +61,7 @@ static SRWLOCK lsx_child_pipes_lock = SRWLOCK_INIT;
 
 static void lsx_track_child_pipe(FILE *stream,
 #if HAVE_PIPE && HAVE_FORK
-                                 pid_t pid
+                                 pid_t pid, pid_t helper
 #else
                                  int unused LSX_UNUSED
 #endif
@@ -69,6 +71,8 @@ static void lsx_track_child_pipe(FILE *stream,
   entry->stream = stream;
 #if HAVE_PIPE && HAVE_FORK
   entry->pid = pid;
+  entry->helper = helper;
+  entry->aborted = 0;
 #endif
   LSX_PIPE_LOCK();
   entry->next = lsx_child_pipes;
@@ -100,6 +104,9 @@ void lsx_abort_child_pipe(FILE *stream)
   for (entry = lsx_child_pipes; entry; entry = entry->next)
     if (entry->stream == stream) {
       (void)kill(entry->pid, SIGKILL);
+      if (entry->helper > 0)
+        (void)kill(entry->helper, SIGKILL);
+      entry->aborted = 1;
       break;
     }
   LSX_PIPE_UNLOCK();
@@ -107,6 +114,41 @@ void lsx_abort_child_pipe(FILE *stream)
   (void)stream;
 #endif
 }
+
+#if HAVE_PIPE && HAVE_FORK
+/* Collect a process that feeds a child's stdin, when the child's output is
+ * closed. One that has finished has its say: it fails if it could not
+ * read its input or write the pipe. One that is still running is copying
+ * input that nobody will use, or waiting for it from an idle writer, which
+ * could keep the child waiting too: stop it, and then its result does not
+ * count, unless it was already ending by itself. With cancel, stop it in
+ * any case and ignore its result. Return nonzero only if it failed. */
+static int lsx_finish_helper(pid_t helper, int cancel)
+{
+  int status = 0, stopped = 0;
+  pid_t done;
+
+  if (!cancel) {
+    while ((done = waitpid(helper, &status, WNOHANG)) < 0 && errno == EINTR)
+      ;
+    if (done < 0)
+      return -1;
+    if (done == helper)
+      goto finished;
+  }
+  (void)kill(helper, SIGKILL);
+  stopped = 1;
+  while ((done = waitpid(helper, &status, 0)) < 0 && errno == EINTR)
+    ;
+  if (done != helper)
+    return cancel ? 0 : -1;
+finished:
+  if (cancel || (stopped && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL))
+    return 0;
+  return WIFEXITED(status) && (WEXITSTATUS(status) == LSX_FEED_DONE ||
+      WEXITSTATUS(status) == LSX_FEED_UNWANTED) ? 0 : -1;
+}
+#endif
 
 /* libc_pipe is true for user-provided `|command' streams; false for ordinary
  * file streams. Both cases may also hold an lsx_popen-owned child stream. */
@@ -125,18 +167,24 @@ int lsx_close_pipe_or_file(FILE *stream, int libc_pipe)
   LSX_PIPE_UNLOCK();
   if (entry) {
 #if HAVE_PIPE && HAVE_FORK
-    int status = 0, close_errno = 0, wait_error = 0;
-    pid_t child = entry->pid;
+    int status = 0, close_errno = 0, wait_error = 0, helper_failed = 0;
+    pid_t child = entry->pid, helper = entry->helper;
+    int aborted = entry->aborted;
     if (fclose(stream)) close_errno = errno;
     free(entry);
+    /* Before waiting for the child: it may be waiting for the helper. */
+    if (helper > 0 && lsx_finish_helper(helper, aborted) != 0) {
+      lsx_fail("copying standard input to the decoder failed");
+      helper_failed = 1;
+    }
     /* EINTR must not turn a live downloader into an orphan. */
     while (waitpid(child, &status, 0) < 0) {
       if (errno == EINTR) continue;
       wait_error = errno;
       break;
     }
-    if (close_errno || wait_error) {
-      errno = close_errno ? close_errno : wait_error;
+    if (close_errno || wait_error || helper_failed) {
+      errno = close_errno ? close_errno : wait_error ? wait_error : EIO;
       return -1;
     }
     return status; /* native pclose() wait-status contract */
@@ -513,42 +561,20 @@ void lsx_close_dllibrary(
 #endif /* HAVE_LIBLTDL */
 }
 
-/* Our own version of popen() that doesn't use the shell, adapted from
- * android.googlesource.com/platform/bionic/+/3884bfe/libc/unistd/popen.c
- * derived from software written by Ken Arnold and published in
- * UNIX Review, Vol. 6, No. 8.
- */
-
-FILE * lsx_popen(char ** argv, char type,
-#if (HAVE_PIPE && HAVE_FORK) || !HAVE_POPEN
-LSX_UNUSED
-#endif
-                 int filename_index)
-{
 #if HAVE_PIPE && HAVE_FORK
+/* Fork and exec argv with a pipe to its stdout ('r') or stdin ('w').
+ * For 'r', a child_stdin of 0 or more becomes the child's stdin and helper
+ * is the process that feeds it, to be collected with the child. */
+static FILE * popen_fork(char ** argv, char type, int child_stdin,
+                         pid_t helper)
+{
   FILE *iop;
   int pdes[2];
   pid_t child;
-#elif HAVE_POPEN
-  FILE *iop;
-  char *quoted_filename;
-  char *p, *q;
-  char *command;
-  char *filename = argv[filename_index];
-  size_t filename_len;
-  int nchars;
-  int i;
-#endif
-  char mode[3];
+  char mode[2];
 
   mode[0] = type;
-#ifdef _WIN32
-  mode[1] = 'b'; mode[2] = '\0';
-#else
   mode[1] = '\0';
-#endif
-
-#if HAVE_PIPE && HAVE_FORK
   if (type != 'r' && type != 'w') {
     errno = EINVAL;
     return NULL;
@@ -566,6 +592,9 @@ LSX_UNUSED
     return NULL;
 
   case 0:        /* Child. */
+    /* Take the given stdin before closing the other descriptors. */
+    if (child_stdin > 0 && dup2(child_stdin, 0) != 0)
+      _exit(127);
     /* Close all other file descriptors except
      * stdin, in case the input file is "-" and
      * stderr in case the program spouts errors.
@@ -575,6 +604,8 @@ LSX_UNUSED
       if (i == pdes[0] || i == pdes[1]) continue;
       if (close(i) != 0) break;
     }
+    if (child_stdin > 2)
+      close(child_stdin);
     if (type == 'r') {
       close(pdes[0]);
       if (pdes[1] != 1) {
@@ -608,8 +639,60 @@ LSX_UNUSED
     errno = saved_errno;
     return NULL;
   }
-  lsx_track_child_pipe(iop, child);
+  lsx_track_child_pipe(iop, child, helper);
   return iop;
+}
+
+/* Like lsx_popen(argv, 'r', ...), but the child reads child_stdin, which
+ * the process helper writes. The helper is collected when the stream is
+ * closed, or now if the child cannot be started. */
+FILE * lsx_popen_input(char ** argv, int child_stdin, pid_t helper)
+{
+  FILE *iop = popen_fork(argv, 'r', child_stdin, helper);
+  if (!iop) {
+    int saved_errno = errno;
+    (void)lsx_finish_helper(helper, 1);
+    errno = saved_errno;
+  }
+  return iop;
+}
+#endif
+
+/* Our own version of popen() that doesn't use the shell, adapted from
+ * android.googlesource.com/platform/bionic/+/3884bfe/libc/unistd/popen.c
+ * derived from software written by Ken Arnold and published in
+ * UNIX Review, Vol. 6, No. 8.
+ */
+
+FILE * lsx_popen(char ** argv, char type,
+#if (HAVE_PIPE && HAVE_FORK) || !HAVE_POPEN
+LSX_UNUSED
+#endif
+                 int filename_index)
+{
+#if HAVE_PIPE && HAVE_FORK
+#elif HAVE_POPEN
+  FILE *iop;
+  char *quoted_filename;
+  char *p, *q;
+  char *command;
+  char *filename = argv[filename_index];
+  size_t filename_len;
+  int nchars;
+  int i;
+#endif
+  char mode[3];
+
+  mode[0] = type;
+#ifdef _WIN32
+  mode[1] = 'b'; mode[2] = '\0';
+#else
+  mode[1] = '\0';
+#endif
+
+#if HAVE_PIPE && HAVE_FORK
+  (void)mode;
+  return popen_fork(argv, type, -1, 0);
 
 #elif HAVE_POPEN
 

@@ -244,6 +244,7 @@ sox_format_t *lsx_open_read_info(char const *path);
 #if USING_FFMPEG
 int lsx_ffmpeg_startread(sox_format_t *ft);
 int lsx_ffmpeg_startread_info(sox_format_t *ft);
+sox_bool lsx_ffmpeg_reads_stdin(sox_format_t const *ft);
 #endif
 
 /* Raw I/O */
