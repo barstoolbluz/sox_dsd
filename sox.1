@@ -1533,8 +1533,9 @@ Encoding continues with identical bits. This option requires SDM-12.
 .TP
 .B \-\-sdm7\-workers 0|1|2|3
 Request extra workers per SDM-7 channel (default 3). AVX-512 uses the
-selected R13 worker configuration where physical cores permit. AVX2 and
-portable tiers currently run serially; a shortfall warns and the report
+selected R13 worker configuration where physical cores permit. AVX2,
+AVX and portable tiers run serially. A shortfall
+warns and the report
 records actual workers. This option requires SDM-7.
 .TP
 .B \-\-dsd\-mode auto|native|legacy

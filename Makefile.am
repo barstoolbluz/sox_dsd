@@ -1084,10 +1084,12 @@ SDM7_RESULTS ?= $(abs_builddir)/.dsd-check-results/sdm7
 check-dsd-sdm7-reference: check-dsd-sdm7
 	@test -f "$(SDM7_R13_ROOT)/tools/qualify_r4.py" || { echo 'Set SDM7_R13_ROOT to the extracted innermost sdm7-r7 directory' >&2; exit 2; }
 	mkdir -p "$(SDM7_RESULTS)"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/verify_sdm7_avx_lyap.py" --source "$(abs_srcdir)" --r13 "$(SDM7_R13_ROOT)" --out "$(SDM7_RESULTS)/avx-certificate.json"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/verify_sdm7_avx_lyap.py" --source "$(abs_srcdir)" --r13 "$(SDM7_R13_ROOT)" --tier avx2 --out "$(SDM7_RESULTS)/avx2-certificate.json"
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_reference.py" --r13 "$(SDM7_R13_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)" --out "$(SDM7_RESULTS)/native.json"
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm7_partial_reference.py" --r13 "$(SDM7_R13_ROOT)" --unit "$(abs_builddir)/test/dsd_test_sdm7_native$(EXEEXT)" --out "$(SDM7_RESULTS)/partial.json"
 
-EXTRA_DIST += tests/dsd/test_sdm7_integration.py tests/dsd/test_sdm7_reference.py tests/dsd/test_sdm7_partial_reference.py tests/dsd/test_sdm7_receipts.py \
+EXTRA_DIST += tests/dsd/test_sdm7_integration.py tests/dsd/test_sdm7_reference.py tests/dsd/test_sdm7_partial_reference.py tests/dsd/test_sdm7_receipts.py tests/dsd/verify_sdm7_avx_lyap.py \
   docs/dsd/SDM7_R13_INTEGRATION.md docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_6_2026-12-02.md
 
 .PHONY: check-dsd-sdm256

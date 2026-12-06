@@ -26,14 +26,16 @@ def main():
             run(*prec,'--sdm7-workers','0',wav,'-r','dsd64',d/'bad.dsf',ok=False)
             run(*flags,'--sdm12-workers','0',wav,'-r','dsd64',d/'bad.dsf',ok=False)
             reference=None
-            for backend in ('portable','avx2','avx512'):
+            for backend in ('portable','avx','avx2','avx512'):
                 env={**os.environ,'SOX_DSD_SDM7_BACKEND':backend,'OMP_NUM_THREADS':'2','OMP_DYNAMIC':'FALSE','OMP_PROC_BIND':'false'}
                 # Unsupported forced backends fail rather than execute unsafe instructions.
                 probe=subprocess.run([str(sox),*flags,'--sdm7-workers','0',wav,'-r','dsd64',dst],capture_output=True,env=env,timeout=120)
                 if probe.returncode:
                     # Only skip when the host lacks the relevant ISA flags.
                     cpu=Path('/proc/cpuinfo');features=set(cpu.read_text().split()) if cpu.exists() else set()
-                    required={'avx2'} if backend=='avx2' else {'avx512f','avx512dq','avx512vl','avx512_vpopcntdq','bmi2','popcnt'}
+                    required={'avx','pni','ssse3','sse4_1','sse4_2','popcnt'}
+                    if backend in ('avx2','avx512'):required|={'avx2','fma','bmi2'}
+                    if backend=='avx512':required|={'avx512f','avx512dq','avx512vl','avx512_vpopcntdq'}
                     assert backend!='portable' and not required<=features,(backend,probe.stderr)
                     print('SKIP unavailable ISA',backend,flush=True);continue
                 if not prec:subprocess.run([str(unit),'--self-test'],env=env,check=True,timeout=120)
@@ -43,7 +45,7 @@ def main():
                     j=json.loads(report.read_text());assert j['status']=='complete' and int(j['output']['native_completed_frames'])==n*64,j
                     for row in j['processing']['encoder']:
                         assert row['profile_id']==profile and row['qualified'] is False and row['sdm7_status']==0,row
-                        assert row['sdm7_workers_requested']==workers and row['sdm_kernel_actual'].startswith('sdm7-'+backend),row
+                        assert row['sdm7_workers_requested']==workers and row['sdm_kernel_actual']=='sdm7-'+backend,row
                         assert row['clip_ceiling_applied']==.5 and row['headroom_applied_db']==0,row
                     bits=payload_dsf(dst,2,n*64)
                     if reference is None:reference=bits

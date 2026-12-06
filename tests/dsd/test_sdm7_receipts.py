@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 import subprocess
 import signal
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 
 import test_sdm7_reference as ref
 
@@ -32,7 +34,10 @@ class Receipts(unittest.TestCase):
         ref.validate_receipt(self.short)
         self.assertEqual(ref.eligible([self.short], self.stimulus), ('unexecuted', None))
         self.assertEqual(ref.eligible([self.short, self.full], self.stimulus), ('passed', self.full))
-        for tier in ('portable', 'avx2'):
+        avx2_forbidden=dict(self.full,tier='avx2',status='failed',stderr=self.full['stderr'].replace('avx512','avx2'))
+        ref.validate_receipt(avx2_forbidden)
+        self.assertEqual(ref.eligible([avx2_forbidden],self.stimulus),('failed',None))
+        for tier in ('portable', 'avx', 'avx2'):
             serial = dict(self.short, tier=tier, status='passed',
                           stderr=self.short['stderr'].replace('avx512', tier))
             ref.validate_receipt(serial)

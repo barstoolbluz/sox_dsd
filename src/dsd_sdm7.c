@@ -19,7 +19,8 @@ DECLARE_RUN(portable);
 extern int lsx_portable_fp_ok(void);
 extern int lsx_sdm7_partial(sdm7_state *,sdm7_stats *,const double *,int8_t *,size_t);
 #ifdef SDM7_X86
-DECLARE_RUN(avx2);
+DECLARE_RUN(avx);
+DECLARE_RUN(avx2_fast);
 DECLARE_RUN(serial);
 #endif
 #ifdef SDM7_X86_WORKERS
@@ -29,6 +30,9 @@ extern void lsx_##t##_r9_spec_destroy(void *); \
 extern int lsx_##t##_r9_spec_run(void *,const sdm7_coeff *,const sdm7_viability *,sdm7_state *,const double *,double,int8_t *,size_t,size_t,int,sdm7_stats *)
 DECLARE_POOL(weighted);
 DECLARE_POOL(stagger);
+extern void *lsx_avx2_fast_pool_create(const int *,unsigned);
+extern void lsx_avx2_fast_pool_destroy(void *);
+extern int lsx_avx2_fast_pool_run(void *,sdm7_state *,const double *,int8_t *,size_t,size_t,int,sdm7_stats *);
 #endif
 #undef DECLARE_RUN
 struct lsx_sdm7_stream {
@@ -46,17 +50,28 @@ struct lsx_sdm7_stream {
     void *pool;
 #endif
 };
-/* No ISA instruction is used in this dispatcher. AVX2-only machines use the
- * exact vectorized independent-path planner if the R8 extras are absent. */
-static int tier_select(void)
+/* CPU builtins include the OSXSAVE/XCR0 admission for AVX and AVX-512.
+ * Evaluate every forced tier independently, never infer support from a
+ * higher tier's numeric ID. SSE2 is the x86-64 baseline. */
+enum { T_PORTABLE, T_AVX, T_AVX2, T_AVX512 };
+static unsigned supported_tiers(void)
 {
+    unsigned mask=1u<<T_PORTABLE;
 #ifdef SDM7_X86
-    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
-        __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vpopcntdq") &&
-        __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("popcnt")) return 2;
-    if (__builtin_cpu_supports("avx2")) return 1;
+    if (__builtin_cpu_supports("avx") && __builtin_cpu_supports("sse3") &&
+        __builtin_cpu_supports("ssse3") && __builtin_cpu_supports("sse4.1") &&
+        __builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt")) {
+        mask|=1u<<T_AVX;
+        if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
+            __builtin_cpu_supports("bmi2")) {
+            mask|=1u<<T_AVX2;
+            if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
+                __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512vpopcntdq"))
+                mask|=1u<<T_AVX512;
+        }
+    }
 #endif
-    return 0;
+    return mask;
 }
 #ifdef SDM7_X86_WORKERS
 /* Allocate distinct physical cores from the creator's permitted mask. Serial
@@ -86,7 +101,8 @@ static void allocate(lsx_sdm7_stream *p,unsigned lane,unsigned lanes)
 static void destroy_pool(lsx_sdm7_stream *p)
 {
     if (p->pool) {
-        if (p->pool_workers==1) lsx_weighted_r9_spec_destroy(p->pool);
+        if (p->tier==T_AVX2) lsx_avx2_fast_pool_destroy(p->pool);
+        else if (p->pool_workers==1) lsx_weighted_r9_spec_destroy(p->pool);
         else lsx_stagger_r9_spec_destroy(p->pool);
     }
     p->pool=NULL;p->pool_workers=0;
@@ -95,21 +111,25 @@ static void destroy_pool(lsx_sdm7_stream *p)
 int lsx_sdm7_stream_create(unsigned workers,unsigned channel,unsigned channels,lsx_sdm7_stream **out)
 {
     const char *force=getenv("SOX_DSD_SDM7_BACKEND");
-    int tier=tier_select();
+    unsigned mask=supported_tiers();
+    int tier=T_AVX512;
+    while (!(mask&(1u<<tier))) --tier;
     lsx_sdm7_stream *p;
     if (!out) return LSX_SDM7_ARGUMENT;
     *out=NULL;
     if (workers>3 || !channels || channel>=channels) return LSX_SDM7_ARGUMENT;
     if (force && strcmp(force,"auto")) {
-        if (!strcmp(force,"scalar") || !strcmp(force,"portable")) tier=0;
-        else if (!strcmp(force,"avx2") && tier>=1) tier=1;
-        else if (!strcmp(force,"avx512") && tier==2) tier=2;
+        if (!strcmp(force,"scalar") || !strcmp(force,"portable")) tier=T_PORTABLE;
+        else if (!strcmp(force,"avx")) tier=T_AVX;
+        else if (!strcmp(force,"avx2")) tier=T_AVX2;
+        else if (!strcmp(force,"avx512")) tier=T_AVX512;
         else return LSX_SDM7_ARGUMENT;
+        if (!(mask&(1u<<tier))) return LSX_SDM7_ARGUMENT;
     }
     p=calloc(1,sizeof(*p)); if (!p) return LSX_SDM7_RESOURCE;
     p->tier=tier;p->requested=workers;
 #ifdef SDM7_X86_WORKERS
-    if (tier==2) allocate(p,channel,channels);
+    if (tier==T_AVX512) allocate(p,channel,channels);
 #endif
     *out=p;return 0;
 }
@@ -148,7 +168,7 @@ static int commit(lsx_sdm7_stream *p,size_t n,unsigned *actual)
     if (!lsx_portable_fp_ok()) return LSX_SDM7_ENV;
     if (n<64) return lsx_sdm7_partial(&p->state,&p->stats,p->input,p->output,n);
 #ifdef SDM7_X86_WORKERS
-    if (p->tier==2 && p->ncpus && n>=128) {
+    if ((p->tier==T_AVX512 || p->tier==T_AVX2) && p->ncpus && n>=128) {
         cpu_set_t mask,pin;
         int cpus[4],old,rc;
         unsigned count=0;
@@ -164,13 +184,15 @@ static int commit(lsx_sdm7_stream *p,size_t n,unsigned *actual)
                 destroy_pool(p);
                 memcpy(p->pool_cpus,cpus,count*sizeof(*cpus));
                 p->pool_workers=count-1;
-                if (count==2) p->pool=lsx_weighted_r9_spec_create(cpus,2,80,80,0);
+                if (p->tier==T_AVX2) p->pool=lsx_avx2_fast_pool_create(cpus,count);
+                else if (count==2) p->pool=lsx_weighted_r9_spec_create(cpus,2,80,80,0);
                 else p->pool=lsx_stagger_r9_spec_create(cpus,(int)count,count==3?80:76,count==3?80:96,0);
             }
             if (!p->pool) rc=LSX_SDM7_RESOURCE;
             else {
                 *actual=count-1;
-                if (count==2) rc=lsx_weighted_r9_spec_run(p->pool,&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
+                if (p->tier==T_AVX2) rc=lsx_avx2_fast_pool_run(p->pool,&p->state,p->input,p->output,n,p->input_n,p->ended,&p->stats);
+                else if (count==2) rc=lsx_weighted_r9_spec_run(p->pool,&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
                 else rc=lsx_stagger_r9_spec_run(p->pool,&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
             }
             if (sched_setaffinity(0,sizeof(mask),&mask)) rc=LSX_SDM7_ENV;
@@ -179,8 +201,9 @@ static int commit(lsx_sdm7_stream *p,size_t n,unsigned *actual)
     }
 #endif
 #ifdef SDM7_X86
-    if (p->tier==2) return lsx_serial_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
-    if (p->tier==1) return lsx_avx2_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
+    if (p->tier==T_AVX512) return lsx_serial_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
+    if (p->tier==T_AVX2) return lsx_avx2_fast_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
+    if (p->tier==T_AVX) return lsx_avx_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
 #endif
     return lsx_portable_run_overlap(&pinned_c,&pinned_p,&p->state,p->input,0.,p->output,n,p->input_n,p->ended,&p->stats);
 }
@@ -219,7 +242,7 @@ int lsx_sdm7_stream_read(lsx_sdm7_stream *p,int8_t *out,size_t *n)
 int lsx_sdm7_stream_done(const lsx_sdm7_stream *p)
 {return p && p->ended && !p->error && !p->input_n && p->output_n==p->output_pos;}
 const char *lsx_sdm7_stream_backend(const lsx_sdm7_stream *p)
-{return !p?NULL:p->tier==2?"sdm7-avx512":p->tier==1?"sdm7-avx2":"sdm7-portable";}
+{return !p?NULL:p->tier==T_AVX512?"sdm7-avx512":p->tier==T_AVX2?"sdm7-avx2":p->tier==T_AVX?"sdm7-avx":"sdm7-portable";}
 void lsx_sdm7_stream_state(const lsx_sdm7_stream *p,sdm7_state *s,sdm7_stats *r)
 {if (p) {if (s) *s=p->state;if (r) *r=p->stats;}}
 void lsx_sdm7_stream_workers(const lsx_sdm7_stream *p,unsigned *lo,unsigned *hi,uint64_t *calls)

@@ -279,13 +279,21 @@ SDM7_BASE_OBJECTS = libsdm7_dispatch_la-dsd_sdm7.lo sdm7/libsdm7_portable_la-por
 $(SDM7_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS)
 if HAVE_SDM7_X86
 libsdm7_dispatch_la_CPPFLAGS += -DSDM7_X86
-noinst_LTLIBRARIES += libsdm7_avx2.la
-libsdm7_avx2_la_SOURCES = sdm7/avx2.c
-libsdm7_avx2_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/avx2
-libsdm7_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS) -mavx2
-libsox_ng_la_LIBADD += libsdm7_avx2.la
-SDM7_AVX2_OBJECTS = sdm7/libsdm7_avx2_la-avx2.lo
-$(SDM7_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS) -mavx2
+# AVX floor: Sandy Bridge-compatible, certified non-fused rank screen.
+SDM7_AVX_FLAGS = $(SDM7_FLAGS) -mavx -mssse3 -mpopcnt
+SDM7_AVX2_FLAGS = $(SDM7_FLAGS) -mavx2 -mfma -mbmi2 -mpopcnt
+noinst_LTLIBRARIES += libsdm7_avx.la libsdm7_avx2.la
+libsdm7_avx_la_SOURCES = sdm7/avx.c
+libsdm7_avx_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/avx
+libsdm7_avx_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_AVX_FLAGS)
+libsdm7_avx2_la_SOURCES = sdm7/avx2_fast.c
+libsdm7_avx2_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/avx2_fast
+libsdm7_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_AVX2_FLAGS)
+libsox_ng_la_LIBADD += libsdm7_avx.la libsdm7_avx2.la
+SDM7_AVX_OBJECTS = sdm7/libsdm7_avx_la-avx.lo
+$(SDM7_AVX_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_AVX_FLAGS)
+SDM7_AVX2_OBJECTS = sdm7/libsdm7_avx2_la-avx2_fast.lo
+$(SDM7_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_AVX2_FLAGS)
 noinst_LTLIBRARIES += libsdm7_serial.la
 libsdm7_serial_la_SOURCES = sdm7/serial.c
 libsdm7_serial_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/serial
@@ -293,9 +301,10 @@ libsdm7_serial_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS)
 libsox_ng_la_LIBADD += libsdm7_serial.la
 SDM7_SERIAL_OBJECTS = sdm7/libsdm7_serial_la-serial.lo
 $(SDM7_SERIAL_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS)
-endif
 if HAVE_SDM7_WORKERS
 libsdm7_dispatch_la_CPPFLAGS += -DSDM7_X86_WORKERS
+libsdm7_avx2_la_CPPFLAGS += -DSDM7_AVX2_WORKERS
+libsdm7_avx2_la_CFLAGS += -pthread
 noinst_LTLIBRARIES += libsdm7_weighted.la
 libsdm7_weighted_la_SOURCES = sdm7/weighted.c
 libsdm7_weighted_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM7_INCLUDES) -I$(srcdir)/sdm7/weighted
@@ -310,6 +319,7 @@ libsdm7_stagger_la_CFLAGS = $(WARN_CFLAGS) $(SDM7_FLAGS) -pthread
 libsox_ng_la_LIBADD += libsdm7_stagger.la
 SDM7_STAGGER_OBJECTS = sdm7/libsdm7_stagger_la-stagger.lo
 $(SDM7_STAGGER_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM7_FLAGS) -pthread
+endif
 endif
 SDM12_INCLUDES = -I$(srcdir)/sdm12/predictive -I$(srcdir)/sdm12/r7
 SDM12_FMA_FLAGS = @SDM12_TUNE_CFLAGS@ -mavx512f -mavx512dq -mavx512vl -mfma -mpopcnt
@@ -567,7 +577,8 @@ installcheck: sox_sample_test $(SPARSE_FILE_TEST)
 check-am: sox_sample_test $(SPARSE_FILE_TEST)
 	sh $(srcdir)/tests.sh
 
-EXTRA_DIST += sdm7/avx2/overlap_simd.inc \
+EXTRA_DIST += sdm7/avx/overlap_simd.inc sdm7/avx2.c sdm7/avx2/overlap_simd.inc \
+  sdm7/avx2_fast/overlap_simd.inc sdm7/avx2_fast/workers.inc \
   sdm7/common/adaptive-driver.c \
   sdm7/common/block.h \
   sdm7/common/overlap.h \

@@ -15,10 +15,10 @@ import tempfile
 from pathlib import Path
 
 SCHEMA_VERSION = 2
-TIERS = ('portable', 'avx2', 'avx512')
+TIERS = ('portable', 'avx', 'avx2', 'avx512')
 FREQUENCIES = (0, 1000, 10000, 21997)
 HEX = re.compile(r'[0-9a-f]{64}')
-EXECUTION = re.compile(r'sdm7-(portable|avx2|avx512) workers=(\d+) '
+EXECUTION = re.compile(r'sdm7-(portable|avx|avx2|avx512) workers=(\d+) '
                        r'actual=(\d+)\.\.(\d+) calls=(\d+) samples=(\d+)')
 FIELDS = {'case', 'tier', 'workers', 'irregular', 'samples', 'input_sha256',
           'expected_sha256', 'expected_bytes', 'returncode', 'stderr',
