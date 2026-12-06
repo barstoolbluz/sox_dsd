@@ -129,6 +129,8 @@ int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint 
 size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *);
 void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *);
 size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *);
+/* Qualification-only observation of actual predictive numerical state. */
+size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *,void *,size_t);
 int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *,size_t);
 int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *,lsx_pcmdsd *);
 int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *);

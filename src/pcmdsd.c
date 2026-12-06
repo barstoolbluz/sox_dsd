@@ -971,6 +971,26 @@ sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *p,lsx_r5_state *s)
   if (!p || !s || !p->profile->sdm256_r5) return SOX_DSD_BAD_ARGUMENT;
   *s=p->sdm256.state;return SOX_DSD_OK;
 }
+size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
+{
+  size_t n;
+  if (!p) return 0;
+  if (p->sdm7) {
+    sdm7_state state={0};sdm7_stats stats={0};n=sizeof(state)+sizeof(stats);
+    if (!out) return n;
+    if (capacity<n) return 0;
+    lsx_sdm7_stream_state(p->sdm7,&state,&stats);
+    memcpy(out,&state,sizeof(state));memcpy((char *)out+sizeof(state),&stats,sizeof(stats));
+    return n;
+  }
+  if (p->sdm12) {
+    BeamState state={0};n=sizeof(state);
+    if (!out) return n;
+    if (capacity<n || lsx_sdm12_stream_state(p->sdm12,&state)!=BEAM_OK) return 0;
+    memcpy(out,&state,n);return n;
+  }
+  return 0;
+}
 struct lsx_pcmdsd_predictive_checkpoint {
   const lsx_pcmdsd *owner;
   lsx_pcmdsd saved;
