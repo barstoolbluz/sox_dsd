@@ -65,12 +65,72 @@
 #endif
 
 #if USING_FFMPEG
-#define AUTO_DETECT_SIZE 257	/* for act */
+#define AUTO_DETECT_SIZE 264	/* for act: marker at 256, duration to 263 */
 #else
 #define AUTO_DETECT_SIZE 132    /* for hcom */
 #endif
 
-static char const * auto_detect_format(sox_format_t * ft, char const * ext)
+#if USING_FFMPEG
+/* Returned by auto_detect_format() for input that could be either an ACT
+ * recording or a WAV file, when nothing else can tell them apart. */
+static char const act_or_wav[] = "act or wav";
+
+static sox_uint64_t le_bytes(unsigned char const * p, unsigned n)
+{
+  sox_uint64_t value = 0;
+  while (n--)
+    value = value << 8 | p[n];
+  return value;
+}
+
+/* An ACT recording (G.729 speech from a voice recorder) starts with a
+ * 512-byte fake header: an 8 kHz PCM WAV header for the size of the speech
+ * uncompressed, zeros, the byte 0x84 at offset 256 and the duration.
+ * FFmpeg's demuxer (libavformat/act.c) recognizes it by "RIFF", "WAVE", a
+ * 16-byte fmt chunk, the zeros from 44 to 255 and the 0x84, and ignores the
+ * other header fields.
+ *
+ * A valid WAV file can have all of these bytes too: one that starts with
+ * silence and has a sample byte of 0x84 at offset 256. Its data chunk fits
+ * in the file. The data chunk of an ACT recording does not: it gives eight
+ * bytes for each millisecond and the file holds about one, so when the
+ * length of the input is known, that decides. When it is not (a pipe or a
+ * URL), read up to ACT's 512-byte header: a shorter input is WAV, as for
+ * FFmpeg. Accept ACT only if the data size is nonzero and eight bytes for
+ * each millisecond of the duration at offset 257, as in the recorders'
+ * files. Otherwise the input is ambiguous and the user must give its type. */
+static char const * detect_act(sox_format_t * ft,
+    unsigned char const * p, size_t len, size_t buffer_size)
+{
+  sox_uint64_t length, data_size, duration_ms;
+  size_t i;
+
+  if (len < 264 || memcmp(p, "RIFF", (size_t)4) ||
+      memcmp(p + 8, "WAVE", (size_t)4) || le_bytes(p + 16, 4) != 16 ||
+      p[256] != 0x84)
+    return NULL;
+  for (i = 44; i < 256; ++i)
+    if (p[i])
+      return NULL;
+
+  data_size = le_bytes(p + 40, 4);
+  length = buffer_size ? buffer_size : lsx_filelength(ft);
+  if (length)
+    return length >= 512 && 44 + data_size > length ? "act" : NULL;
+
+  {
+    char header[512];
+    if (lsx_readbuf_rewind(ft, header, sizeof(header)) < sizeof(header))
+      return NULL;
+  }
+  duration_ms = le_bytes(p + 257, 2) +
+      1000 * (p[259] + 60 * le_bytes(p + 260, 4));
+  return data_size && data_size == 8 * duration_ms ? "act" : act_or_wav;
+}
+#endif
+
+static char const * auto_detect_format(sox_format_t * ft, char const * ext,
+    size_t buffer_size UNUSED)
 {
   char data[AUTO_DETECT_SIZE];
   size_t len = lsx_readbuf_rewind(ft, data, sizeof(data));
@@ -97,7 +157,12 @@ static char const * auto_detect_format(sox_format_t * ft, char const * ext)
   CHECK(hcom  ,65, 4, "FSSD" , 128,4, "HCOM")
 #if USING_FFMPEG
   /* Must come before wav because it looks like a PCM WAV file */
-  CHECK(act   , 0, 4, "RIFF" , 256,1, "\x84")
+  {
+    char const * act = detect_act(ft, (unsigned char const *)data, len,
+        buffer_size);
+    if (act)
+      return act;
+  }
 #endif
   CHECK(wav   , 0, 4, "RIFF" , 8,  4, "WAVE")
   CHECK(wav   , 0, 4, "RIFX" , 8,  4, "WAVE")
@@ -1016,7 +1081,15 @@ static sox_format_t * open_read(
   }
 
   if (!filetype) {
-    filetype = auto_detect_format(ft, lsx_find_file_extension(path));
+    filetype = auto_detect_format(ft, lsx_find_file_extension(path),
+        buffer_size);
+#if USING_FFMPEG
+    if (filetype == act_or_wav) {
+      lsx_fail("can't tell whether %s `%s' is ACT or WAV; give its type with -t act or -t wav",
+          *type ? type : "input", path);
+      goto error;
+    }
+#endif
 
     if (filetype) {
       lsx_report("detected file format type `%s'", filetype);
