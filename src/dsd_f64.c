@@ -313,9 +313,9 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
   size_t available, capacity, used=0, produced=0, frame, c, at=0;
   bool retain=false;
   sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
+  if (packed) sox_dsd_packed_block_init(packed);
   if (!e || !input_frames || !output_frames) return SOX_DSD_BAD_ARGUMENT;
   available=*input_frames;capacity=*output_frames;
-  if (packed) sox_dsd_packed_block_init(packed);
   *input_frames=*output_frames=0;
   if (e->error) return e->error;
   if (e->finishing || e->done) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
@@ -430,9 +430,9 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
   size_t capacity,produced=0,frame,c;
   sox_dsd_status_t rc=SOX_DSD_DONE;
   uint64_t expected;
+  if (packed) sox_dsd_packed_block_init(packed);
   if (!e || !output_frames) return SOX_DSD_BAD_ARGUMENT;
   capacity=*output_frames;*output_frames=0;
-  if (packed) sox_dsd_packed_block_init(packed);
   if (e->error) return e->error;
   if (e->done) return SOX_DSD_DONE;
   if (e->owned_frames) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
