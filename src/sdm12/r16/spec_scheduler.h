@@ -18,6 +18,7 @@ typedef struct {
  _Alignas(64) _Atomic unsigned phase;
  _Atomic unsigned stop;
  _Atomic unsigned request;
+ _Atomic unsigned startup; /* 0 starting, 1 FP-admitted, 2 rejected */
  PlanFn fn;
  PlanRoot source_root;
  const double *source_input;
@@ -58,6 +59,10 @@ static int predict_root(const BeamConfig *p,const PlanRoot *source,const double 
 }
 static void *spec_worker_main(void *arg){
  SpecWorker *w=arg;int valid=env();unsigned idle=0;
+ /* A successful pthread_create is not a numerical admission. Publish the
+  * startup decision before receiving any job; rejected workers own no DSP. */
+ atomic_store_explicit(&w->startup,valid?1u:2u,memory_order_release);
+ if(!valid)return NULL;
  const BeamConfig *p=w->fn==plan0?&frozen_configs[0]:&frozen_configs[1];
  for(;;){
   if(atomic_load_explicit(&w->stop,memory_order_acquire))return NULL;
@@ -104,9 +109,14 @@ static int speculative_frozen(const BeamConfig *p,PlanFn fn,BeamState *s,const d
  SpecWorker *w=aligned_alloc(_Alignof(SpecWorker),sizeof(SpecWorker)*requested);
  if(!w){int rc=beam12_r9_gather_process(p,s,in,available,commit,out,done);pthread_setcancelstate(cancel_state,NULL);return rc;}
  memset(w,0,sizeof(SpecWorker)*requested);pthread_t threads[SPEC_MAX];unsigned nw=0;
- for(;nw<requested;nw++){
-  atomic_init(&w[nw].phase,SPEC_IDLE);atomic_init(&w[nw].stop,0);atomic_init(&w[nw].request,PLAN_CONTINUE);w[nw].fn=fn;
-  if(start_worker(&threads[nw],&w[nw],cpus[nw]))break;
+ for(unsigned attempt=0;attempt<requested;attempt++){
+  unsigned startup;
+  atomic_init(&w[nw].phase,SPEC_IDLE);atomic_init(&w[nw].stop,0);atomic_init(&w[nw].request,PLAN_CONTINUE);
+  atomic_init(&w[nw].startup,0);w[nw].fn=fn;
+  if(start_worker(&threads[nw],&w[nw],cpus[attempt]))break;
+  while(!(startup=atomic_load_explicit(&w[nw].startup,memory_order_acquire)))sched_yield();
+  if(startup!=1u){pthread_join(threads[nw],NULL);continue;}
+  ++nw;
  }
  extern _Thread_local unsigned beam12_actual_workers;
  beam12_actual_workers=nw;

@@ -236,7 +236,7 @@ static int encode(lsx_sdm12_stream *p,size_t commit,size_t *done,unsigned *worke
             p->call_reason=*workers<allocated ?
                 (CPU_COUNT(&subset)<(int)allocated+1 ?
                  "effect-thread affinity or OpenMP binding restricts allocated cores" :
-                 "R16 scheduler ran fewer workers (thread creation or runtime resource limit)") :
+                 "R16 scheduler ran fewer workers (thread creation, FP admission or runtime resource limit)") :
                 reason;
             if (sched_setaffinity(0,sizeof(original),&original)) rc=BEAM_ENV;
             pthread_setcancelstate(cancel,NULL);
