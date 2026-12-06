@@ -20,9 +20,11 @@
  * one 32-bit word. The selected sign bit lives in the child ID; the
  * root uses the same encoding for its existing history. */
 typedef struct {
- double upper[11][32], s0[32], cost[64];
+ /* Align private beam rows; all 8-lane loads stay within cache lines. */
+ _Alignas(64) double upper[11][32]; double s0[32], cost[64];
  uint32_t population[32];
 } Layer;
+_Static_assert(_Alignof(Layer) >= 64 && sizeof(Layer) % 64 == 0, "beam layer alignment and stride");
 static int env(void){
  if(fegetround()!=FE_TONEAREST)return 0;
 #if defined(__SSE2__)
