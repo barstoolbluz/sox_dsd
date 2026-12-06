@@ -30,4 +30,7 @@ void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *);
 void lsx_rate_f64_destroy(lsx_rate_f64_t *);
 int lsx_rate_f64_restore_ready(const lsx_rate_f64_t *, const lsx_rate_f64_checkpoint *);
 size_t lsx_rate_f64_checkpoint_bytes(const lsx_rate_f64_checkpoint *);
+size_t lsx_rate_f64_checkpoint_copied(const lsx_rate_f64_checkpoint *);
+size_t lsx_rate_f64_checkpoint_required(const lsx_rate_f64_t *,
+    const lsx_rate_f64_checkpoint *, const lsx_rate_f64_checkpoint *);
 #endif

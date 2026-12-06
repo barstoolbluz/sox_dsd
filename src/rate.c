@@ -1303,6 +1303,56 @@ void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *b)
   free(b);
 }
 
+static lsx_rate_f64_checkpoint *rate_f64_anchor(const lsx_rate_f64_t *ctx,
+    const lsx_rate_f64_checkpoint *b,const lsx_rate_f64_checkpoint *previous,size_t count)
+{
+  lsx_rate_f64_checkpoint *anchor=NULL;
+  size_t i;
+  if (previous && previous!=b && previous->valid && previous->owner==ctx &&
+      previous->count==count && ctx->fifo_epoch!=UINT64_MAX &&
+      previous->saved.fifo_epoch==ctx->fifo_epoch) {
+    lsx_rate_f64_checkpoint *a=previous->anchor;
+    if (a && a!=b && a->valid && a->anchor==a && a->owner==ctx &&
+        a->count==count && a->stamp!=UINT64_MAX &&
+        a->stamp==previous->anchor_stamp &&
+        a->saved.fifo_epoch==ctx->fifo_epoch) {
+      /* Same write epoch; every active interval must be a subset of the
+       * copied interval. Reading can advance begin, but cannot alter bytes. */
+      for (i=0;i<count;++i) {
+        const fifo_t *live=&ctx->rate.stages[i].fifo, *saved=&a->stages[i].fifo;
+        if (live->item_size!=saved->item_size || live->end!=saved->end ||
+            live->begin<saved->begin || live->begin>live->end) break;
+      }
+      if (i==count) anchor=a;
+    }
+  }
+  return anchor;
+}
+
+/* Requested allocation footprint after a successful save (not allocator
+ * peak RSS or realloc's internal temporary). The producer owns both inputs;
+ * the exact same alias predicate is used by rate_f64_save below. */
+size_t lsx_rate_f64_checkpoint_required(const lsx_rate_f64_t *ctx,
+    const lsx_rate_f64_checkpoint *b,const lsx_rate_f64_checkpoint *previous)
+{
+  size_t i,count,n;
+  const lsx_rate_f64_checkpoint *anchor;
+  if (!ctx || ctx->rate.lpc_buffer) return SIZE_MAX;
+  count=ctx->identity?0:(size_t)ctx->rate.num_stages+1;
+  if ((b && (b->owner!=ctx || b->count!=count)) ||
+      count>(SIZE_MAX-sizeof(*b))/sizeof(*b->stages)) return SIZE_MAX;
+  anchor=rate_f64_anchor(ctx,b,previous,count);
+  n=sizeof(*b)+count*sizeof(*b->stages);
+  for (i=0;i<count;++i) {
+    size_t allocation=b?b->stages[i].fifo.allocation:0;
+    if (!anchor && ctx->rate.stages[i].fifo.end>allocation)
+      allocation=ctx->rate.stages[i].fifo.end;
+    if (allocation>SIZE_MAX-n) return SIZE_MAX;
+    n+=allocation;
+  }
+  return n;
+}
+
 /* Only the ordered batch API may borrow from the immediately previous
  * successful save. A restore consumes the group (no second restoration
  * from an alias); all slots remain allocated until the batch is discarded.
@@ -1330,24 +1380,7 @@ static int rate_f64_save(const lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint **ou
   b->valid=0;
   if (b->owner!=ctx || b->count!=count) return 0;
   if (b->stamp!=UINT64_MAX) ++b->stamp;
-  if (previous && previous!=b && previous->valid && previous->owner==ctx &&
-      previous->count==count && ctx->fifo_epoch!=UINT64_MAX &&
-      previous->saved.fifo_epoch==ctx->fifo_epoch) {
-    lsx_rate_f64_checkpoint *a=previous->anchor;
-    if (a && a!=b && a->valid && a->anchor==a && a->owner==ctx &&
-        a->count==count && a->stamp!=UINT64_MAX &&
-        a->stamp==previous->anchor_stamp &&
-        a->saved.fifo_epoch==ctx->fifo_epoch) {
-      /* Same write epoch; every active interval must be a subset of the
-       * copied interval. Reading can advance begin, but cannot alter bytes. */
-      for (i=0;i<count;++i) {
-        const fifo_t *live=&ctx->rate.stages[i].fifo, *saved=&a->stages[i].fifo;
-        if (live->item_size!=saved->item_size || live->end!=saved->end ||
-            live->begin<saved->begin || live->begin>live->end) break;
-      }
-      if (i==count) anchor=a;
-    }
-  }
+  anchor=rate_f64_anchor(ctx,b,previous,count);
   for (i=0;i<count;++i) {
     const stage_t *src=&ctx->rate.stages[i];
     stage_t *dst=&b->stages[i];
@@ -1395,6 +1428,21 @@ size_t lsx_rate_f64_checkpoint_bytes(const lsx_rate_f64_checkpoint *b)
   for (i=0;i<b->count;++i) {
     if (b->stages[i].fifo.allocation>SIZE_MAX-n) return SIZE_MAX;
     n+=b->stages[i].fifo.allocation;
+  }
+  return n;
+}
+
+/* Bytes copied by the last successful save: stage metadata and live FIFO
+ * intervals only. Allocation footprint is reported separately. */
+size_t lsx_rate_f64_checkpoint_copied(const lsx_rate_f64_checkpoint *b)
+{
+  size_t i,n;
+  if (!b || !b->valid) return 0;
+  n=sizeof(b->saved)+b->count*sizeof(*b->stages);
+  if (b->anchor==b) for (i=0;i<b->count;++i) {
+    size_t live=b->stages[i].fifo.end-b->stages[i].fifo.begin;
+    if (live>SIZE_MAX-n) return SIZE_MAX;
+    n+=live;
   }
   return n;
 }

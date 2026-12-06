@@ -23,6 +23,8 @@ static double *p15_capture_design_lpf(double, double, double, double, int *, int
 #define lsx_rate_f64_checkpoint_destroy p15_local_rate_f64_checkpoint_destroy
 #define lsx_rate_f64_restore_ready p15_local_rate_f64_restore_ready
 #define lsx_rate_f64_checkpoint_bytes p15_local_rate_f64_checkpoint_bytes
+#define lsx_rate_f64_checkpoint_copied p15_local_rate_f64_checkpoint_copied
+#define lsx_rate_f64_checkpoint_required p15_local_rate_f64_checkpoint_required
 #include "../../src/rate.c"
 #undef lsx_design_lpf
 #include <inttypes.h>

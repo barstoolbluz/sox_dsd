@@ -15,6 +15,8 @@
 #define lsx_rate_f64_checkpoint_destroy src_opt_test_checkpoint_destroy
 #define lsx_rate_f64_restore_ready src_opt_test_restore_ready
 #define lsx_rate_f64_checkpoint_bytes src_opt_test_checkpoint_bytes
+#define lsx_rate_f64_checkpoint_copied src_opt_test_checkpoint_copied
+#define lsx_rate_f64_checkpoint_required src_opt_test_checkpoint_required
 #include "../../src/rate.c"
 #undef lsx_rate_effect_fn
 #undef lsx_rate_f64_create
@@ -27,6 +29,8 @@
 #undef lsx_rate_f64_checkpoint_destroy
 #undef lsx_rate_f64_restore_ready
 #undef lsx_rate_f64_checkpoint_bytes
+#undef lsx_rate_f64_checkpoint_copied
+#undef lsx_rate_f64_checkpoint_required
 #include <fenv.h>
 #include <float.h>
 #include <inttypes.h>
