@@ -93,3 +93,45 @@ sox_dsd_status_t sox_dsd_read_packed(sox_format_t *ft,
   *b = tmp;
   return SOX_DSD_OK;
 }
+
+/* Match all three write lifecycle functions, not a suffix or an arbitrary
+ * handler that happens to share one callback. The existing open/format
+ * negotiation remains authoritative. */
+static int write_kind(const sox_format_t *ft)
+{
+  const sox_format_handler_t *h;
+  if (!ft || ft->mode != 'w' || !ft->priv ||
+      ft->encoding.encoding != SOX_ENCODING_DSD ||
+      ft->encoding.bits_per_sample != 1 || !ft->signal.channels)
+    return 0;
+  h = lsx_dsf_format_fn();
+  if (ft->handler.write == h->write && ft->handler.startwrite == h->startwrite &&
+      ft->handler.stopwrite == h->stopwrite) return 1;
+  h = lsx_dsdiff_format_fn();
+  if (ft->handler.write == h->write && ft->handler.startwrite == h->startwrite &&
+      ft->handler.stopwrite == h->stopwrite) return 2;
+  return 0;
+}
+
+int lsx_dsd_packed_write_supported(const sox_format_t *ft)
+{
+#ifdef LSX_DSD_DISABLE_PACKED_OUTPUT
+  (void)ft;
+  return 0;
+#else
+  return write_kind(ft) != 0;
+#endif
+}
+
+size_t lsx_dsd_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
+{
+  int k = write_kind(ft);
+  size_t actual;
+  if (!k || !lsx_dsd_packed_validate(b) || b->channels != ft->signal.channels ||
+      b->frames > SIZE_MAX / b->channels ||
+      b->frames > (UINT64_MAX - ft->olength) / b->channels)
+    return 0;
+  actual = k == 1 ? lsx_dsf_write_packed(ft, b) : lsx_dff_write_packed(ft, b);
+  ft->olength += actual;
+  return actual;
+}

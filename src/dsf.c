@@ -536,6 +536,51 @@ static size_t dsf_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 	return wsamp * nchan;
 }
 
+/* Same block, scount and failed-flush semantics as dsf_write. Join bits
+ * across successful publications only; the existing stopwrite owns padding. */
+size_t lsx_dsf_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
+{
+  struct dsf *dsf = ft->priv;
+  size_t at = 0;
+  unsigned c;
+  if (dsf->write_failed) return 0;
+  while (at < b->frames) {
+    size_t remaining = b->frames - at;
+    if (!dsf->bit_pos && remaining >= 8 && !((b->bit_offset + at) & 7u)) {
+      size_t n = min(remaining / 8, (size_t)(dsf->block_size - dsf->block_pos));
+      for (c = 0; c < dsf->chan_num; ++c) {
+        uint8_t *dst = dsf->block + c * dsf->block_size + dsf->block_pos;
+        const uint8_t *src = b->data + c * b->channel_stride +
+            ((b->bit_offset + at) / 8) * b->byte_stride;
+        size_t j;
+        if (b->byte_stride == 1 && b->bit_order == SOX_DSD_PACKED_LSB)
+          memcpy(dst, src, n);
+        else if (b->bit_order == SOX_DSD_PACKED_MSB)
+          for (j = 0; j < n; ++j) dst[j] = dsf_reverse_byte[src[j * b->byte_stride]];
+        else
+          for (j = 0; j < n; ++j) dst[j] = src[j * b->byte_stride];
+      }
+      dsf->block_pos += (uint32_t)n;
+      at += n * 8;
+      if (dsf_write_buf(ft)) return 0;
+    } else {
+      unsigned n = (unsigned)min(remaining, (size_t)(8 - dsf->bit_pos));
+      for (c = 0; c < dsf->chan_num; ++c)
+        dsf->block[c * dsf->block_size + dsf->block_pos] |=
+            lsx_dsd_reverse_byte(lsx_dsd_packed_slice(b, at, c, n)) << dsf->bit_pos;
+      at += n;
+      dsf->bit_pos += n;
+      if (dsf->bit_pos == 8) {
+        dsf->block_pos++;
+        dsf->bit_pos = 0;
+        if (dsf_write_buf(ft)) return 0;
+      }
+    }
+  }
+  dsf->scount += at;
+  return at * dsf->chan_num;
+}
+
 static int dsf_stopwrite(sox_format_t *ft)
 {
 	struct dsf *dsf = ft->priv;

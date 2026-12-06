@@ -695,6 +695,42 @@ static size_t dff_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 	return wsamp * nchan;
 }
 
+/* Keep the original complete-channel-byte write granularity. In particular
+ * lsx_writebuf may seek over all-zero groups, and a failed group is not
+ * accepted even if some of its channel bytes reached the file. */
+size_t lsx_dff_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
+{
+  struct dsdiff *dff = ft->priv;
+  unsigned channels = ft->signal.channels, c;
+  size_t at = 0;
+  if (dff->write_error) return 0;
+  if (dff->bit_pos) {
+    unsigned pre = (unsigned)min(b->frames, (size_t)(8 - dff->bit_pos));
+    for (c = 0; c < channels; ++c)
+      dff->buf[c] |= lsx_dsd_packed_slice(b, 0, c, pre) >> dff->bit_pos;
+    dff->bit_pos += pre;
+    if (dff->bit_pos == 8) {
+      if (dff_write_buf(ft)) return 0;
+      dff->bit_pos = 0;
+    }
+    at = pre;
+  }
+  while (b->frames - at >= 8) {
+    for (c = 0; c < channels; ++c)
+      dff->buf[c] = lsx_dsd_packed_slice(b, at, c, 8);
+    if (dff_write_buf(ft)) return at * channels;
+    at += 8;
+  }
+  if (at < b->frames) {
+    unsigned n = (unsigned)(b->frames - at);
+    for (c = 0; c < channels; ++c)
+      dff->buf[c] |= lsx_dsd_packed_slice(b, at, c, n);
+    dff->bit_pos = n;
+    at += n;
+  }
+  return at * channels;
+}
+
 static int dff_stopwrite(sox_format_t *ft)
 {
 	struct dsdiff *dff = ft->priv;
