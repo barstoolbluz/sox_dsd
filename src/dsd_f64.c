@@ -356,7 +356,9 @@ static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available
       omp_get_level()!=0 || omp_get_max_threads()<2 || omp_get_thread_limit()<2 ||
       !lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1]) ||
       (lsx_pcmdsd_predictive_pending(e->channel[0])>=capacity &&
-       lsx_pcmdsd_predictive_pending(e->channel[1])>=capacity)) return 0;
+       lsx_pcmdsd_predictive_pending(e->channel[1])>=capacity) ||
+      (!finish && !lsx_pcmdsd_predictive_may_plan(e->channel[0],available) &&
+       !lsx_pcmdsd_predictive_may_plan(e->channel[1],available))) return 0;
   /* All source admission and caller FP checks preceded the team. */
   #pragma omp parallel num_threads(2) shared(ok,run,mask,result)
   {
@@ -389,7 +391,11 @@ static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available
   if (bytes>e->predictive_peak_checkpoint_bytes) e->predictive_peak_checkpoint_bytes=bytes;
   if (!run) {
     if (e->predictive_refusals<UINT64_MAX) ++e->predictive_refusals;
-    predictive_destroy(p);e->predictive=NULL;return 0;
+    predictive_destroy(p);e->predictive=NULL;
+    if (pcm_f64_check_dsp_env()!=PCM_F64_OK) {
+      *rc=encoder_failure(e,SOX_DSD_UNSUPPORTED);return 1;
+    }
+    return 0;
   }
   if (e->predictive_steps<UINT64_MAX) ++e->predictive_steps;
   for (unsigned lane=0;lane<2;++lane) {

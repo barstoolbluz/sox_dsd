@@ -992,6 +992,20 @@ size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *p)
   return p && p->sdm7?lsx_sdm7_stream_pending(p->sdm7):
       p && p->sdm12?lsx_sdm12_stream_pending(p->sdm12):0;
 }
+/* Even draining the entire existing SRC cannot exceed the original
+ * source-count holdback. If the offered block cannot fill the predictive
+ * input queue, team creation and a large rollback copy buy no planning. */
+int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *p,size_t offered)
+{
+  uint64_t allowed;
+  size_t space;
+  if (!p || (!p->sdm7 && !p->sdm12)) return 0;
+  if (offered>UINT64_MAX-p->report.input_frames ||
+      !lsx_dsd_count_convert(p->report.input_frames+offered,p->input_hz,
+          p->profile->native_hz,&allowed) || allowed<p->native_received) return 1;
+  space=p->sdm7?lsx_sdm7_stream_space(p->sdm7):lsx_sdm12_stream_space(p->sdm12);
+  return allowed-p->native_received>=space;
+}
 int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *a,lsx_pcmdsd *b)
 {return a && b && lsx_sdm12_stream_prepare_pair(a->sdm12,b->sdm12);}
 int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *p)
