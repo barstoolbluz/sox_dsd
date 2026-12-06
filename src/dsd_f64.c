@@ -281,11 +281,13 @@ static sox_dsd_status_t encoder_failure(lsx_dsd_f64_encoder *e,
   return e->error;
 }
 
-sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
-    const double *input, size_t *input_frames,
+static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
+    const double *input, size_t *input_frames, bool owned,
+    uint64_t generation, size_t offset,
     sox_sample_t *output, size_t *output_frames)
 {
-  size_t available, capacity, used=0, produced=0, frame, c;
+  size_t available, capacity, used=0, produced=0, frame, c, at=0;
+  bool retain=false;
   sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
   if (!e || !input_frames || !output_frames) return SOX_DSD_BAD_ARGUMENT;
   available=*input_frames;capacity=*output_frames;
@@ -297,27 +299,53 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
+  if (owned && (!available || available>LSX_DSD_F64_ENCODE_INPUT))
+    return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (available>LSX_DSD_F64_ENCODE_INPUT) available=LSX_DSD_F64_ENCODE_INPUT;
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
   if ((uint64_t)available>UINT64_MAX-e->source_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+  if (owned) {
+    if (e->owned_frames) {
+      if (generation!=e->owned_generation || offset!=e->owned_at ||
+          available!=e->owned_frames-e->owned_at ||
+          generation>e->source_frames ||
+          e->source_frames-generation!=offset)
+        return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+      at=e->owned_at;
+      retain=true;
+    } else if (offset || generation!=e->source_frames)
+      return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+  } else {
+    /* Borrowed memory may change even at the same address. */
+    e->owned_frames=e->owned_at=0;
+  }
   /* Whole-block finite admission precedes any per-channel state changes.
-   * This is a metadata/word test, not a source amplitude limiter. */
-  for (frame=0;frame<available;frame++) for (c=0;c<e->channels;c++) {
-    pcm_f64_word_class kind;
-    const double *word=input+frame*e->channels+c;
-    if (pcm_f64_classify(word,&kind)!=PCM_F64_OK ||
-        kind!=PCM_F64_WORD_FINITE)
-      return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-    e->planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=*word;
+   * This is a metadata/word test, not a source amplitude limiter. A suffix
+   * of a successfully admitted immutable generation has the same proof. */
+  if (!retain) {
+    for (frame=0;frame<available;frame++) for (c=0;c<e->channels;c++) {
+      pcm_f64_word_class kind;
+      const double *word=input+frame*e->channels+c;
+      if (pcm_f64_classify(word,&kind)!=PCM_F64_OK ||
+          kind!=PCM_F64_WORD_FINITE)
+        return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+      e->planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=*word;
+    }
+    if (owned) {
+      e->owned_generation=generation;
+      e->owned_frames=available;
+      e->owned_at=0;
+    }
   }
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
     sox_dsd_status_t status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
-        e->planar+c*LSX_DSD_F64_ENCODE_INPUT,e->planar+(c+1)*LSX_DSD_F64_ENCODE_INPUT,&n,
+        e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at,
+        e->planar+(c+1)*LSX_DSD_F64_ENCODE_INPUT+at,&n,
         e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0):
-        lsx_pcmdsd_process(e->channel[c],e->planar+c*LSX_DSD_F64_ENCODE_INPUT,&n,
+        lsx_pcmdsd_process(e->channel[c],e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at,&n,
         e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m);
     if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT)
       return encoder_failure(e,status);
@@ -326,14 +354,32 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
     used=n;produced=m;rc=status;
     if (pair) ++c;
   }
-  if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
+  if ((uint64_t)produced>UINT64_MAX-e->encoded_frames || (owned && used>available))
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   if (!e->peak_only)
     for (frame=0;frame<produced;frame++) for (c=0;c<e->channels;c++)
       output[frame*e->channels+c]=e->bits[c*LSX_DSD_F64_ENCODE_OUTPUT+frame];
   e->source_frames+=used;e->encoded_frames+=produced;
+  if (owned) {
+    e->owned_at+=used;
+    if (e->owned_at==e->owned_frames) e->owned_frames=e->owned_at=0;
+  }
   *input_frames=used;*output_frames=produced;
   return rc;
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
+    const double *input, size_t *input_frames,
+    sox_sample_t *output, size_t *output_frames)
+{
+  return encode_process(e,input,input_frames,false,0,0,output,output_frames);
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *e,
+    const double *input, size_t *input_frames,uint64_t generation,size_t offset,
+    sox_sample_t *output, size_t *output_frames)
+{
+  return encode_process(e,input,input_frames,true,generation,offset,output,output_frames);
 }
 
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
@@ -346,6 +392,7 @@ sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
   capacity=*output_frames;*output_frames=0;
   if (e->error) return e->error;
   if (e->done) return SOX_DSD_DONE;
+  if (e->owned_frames) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   e->finishing=true; /* Latch EOF even when the caller has zero capacity. */
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
   if (!output) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
@@ -564,6 +611,7 @@ static sox_dsd_status_t transcode_enqueue(lsx_dsd_f64_transcode *t,
     return transcode_error(t,SOX_DSD_IO_ERROR);
   if (t->pcm_observer)
     t->pcm_observer(t->pcm_observer_opaque,t->fifo,frames,t->encoder.channels);
+  t->fifo_generation=t->encoder.source_frames;
   t->fifo_frames=frames;
   return SOX_DSD_OK;
 }
@@ -576,8 +624,9 @@ static sox_dsd_status_t transcode_drain(lsx_dsd_f64_transcode *t,
   size_t used=t->fifo_frames, made=*capacity;
   sox_dsd_status_t st;
   *produced=0;
-  st=lsx_dsd_f64_encode_process(&t->encoder,
-      t->fifo+t->fifo_at*t->encoder.channels,&used,bits,&made);
+  st=lsx_dsd_f64_encode_process_owned(&t->encoder,
+      t->fifo+t->fifo_at*t->encoder.channels,&used,
+      t->fifo_generation,t->fifo_at,bits,&made);
   if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT)
     return transcode_error(t,st);
   if (used>t->fifo_frames || made>*capacity || (!used && !made))

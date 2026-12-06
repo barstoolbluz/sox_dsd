@@ -71,6 +71,11 @@ typedef struct {
   uint32_t source_hz, native_hz;
   unsigned channels;
   uint64_t source_frames, encoded_frames;
+  /* Private runner-owned source generation. The encoder owns the retained
+   * planar copy, never a pointer into the caller's storage. Zero owned_frames
+   * means no live block. A generation is its first absolute source frame. */
+  uint64_t owned_generation;
+  size_t owned_frames, owned_at;
   bool finishing, done, peak_only;
   sox_dsd_status_t error;
 } lsx_dsd_f64_encoder;
@@ -85,6 +90,16 @@ sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *,
 sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
     const double *interleaved_pcm, size_t *input_frames,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
+/* Private owned source block: the runner retains exactly one immutable
+ * nonempty original offered group (<=256 frames) until every frame is used.
+ * generation is source_frames at the start of that group, not a pointer.
+ * offset and *input_frames describe its entire unconsumed suffix. On every
+ * call, including zero-consumption drains, the usual FP and count checks
+ * run before using the retained planar words. Borrowed calls always validate
+ * afresh and retire any cached view. This is not a public libSoX ABI. */
+sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
+    const double *, size_t *, uint64_t generation, size_t offset,
+    sox_sample_t *, size_t *);
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
 /* Run the identical frontend without one-bit generation, including EOF. */
@@ -115,6 +130,7 @@ typedef struct {
   lsx_dsd_f64_encoder encoder;
   double *decoded, *fifo;
   size_t fifo_capacity, fifo_at, fifo_frames;
+  uint64_t fifo_generation; /* source position at immutable FIFO admission */
   /* Optional read-only test observation at the exact PCM64 encoder input.
    * Normal CLI conversions leave the callback NULL and incur no I/O. */
   void (*pcm_observer)(void *, const double *, size_t, unsigned);

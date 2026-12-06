@@ -4652,11 +4652,12 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
       lsx_fail("native %s: source-rate binary64 replay read failed (%s)",
           kind,pcm_f64_status_name(read.status));return 0;
     }
+    const uint64_t generation=encoder->source_frames;
     while (consumed<read.produced_frames) {
       size_t taken=read.produced_frames-consumed;
       size_t made=LSX_DSD_F64_ENCODE_OUTPUT,n;
-      sox_dsd_status_t st=lsx_dsd_f64_encode_process(encoder,
-          pcm+consumed*encoder->channels,&taken,bits,&made);
+      sox_dsd_status_t st=lsx_dsd_f64_encode_process_owned(encoder,
+          pcm+consumed*encoder->channels,&taken,generation,consumed,bits,&made);
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native %s: replay DSP failed (%d)",kind,(int)st);
         dsd_f64_fail_detail(kind,encoder);return 0;
@@ -4983,11 +4984,12 @@ static int dsd_run_native_encode(void)
             read_result.produced_frames)!=PCM_F64_OK) {
       lsx_fail("native PCM-to-DSD: binary64 source spool write failed");goto done;
     }
+    const uint64_t generation=encoder.source_frames;
     while (consumed<read_result.produced_frames) {
       size_t taken=read_result.produced_frames-consumed;
       size_t produced=LSX_DSD_F64_ENCODE_OUTPUT;
-      sox_dsd_status_t status=lsx_dsd_f64_encode_process(&encoder,
-          converted+consumed*channels,&taken,bits,&produced);
+      sox_dsd_status_t status=lsx_dsd_f64_encode_process_owned(&encoder,
+          converted+consumed*channels,&taken,generation,consumed,bits,&produced);
       if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native PCM-to-DSD: composite failure (%d) at source frame %" PRIu64,
             (int)status,encoder.source_frames);
