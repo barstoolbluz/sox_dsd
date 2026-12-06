@@ -25,11 +25,13 @@ struct lsx_sdm12_stream {
   int8_t output[LSX_SDM12_BLOCK];
   size_t input_n, output_pos, output_n;
   unsigned requested, allocated, min_workers, max_workers;
+  unsigned pair_workers;
+  int pair_configured, pair_active;
   uint64_t calls;
   const char *allocation_reason, *call_reason, *shortfall_reason;
   int scalar, ended, error;
 #ifdef BEAM12_X86_BACKENDS
-  cpu_set_t mask;
+  cpu_set_t mask, pair_mask;
 #endif
 };
 
@@ -47,20 +49,32 @@ static int core_identity(int cpu, int *first)
   if (next!=1 || value<0 || value>=CPU_SETSIZE) return 0;
   *first=value; return 1;
 }
-static void allocate_cores(lsx_sdm12_stream *p,unsigned channel,unsigned channels)
+/* Enumerate from one creator mask, once per plan, with the same physical
+ * core representatives as the existing serial allocation. */
+static unsigned physical_cpus(int cpus[CPU_SETSIZE],const char **reason)
 {
-  cpu_set_t allowed, seen;
-  int cpus[CPU_SETSIZE]; unsigned n=0, per, i; int c, core;
-  CPU_ZERO(&p->mask); CPU_ZERO(&seen);
-  if (!p->requested) return;
-  if (p->scalar) {p->allocation_reason="forced scalar backend";return;}
+  cpu_set_t allowed,seen;
+  unsigned n=0;int c,core;
+  CPU_ZERO(&seen);
   if (sched_getaffinity(0,sizeof(allowed),&allowed)) {
-    p->allocation_reason="cannot read CPU affinity";return;
+    *reason="cannot read CPU affinity";return 0;
   }
   for (c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,&allowed)) {
-    if (!core_identity(c,&core)) {p->allocation_reason="unreadable physical-core topology (thread_siblings_list)";return;}
+    if (!core_identity(c,&core)) {
+      *reason="unreadable physical-core topology (thread_siblings_list)";return 0;
+    }
     if (!CPU_ISSET(core,&seen)) {CPU_SET(core,&seen);cpus[n++]=c;}
   }
+  return n;
+}
+static void allocate_cores(lsx_sdm12_stream *p,unsigned channel,unsigned channels)
+{
+  int cpus[CPU_SETSIZE];unsigned n,per,i;
+  CPU_ZERO(&p->mask);
+  if (!p->requested) return;
+  if (p->scalar) {p->allocation_reason="forced scalar backend";return;}
+  n=physical_cpus(cpus,&p->allocation_reason);
+  if (!n) return;
   per=n/channels;
   if (per<=p->requested) p->allocation_reason=channels>1 ?
     "creator-thread affinity permits too few physical cores per concurrent channel (possibly OpenMP binding)" :
@@ -93,6 +107,75 @@ int lsx_sdm12_stream_create(unsigned controller,unsigned workers,unsigned channe
   *out=p;return BEAM_OK;
 }
 void lsx_sdm12_stream_destroy(lsx_sdm12_stream *p) {free(p);}
+/* Opt in only after both native stereo streams have been created with
+ * their original serial allocation. The disjoint pair is an alternate
+ * call-scoped allocation; a refused team still uses the original masks.
+ * No worker is persistent: R16 creates and joins every worker within a
+ * synchronous encode() invocation. Neither mask owns a worker handle. */
+int lsx_sdm12_stream_prepare_pair(lsx_sdm12_stream *a,lsx_sdm12_stream *b)
+{
+#ifdef BEAM12_X86_BACKENDS
+  int cpus[CPU_SETSIZE];const char *reason=NULL;unsigned n,per,i;
+  if (!a || !b || a==b || !a->allocated || !b->allocated ||
+      a->requested!=b->requested || a->config!=b->config ||
+      a->pair_active || b->pair_active || a->pair_configured || b->pair_configured ||
+      a->state.samples || b->state.samples || a->input_n || b->input_n ||
+      a->ended || b->ended || a->error || b->error) return 0;
+  n=physical_cpus(cpus,&reason);
+  per=n/2;
+  if (per>a->requested+1) per=a->requested+1;
+  if (!per) return 0;
+  CPU_ZERO(&a->pair_mask);CPU_ZERO(&b->pair_mask);
+  for (i=0;i<per;++i) {
+    CPU_SET(cpus[i],&a->pair_mask);
+    CPU_SET(cpus[per+i],&b->pair_mask);
+  }
+  a->pair_workers=b->pair_workers=per-1;
+  a->pair_configured=b->pair_configured=1;
+  return 1;
+#else
+  (void)a;(void)b;return 0;
+#endif
+}
+int lsx_sdm12_stream_pair_ready(const lsx_sdm12_stream *p)
+{
+#ifdef BEAM12_X86_BACKENDS
+  cpu_set_t allowed,subset;
+  if (!p || !p->pair_configured || p->pair_active ||
+      sched_getaffinity(0,sizeof(allowed),&allowed)) return 0;
+  CPU_AND(&subset,&allowed,&p->pair_mask);
+  return CPU_EQUAL(&subset,&p->pair_mask);
+#else
+  (void)p;return 0;
+#endif
+}
+void lsx_sdm12_stream_pair_active(lsx_sdm12_stream *p,int active)
+{
+  if (p && p->pair_configured) p->pair_active=!!active;
+}
+/* All snapshots are taken at quiescent call boundaries. Worker-owned
+ * serial streams are still refused unless explicitly paired. The transient
+ * call scope is never captured; rollback runs after the team has joined. */
+size_t lsx_sdm12_stream_checkpoint_bytes(void)
+{return sizeof(lsx_sdm12_stream);}
+int lsx_sdm12_stream_checkpoint_safe(const lsx_sdm12_stream *p)
+{
+  return p && !p->pair_active && (!p->allocated || p->pair_configured);
+}
+int lsx_sdm12_stream_save(const lsx_sdm12_stream *p, lsx_sdm12_stream **backup)
+{
+    if (!backup || !lsx_sdm12_stream_checkpoint_safe(p)) return 0;
+    if (!*backup && !(*backup=malloc(sizeof(**backup)))) return 0;
+    memcpy(*backup,p,sizeof(*p));
+    return 1;
+}
+void lsx_sdm12_stream_restore(lsx_sdm12_stream *p, const lsx_sdm12_stream *backup)
+{
+    memcpy(p,backup,sizeof(*p));
+}
+size_t lsx_sdm12_stream_pending(const lsx_sdm12_stream *p)
+{return p && !p->error?p->output_n-p->output_pos:0;}
+
 size_t lsx_sdm12_stream_space(const lsx_sdm12_stream *p)
 {
   return p && !p->ended && !p->error ? sizeof(p->input)/sizeof(*p->input)-p->input_n:0;
@@ -130,30 +213,37 @@ static int encode(lsx_sdm12_stream *p,size_t commit,size_t *done,unsigned *worke
   p->call_reason=p->allocation_reason;
   if (p->scalar) return beam12_scalar_process(p->config,&p->state,p->input,available,commit,p->output,done);
 #ifdef BEAM12_X86_BACKENDS
-  if (p->allocated && commit>=4096) {
+  if ((p->allocated || p->pair_active) && commit>=4096) {
+    const cpu_set_t *mask=p->pair_active?&p->pair_mask:&p->mask;
+    unsigned allocated=p->pair_active?p->pair_workers:p->allocated;
+    const char *reason=p->pair_active?
+        (allocated<p->requested?"native stereo physical-core budget partitions speculative workers":NULL):
+        p->allocation_reason;
     cpu_set_t original,subset; int cancel;
     /* The actual effect thread may be narrower than the creator (e.g.
-     * OpenMP binding). Never expand that thread's allowed CPU mask. */
+     * OpenMP binding). Never expand that thread's allowed CPU mask. Pin a
+     * paired zero-worker kernel call as well, to its single assigned core. */
     p->call_reason="cannot disable thread cancellation for speculative call";
     if (!pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel)) {
       p->call_reason="cannot read effect-thread affinity";
       if (!sched_getaffinity(0,sizeof(original),&original)) {
-        CPU_AND(&subset,&original,&p->mask);
+        CPU_AND(&subset,&original,mask);
         p->call_reason="effect-thread affinity or OpenMP binding restricts allocated cores";
-        if (CPU_COUNT(&subset)>1 && !sched_setaffinity(0,sizeof(subset),&subset)) {
-          rc=beam12_process_speculative(p->config,&p->state,p->input,available,commit,p->output,done,p->allocated);
-          *workers=beam12_actual_workers;
-          p->call_reason=*workers<p->allocated ?
-              (CPU_COUNT(&subset)<(int)p->allocated+1 ?
-               "effect-thread affinity or OpenMP binding restricts allocated cores" :
-               "R16 scheduler ran fewer workers (thread creation or runtime resource limit)") :
-              p->allocation_reason;
-          if (sched_setaffinity(0,sizeof(original),&original)) rc=BEAM_ENV;
-          pthread_setcancelstate(cancel,NULL);
-          return rc;
-        }
-        if (CPU_COUNT(&subset)>1)
+        if (CPU_COUNT(&subset)>(allocated?1:0)) {
+          if (!sched_setaffinity(0,sizeof(subset),&subset)) {
+            rc=beam12_process_speculative(p->config,&p->state,p->input,available,commit,p->output,done,allocated);
+            *workers=beam12_actual_workers;
+            p->call_reason=*workers<allocated ?
+                (CPU_COUNT(&subset)<(int)allocated+1 ?
+                 "effect-thread affinity or OpenMP binding restricts allocated cores" :
+                 "R16 scheduler ran fewer workers (thread creation or runtime resource limit)") :
+                reason;
+            if (sched_setaffinity(0,sizeof(original),&original)) rc=BEAM_ENV;
+            pthread_setcancelstate(cancel,NULL);
+            return rc;
+          }
           p->call_reason="cannot set effect-thread CPU affinity";
+        }
       }
       pthread_setcancelstate(cancel,NULL);
     }

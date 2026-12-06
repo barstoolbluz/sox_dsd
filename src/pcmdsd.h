@@ -120,6 +120,18 @@ sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *, lsx_pcmdsd_report *);
 /* Diagnostic continuation snapshot. Pointers are cleared; the test harness
  * reconstructs opaque SRC/FIR history by deterministic replay, not reset. */
 sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
+/* Private W6A quiescent predictive rollback: independent FIFO anchor,
+ * caller-supplied allocation ceiling, no live worker pool. */
+typedef struct lsx_pcmdsd_predictive_checkpoint lsx_pcmdsd_predictive_checkpoint;
+int lsx_pcmdsd_predictive_safe(const lsx_pcmdsd *);
+int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint **,size_t);
+int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint *);
+size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *);
+void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *);
+size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *);
+int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *,lsx_pcmdsd *);
+int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *);
+void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *,int);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 /* R5 native diagnostic snapshot, not a public ABI. */
 sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);
