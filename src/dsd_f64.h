@@ -66,6 +66,9 @@ typedef struct lsx_pcmdsd lsx_pcmdsd;
 #define LSX_DSD_F64_ENCODE_OUTPUT 512u
 typedef struct {
   lsx_pcmdsd *channel[64];
+  struct lsx_dsd_f64_fast_batch *fast_batch;
+  uint64_t batch_calls,batch_worker_steps,batch_accepted_steps,batch_handbacks;
+  size_t batch_peak_checkpoint_bytes;
   double *planar;
   sox_sample_t *bits;
   uint32_t source_hz, native_hz;
@@ -100,6 +103,16 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
 sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
     const double *, size_t *, uint64_t generation, size_t offset,
     sox_sample_t *, size_t *);
+/* Experimental W6A direct stereo packed batch. Only the original logical
+ * call is publishable. Callback owns the sink, does not inspect live cores
+ * or retain the descriptor, and stops on any writer/cancellation refusal. */
+typedef enum {LSX_DSD_BATCH_DECLINED,LSX_DSD_BATCH_PROGRESS,
+  LSX_DSD_BATCH_DSP_ERROR,LSX_DSD_BATCH_STOP} lsx_dsd_f64_batch_result;
+typedef bool (*lsx_dsd_f64_batch_publish)(void *,const sox_dsd_packed_block_t *,size_t,size_t);
+int lsx_dsd_f64_enable_fast_batch(lsx_dsd_f64_encoder *);
+lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *,
+    const double *,size_t *,uint64_t generation,size_t offset,
+    lsx_dsd_f64_batch_publish,void *,sox_dsd_status_t *);
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
 /* Optional private packed result, borrowed until the next encoder call.

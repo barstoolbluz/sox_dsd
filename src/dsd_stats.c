@@ -46,6 +46,9 @@ struct lsx_dsd_report_context {
   encode_record *enc; size_t nencs;
   lsx_dsd_stats *effect_stat; /* most recent dsdstat; channels ordered */
   unsigned out_of_memory;
+  int frontend_present;
+  uint64_t fast_batches,fast_worker_steps,fast_accepted_steps,fast_handbacks;
+  size_t fast_peak_checkpoint_bytes;
   char *warnings[64]; size_t nwarnings, warnings_omitted;
   char *failure_reason; /* first emitted cause, not a later cleanup symptom */
   struct {
@@ -457,6 +460,15 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
   snprintf(r->kernel,sizeof(r->kernel),"%s",name?name:"unknown");
 }
 
+void lsx_dsd_report_note_fast_batch(uint64_t batches,uint64_t worker_steps,
+    uint64_t accepted,uint64_t handbacks,size_t peak_bytes)
+{
+  lsx_dsd_report_context *r=current_report;
+  if (!r) return;
+  r->frontend_present=1;r->fast_batches=batches;r->fast_worker_steps=worker_steps;
+  r->fast_accepted_steps=accepted;r->fast_handbacks=handbacks;r->fast_peak_checkpoint_bytes=peak_bytes;
+}
+
 /* Phase 07 records facts measured by the actual completed scan and replay.
  * The numerical stream and output path never consult this report. */
 void lsx_dsd_report_note_headroom(double peak,double gain,
@@ -728,7 +740,19 @@ void lsx_dsd_report_json(FILE *f,const lsx_dsd_report_context *r,
   for(i=0;r && i<r->ndecs;i++){if(i)fputc(',',f);json_dec(f,&r->dec[i]);}
   fputs("],\"encoder\":[",f);
   for(i=0;r && i<r->nencs;i++){if(i)fputc(',',f);json_enc(f,&r->enc[i]);}
-  fputs("],\"headroom_scan\":",f);
+  fputc(']',f);
+  if (r && r->frontend_present) {
+    fputs(",\"frontend_execution\":{\"mode\":",f);
+    jstr(f,r->fast_worker_steps?"complete-channel-batch":"serial");
+    fputs(",\"effective_team_size\":",f);jint(f,r->fast_worker_steps?2:1);
+    fputs(",\"batches\":",f);jint(f,r->fast_batches);
+    fputs(",\"worker_steps\":",f);jint(f,r->fast_worker_steps);
+    fputs(",\"accepted_dsp_steps\":",f);jint(f,r->fast_accepted_steps);
+    fputs(",\"handbacks\":",f);jint(f,r->fast_handbacks);
+    fputs(",\"peak_checkpoint_bytes\":",f);jint(f,r->fast_peak_checkpoint_bytes);
+    fputc('}',f);
+  }
+  fputs(",\"headroom_scan\":",f);
   if (r && r->headroom.present) {
     fputs("{\"method\":\"source-rate-interleaved-binary64-two-pass\",",f);
     fputs("\"measured_scaled_peak\":",f);jnumber(f,r->headroom.peak);

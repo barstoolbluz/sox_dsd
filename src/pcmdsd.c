@@ -971,6 +971,89 @@ sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *p,lsx_r5_state *s)
   if (!p || !s || !p->profile->sdm256_r5) return SOX_DSD_BAD_ARGUMENT;
   *s=p->sdm256.state;return SOX_DSD_OK;
 }
+/* R11 complete-channel snapshot, narrowed to controllers with inline
+ * mutable state. The pointers in saved refer only to this quiescent core's
+ * SRCs, ring or immutable plans; never copy a live predictive pool. */
+struct lsx_pcmdsd_fast_checkpoint {
+  const lsx_pcmdsd *owner;
+  lsx_pcmdsd saved;
+  lsx_rate_f64_checkpoint *source,*interpolator;
+  int valid;
+  double ring[];
+};
+int lsx_pcmdsd_fast_batch_supported(const lsx_pcmdsd *p)
+{
+  const lsx_pcmdsd_profile *q;
+  if (!p || p->observer || p->admitted || p->peak_only || p->sdm7 || p->sdm12)
+    return 0;
+  q=p->profile;
+  return (q->native_hz==2822400u && (q->sdm10 ||
+          (q->resonator && !strcmp(q->id,LSX_DSD_V3_DSD64_ID)))) ||
+      (q->native_hz==5644800u && q->resonator && !strcmp(q->id,LSX_DSD_V3_DSD128_ID)) ||
+      (q->native_hz==11289600u && q->sdm256_r5 && !strcmp(q->id,LSX_DSD_R5_DSD256_ID));
+}
+size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *b)
+{
+  size_t n,a,c;
+  if (!b) return 0;
+  n=sizeof(*b)+2*b->owner->profile->taps*sizeof(double);
+  a=lsx_rate_f64_checkpoint_bytes(b->source);c=lsx_rate_f64_checkpoint_bytes(b->interpolator);
+  return a>SIZE_MAX-n || c>SIZE_MAX-n-a ? SIZE_MAX : n+a+c;
+}
+void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *b)
+{
+  if (!b) return;
+  lsx_rate_f64_checkpoint_destroy(b->source);
+  lsx_rate_f64_checkpoint_destroy(b->interpolator);free(b);
+}
+int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
+    const lsx_pcmdsd_fast_checkpoint *previous,size_t byte_limit)
+{
+  lsx_pcmdsd_fast_checkpoint *b;
+  size_t n,a,c,ring_bytes;
+  if (!out || !lsx_pcmdsd_fast_batch_supported(p)) return 0;
+  b=*out;
+  if ((b && b->owner!=p) || (previous && (previous==b || previous->owner!=p || !previous->valid))) return 0;
+  ring_bytes=2*p->profile->taps*sizeof(double);n=sizeof(*b)+ring_bytes;
+  a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,previous?previous->source:NULL);
+  c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,previous?previous->interpolator:NULL);
+  if (n>byte_limit || a>byte_limit-n || c>byte_limit-n-a) return 0;
+  if (!b) {
+    b=calloc(1,n);if (!b) return 0;
+    b->owner=p;*out=b;
+  }
+  b->valid=0;
+  if (!lsx_rate_f64_save_after(p->source,&b->source,previous?previous->source:NULL) ||
+      !lsx_rate_f64_save_after(p->interpolator,&b->interpolator,previous?previous->interpolator:NULL)) return 0;
+  b->saved=*p;memcpy(b->ring,p->ring,ring_bytes);b->valid=1;
+  return 1;
+}
+int lsx_pcmdsd_fast_restore(lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint *b)
+{
+  if (!p || !b || !b->valid || b->owner!=p ||
+      !lsx_rate_f64_restore_ready(p->source,b->source) ||
+      !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
+  *p=b->saved;
+  memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
+  lsx_rate_f64_restore(p->source,b->source);
+  lsx_rate_f64_restore(p->interpolator,b->interpolator);b->valid=0;return 1;
+}
+
+/* Private read-only qualification witness: all numerical controller state
+ * for these inline families, without opaque plan or monitor pointers. */
+size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
+{
+  const void *state;size_t n;
+  if (!lsx_pcmdsd_fast_batch_supported(p)) return 0;
+  if (p->profile->sdm10) {state=&p->sdm10;n=sizeof(p->sdm10);}
+  else if (p->profile->sdm256_r5) {state=&p->sdm256.state;n=sizeof(p->sdm256.state);}
+  else if (p->profile->native_hz==2822400u) {state=&p->resonator.u.dsd64;n=sizeof(p->resonator.u.dsd64);}
+  else {state=&p->resonator.u.dsd128;n=sizeof(p->resonator.u.dsd128);}
+  if (out && capacity>=n) memcpy(out,state,n);
+  else if (out) return 0;
+  return n;
+}
+
 void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
 {
   if (!p) return;

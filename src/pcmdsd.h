@@ -120,6 +120,15 @@ sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *, lsx_pcmdsd_report *);
 /* Diagnostic continuation snapshot. Pointers are cleared; the test harness
  * reconstructs opaque SRC/FIR history by deterministic replay, not reset. */
 sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
+/* W6A independent inline-state stereo batch. Quiescent save/restore only. */
+typedef struct lsx_pcmdsd_fast_checkpoint lsx_pcmdsd_fast_checkpoint;
+int lsx_pcmdsd_fast_batch_supported(const lsx_pcmdsd *);
+int lsx_pcmdsd_fast_save(const lsx_pcmdsd *,lsx_pcmdsd_fast_checkpoint **,
+    const lsx_pcmdsd_fast_checkpoint *,size_t byte_limit);
+int lsx_pcmdsd_fast_restore(lsx_pcmdsd *,lsx_pcmdsd_fast_checkpoint *);
+size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *);
+size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *,void *,size_t);
+void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 /* R5 native diagnostic snapshot, not a public ABI. */
 sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);

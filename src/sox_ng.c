@@ -4631,6 +4631,34 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
   }
 }
 
+/* One callback per accepted original call; no access to live cores. */
+struct dsd_fast_sink {uint64_t *written;const char *kind;int replay;};
+static bool dsd_fast_publish(void *opaque,const sox_dsd_packed_block_t *packed,
+    size_t made,size_t taken)
+{
+  struct dsd_fast_sink *sink=opaque;
+  if (made) {
+    size_t n=lsx_dsd_write_packed(ofile->ft,packed);
+    if (n!=made*packed->channels || made>UINT64_MAX-*sink->written) {
+      if (sink->replay) lsx_fail("native %s: replay output write failed",sink->kind);
+      else lsx_fail("native PCM-to-DSD: short/failed physical bit write (%zu/%zu)",n,made*packed->channels);
+      return false;
+    }
+    *sink->written+=made;output_samples+=made;
+  }
+  if (!taken && !made) {
+    if (sink->replay) lsx_fail("native %s: replay encoder stalled",sink->kind);
+    else lsx_fail("native PCM-to-DSD: composite made no progress with pending input");
+    return false;
+  }
+  if (user_abort || user_skip) {
+    if (sink->replay) lsx_fail("native %s: cancelled after replay write",sink->kind);
+    else lsx_fail("native PCM-to-DSD: conversion cancelled after commit");
+    return false;
+  }
+  return true;
+}
+
 static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     lsx_dsd_f64_encoder *encoder,double *pcm,sox_sample_t *bits,
     uint64_t *written,const char *kind)
@@ -4661,6 +4689,20 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     while (consumed<read.produced_frames) {
       size_t taken=read.produced_frames-consumed;
       size_t made=LSX_DSD_F64_ENCODE_OUTPUT,n;
+      if (use_packed && encoder->fast_batch) {
+        struct dsd_fast_sink sink={written,kind,1};sox_dsd_status_t error=SOX_DSD_OK;
+        lsx_dsd_f64_batch_result batch=lsx_dsd_f64_encode_batch(encoder,
+            pcm+consumed*encoder->channels,&taken,generation,consumed,dsd_fast_publish,&sink,&error);
+        if (batch!=LSX_DSD_BATCH_DECLINED) {
+          consumed+=taken;
+          if (batch==LSX_DSD_BATCH_DSP_ERROR) {
+            lsx_fail("native %s: replay DSP failed (%d)",kind,(int)error);
+            dsd_f64_fail_detail(kind,encoder);return 0;
+          }
+          if (batch==LSX_DSD_BATCH_STOP) return 0;
+          continue;
+        }
+      }
       sox_dsd_status_t st=use_packed?lsx_dsd_f64_encode_process_owned_packed(encoder,
           pcm+consumed*encoder->channels,&taken,generation,consumed,&packed,&made):
           lsx_dsd_f64_encode_process_owned(encoder,
@@ -4963,6 +5005,9 @@ static int dsd_run_native_encode(void)
   }
   use_packed=!auto_headroom && lsx_dsd_packed_write_supported(ofile->ft) &&
       lsx_dsd_f64_encode_packed_supported(&encoder);
+  /* Explicit experimental two-core comparison only. Unknown-length and
+   * unsupported inputs remain on the existing serial coordinator. */
+  if (use_packed && format.length_known) lsx_dsd_f64_enable_fast_batch(&encoder);
   if (show_progress==sox_option_default)show_progress=sox_option_no;
   if (show_progress)input_wide_samples=format.length_known?format.total_frames:0;
   setsig(SIGTERM,sigint);setsig(SIGINT,sigint);
@@ -5002,6 +5047,21 @@ static int dsd_run_native_encode(void)
     while (consumed<read_result.produced_frames) {
       size_t taken=read_result.produced_frames-consumed;
       size_t produced=LSX_DSD_F64_ENCODE_OUTPUT;
+      if (use_packed && encoder.fast_batch) {
+        struct dsd_fast_sink sink={&committed,"PCM-to-DSD",0};sox_dsd_status_t error=SOX_DSD_OK;
+        lsx_dsd_f64_batch_result batch=lsx_dsd_f64_encode_batch(&encoder,
+            converted+consumed*channels,&taken,generation,consumed,dsd_fast_publish,&sink,&error);
+        if (batch!=LSX_DSD_BATCH_DECLINED) {
+          consumed+=taken;
+          if (batch==LSX_DSD_BATCH_DSP_ERROR) {
+            lsx_fail("native PCM-to-DSD: composite failure (%d) at source frame %" PRIu64,
+                (int)error,encoder.source_frames);
+            dsd_f64_fail_detail("PCM-to-DSD",&encoder);goto done;
+          }
+          if (batch==LSX_DSD_BATCH_STOP) goto done;
+          continue;
+        }
+      }
       sox_dsd_status_t status=use_packed?lsx_dsd_f64_encode_process_owned_packed(&encoder,
           converted+consumed*channels,&taken,generation,consumed,&packed,&produced):
           lsx_dsd_f64_encode_process_owned(&encoder,
@@ -5151,6 +5211,8 @@ static int dsd_run_native_encode(void)
     lsx_dsd_report_note_headroom(measured_peak,headroom,spool.frames,scanned,
         source_hz,channels,scan_profile,scan_backend,
         dsd_p07_seconds(&scan_started,&scan_finished),-1.);
+    if (format.length_known && lsx_dsd_packed_write_supported(ofile->ft))
+      lsx_dsd_f64_enable_fast_batch(&encoder);
     if (!dsd_p07_replay(&spool,&encoder,converted,bits,&committed,"PCM encode") ||
         committed!=expected)goto done;
     gettimeofday(&replay_finished,NULL);
@@ -5166,6 +5228,8 @@ static int dsd_run_native_encode(void)
     fprintf(stderr,"\rNative DSD64/128: 100%%, %" PRIu64 " DSD frames\n",committed);
   finished=1;rc=SOX_EOF;
 done:
+  lsx_dsd_report_note_fast_batch(encoder.batch_calls,encoder.batch_worker_steps,
+      encoder.batch_accepted_steps,encoder.batch_handbacks,encoder.batch_peak_checkpoint_bytes);
   /* The report records each certified kernel's actual admitted peak, clipped
    * native count, recovery counters and failure, even after partial output. */
   for (i=0;i<encoder.channels;i++) {
