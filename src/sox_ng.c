@@ -4472,7 +4472,7 @@ typedef enum {Full, Type, Rate, Channels, Samples, Duration, Duration_secs,
 
 static int soxi1(soxi_t const * type, char const * filename)
 {
-  sox_format_t * ft = sox_open_read(filename, NULL, NULL, NULL);
+  sox_format_t * ft = lsx_open_read_info(filename);
   double secs;
   uint64_t ws;
   char const * text = NULL;

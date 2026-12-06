@@ -1030,7 +1030,8 @@ static sox_format_t * open_read(
     size_t                     buffer_size UNUSED,
     sox_signalinfo_t   const * signal,
     sox_encodinginfo_t const * encoding,
-    char               const * filetype)
+    char               const * filetype,
+    sox_bool                   info_only UNUSED)
 {
   sox_format_t * ft = lsx_calloc(1, sizeof(*ft));
   sox_format_handler_t const * handler;
@@ -1138,6 +1139,10 @@ static sox_format_t * open_read(
     lsx_set_signal_defaults(ft);
 
   ft->priv = lsx_calloc(1, ft->handler.priv_size);
+#if USING_FFMPEG
+  if (info_only && ft->handler.startread == lsx_ffmpeg_startread)
+    ft->handler.startread = lsx_ffmpeg_startread_info;
+#endif
   /* Read and write starters can change their formats. */
   if (ft->handler.startread && (*ft->handler.startread)(ft) != SOX_SUCCESS) {
     lsx_fail("can't open input %s `%s': %s", type, ft->filename, ft->sox_errstr);
@@ -1185,7 +1190,12 @@ sox_format_t * sox_open_read(
     sox_encodinginfo_t const * encoding,
     char               const * filetype)
 {
-  return open_read(path, NULL, (size_t)0, signal, encoding, filetype);
+  return open_read(path, NULL, (size_t)0, signal, encoding, filetype, sox_false);
+}
+
+sox_format_t * lsx_open_read_info(char const *path)
+{
+  return open_read(path, NULL, (size_t)0, NULL, NULL, NULL, sox_true);
 }
 
 sox_format_t * sox_open_mem_read(
@@ -1196,7 +1206,7 @@ sox_format_t * sox_open_mem_read(
     char               const * filetype)
 {
   if (!buffer || !buffer_size) return NULL;
-  return open_read("", buffer, buffer_size, signal,encoding,filetype);
+  return open_read("", buffer, buffer_size, signal,encoding,filetype, sox_false);
 }
 
 sox_bool sox_format_supports_encoding(

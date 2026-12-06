@@ -30,8 +30,9 @@ extern sox_format_handler_t const * lsx_au_format_fn(void);
 /*
  * Open file with ffmpeg
  */
-static int startread_ffmpeg(sox_format_t * ft)
+static int startread_ffmpeg(sox_format_t * ft, sox_bool info_only)
 {
+  FILE *source = ft->fp, *decoder;
   char *command_argv[] = {
     "ffmpeg",
     "-loglevel", "quiet",
@@ -39,12 +40,20 @@ static int startread_ffmpeg(sox_format_t * ft)
     "-strict", "-2",
     "-i", NULL,
     "-f", "au",
-    "-",
-    NULL
+    NULL, NULL, NULL, NULL
   };
 #define filename_index 7   /* the NULL after "-i" */
+  unsigned output_index = 10;
 
   command_argv[filename_index] = ft->filename;
+  /* Information queries need the AU header, not the complete decode.
+   * Let FFmpeg finish normally after one audio frame, so we can check
+   * its real exit status without inducing a broken output pipe. */
+  if (info_only) {
+    command_argv[output_index++] = "-frames:a";
+    command_argv[output_index++] = "1";
+  }
+  command_argv[output_index] = "-";
 
   /* If the input is stdin, sox may already have read 256 bytes from it
    * for autodetection so we have to lauch something that feeds ffmpeg
@@ -98,13 +107,51 @@ static int startread_ffmpeg(sox_format_t * ft)
 #endif
   }
 
-  ft->fp = lsx_popen(command_argv, 'r', filename_index);
-  if (ft->fp == NULL) {
-    lsx_fail("could not create a pipe for ffmpeg");
+  decoder = lsx_popen(command_argv, 'r', filename_index);
+  if (!decoder) {
+    lsx_fail_errno(ft, errno, "could not create a pipe for ffmpeg");
     return SOX_EOF;
   }
 
+  /* FFmpeg has its own input and produces a new, nonseekable AU stream.
+   * The probing stream and any replayed probe bytes belong to the old
+   * input, not to the decoder's output. Keep stdin owned by the caller. */
+  ft->fp = decoder;
+  ft->seekable = sox_false;
+  ft->tell_off = 0;
+  ft->data_start = 0;
+  lsx_discard_pending(ft);
+  if (source && source != stdin) {
+    int status;
+    /* A URL was opened only to probe its format; FFmpeg opens it again.
+     * Abandon the redundant downloader, rather than wait for all its data. */
+    if (ft->io_type == lsx_io_url) lsx_abort_child_pipe(source);
+    status = lsx_close_pipe_or_file(source, ft->io_type == lsx_io_pipe);
+    if (status == -1) {
+      lsx_fail_errno(ft, errno, "could not close ffmpeg probing stream");
+      return SOX_EOF;
+    }
+  }
+  ft->io_type = lsx_io_pipe;
   return lsx_au_format_fn()->startread(ft);
+}
+
+int lsx_ffmpeg_startread(sox_format_t *ft)
+{
+  return startread_ffmpeg(ft, sox_false);
+}
+
+int lsx_ffmpeg_startread_info(sox_format_t *ft)
+{
+  if (startread_ffmpeg(ft, sox_true) != SOX_SUCCESS)
+    return SOX_EOF;
+  /* The bounded output must reach EOF, and the child must exit successfully.
+   * Do this before returning any metadata to the information command. */
+  if (lsx_finalize_child_read(ft) != SOX_SUCCESS) {
+    lsx_fail_errno(ft, SOX_EOF, "ffmpeg information query failed");
+    return SOX_EOF;
+  }
+  return SOX_SUCCESS;
 }
 
 LSX_FORMAT_HANDLER(ffmpeg)
@@ -131,7 +178,7 @@ LSX_FORMAT_HANDLER(ffmpeg)
   handler = *lsx_au_format_fn();
   handler.description = "Pseudo format to use ffmpeg";
   handler.names = names;
-  handler.startread = startread_ffmpeg;
+  handler.startread = lsx_ffmpeg_startread;
   handler.write_formats = NULL;
   handler.startwrite = NULL;
   handler.write = NULL;

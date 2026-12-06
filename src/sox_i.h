@@ -239,6 +239,13 @@ sox_format_handler_t const * lsx_##name##_format_fn(void); \
 sox_format_handler_t const * lsx_##name##_format_fn(void)
 #define div_bits(size, bits) ((uint64_t)(size) * 8 / bits)
 
+/* Metadata-only open for the CLI; ordinary public readers remain streaming. */
+sox_format_t *lsx_open_read_info(char const *path);
+#if USING_FFMPEG
+int lsx_ffmpeg_startread(sox_format_t *ft);
+int lsx_ffmpeg_startread_info(sox_format_t *ft);
+#endif
+
 /* Raw I/O */
 int lsx_rawstartread(sox_format_t * ft);
 size_t lsx_rawread(sox_format_t * ft, sox_sample_t *buf, size_t nsamp);
