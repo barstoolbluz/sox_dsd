@@ -33,6 +33,7 @@ EXTRA_DIST = sox.txt soxi.txt soxeffect_ng.txt soxformat_ng.txt libsox_ng.txt \
   config.guess config.sub sox_ng.pc.in sox_dsd.mk COPYING AUTHORS INSTALL README.win32 \
   scripts/batch-example.bat README.md RULES.md RULES-issues.md RULES-wiki.md \
   docs/UPSTREAM.md tests/sync/test_url_process.py tests/sync/test_p10_path.py \
+  tests/sync/test_act_ffmpeg.py \
   tests/sync/test_p16_p18_path.py tests/sync/test_waveaudio_teardown.py README.sh \
   FEATURES.in test/* issues $(wildcard wiki/*) tests/rename_smoke.sh \
   tests/dsd/checks/test_cli_usability.py tests/dsd/checks/test_loud_encode.py \
@@ -818,9 +819,13 @@ EXTRA_DIST += tests/dsd/native/test_p18.c tests/dsd/checks/test_p18.py \
   tests/dsd/fixtures/p18/p18-dop-45158400-2-33.pcm24le
 
 # Scoped upstream-sync lifecycle regressions; no external network or fixtures.
-.PHONY: check-sync-url check-sync-p10 check-sync
+.PHONY: check-sync-url check-sync-act check-sync-p10 check-sync
 check-sync-url: all
 	python3 $(srcdir)/tests/sync/test_url_process.py --sox $(abs_builddir)/src/sox$(EXEEXT)
+
+check-sync-act: all
+	python3 $(srcdir)/tests/sync/test_act_ffmpeg.py --sox $(abs_builddir)/src/sox$(EXEEXT) \
+	  --libsox $(abs_builddir)/src/.libs/libsox_ng.so
 
 check-sync-p10: all
 	$(MAKE) -C test dsd_test_p10$(EXEEXT) dsd_test_io$(EXEEXT)
@@ -833,7 +838,7 @@ check-sync-p16-p18: all
 check-sync-waveaudio:
 	python3 $(srcdir)/tests/sync/test_waveaudio_teardown.py --source $(abs_srcdir)
 
-check-sync: check-sync-url check-sync-p10 check-sync-p16-p18 check-sync-waveaudio
+check-sync: check-sync-url check-sync-act check-sync-p10 check-sync-p16-p18 check-sync-waveaudio
 
 # Register-resident SDM qualification and independent original scalar oracle.
 EXTRA_DIST += docs/dsd/SDM_REGISTER_PROOF.md \
