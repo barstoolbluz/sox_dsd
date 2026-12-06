@@ -27,6 +27,7 @@
 #include "dsd.h"
 #include "dsd_coremath_gain.h"
 #include "dsd_f64_decode.h"
+#include "dsd_packed.h"
 #include "pcmdsd.h"
 #include "dsd_sdm7.h"
 #include "sdm.h"
@@ -4636,9 +4637,13 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
 {
   struct timeval progress_then={0};
   uint64_t expected;
+  sox_dsd_packed_block_t packed;
+  int use_packed;
   if (!spool || !encoder || !pcm || !bits || !written || !ofile->ft ||
       !spool->sealed || spool->channels!=encoder->channels ||
       spool->source_hz!=encoder->source_hz || *written)return 0;
+  use_packed=lsx_dsd_packed_write_supported(ofile->ft) &&
+      lsx_dsd_f64_encode_packed_supported(encoder);
   DSD_P08_TEST_STAGE("replay");
   for (;;) {
     pcm_f64_progress read;
@@ -4656,14 +4661,17 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     while (consumed<read.produced_frames) {
       size_t taken=read.produced_frames-consumed;
       size_t made=LSX_DSD_F64_ENCODE_OUTPUT,n;
-      sox_dsd_status_t st=lsx_dsd_f64_encode_process_owned(encoder,
+      sox_dsd_status_t st=use_packed?lsx_dsd_f64_encode_process_owned_packed(encoder,
+          pcm+consumed*encoder->channels,&taken,generation,consumed,&packed,&made):
+          lsx_dsd_f64_encode_process_owned(encoder,
           pcm+consumed*encoder->channels,&taken,generation,consumed,bits,&made);
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native %s: replay DSP failed (%d)",kind,(int)st);
         dsd_f64_fail_detail(kind,encoder);return 0;
       }
       if (made) {
-        n=sox_write(ofile->ft,bits,made*encoder->channels);
+        n=use_packed?lsx_dsd_write_packed(ofile->ft,&packed):
+          sox_write(ofile->ft,bits,made*encoder->channels);
         if (n!=made*encoder->channels || made>UINT64_MAX-*written) {
           lsx_fail("native %s: replay output write failed",kind);return 0;
         }
@@ -4694,13 +4702,15 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     if (user_abort || user_skip) {
       lsx_fail("native %s: cancelled during replay EOF drain",kind);return 0;
     }
-    st=lsx_dsd_f64_encode_finish(encoder,bits,&made);
+    st=use_packed?lsx_dsd_f64_encode_finish_packed(encoder,&packed,&made):
+        lsx_dsd_f64_encode_finish(encoder,bits,&made);
     if (st!=SOX_DSD_DONE && st!=SOX_DSD_NEED_OUTPUT) {
       lsx_fail("native %s: replay EOF drain failed (%d)",kind,(int)st);
       dsd_f64_fail_detail(kind,encoder);return 0;
     }
     if (made) {
-      n=sox_write(ofile->ft,bits,made*encoder->channels);
+      n=use_packed?lsx_dsd_write_packed(ofile->ft,&packed):
+          sox_write(ofile->ft,bits,made*encoder->channels);
       if (n!=made*encoder->channels || made>UINT64_MAX-*written) {
         lsx_fail("native %s: final output write failed",kind);return 0;
       }
@@ -4796,6 +4806,8 @@ static int dsd_run_native_encode(void)
   sox_dsd_layout_t *layout=NULL;
   double *input=NULL,*converted=NULL,*factors=NULL;
   sox_sample_t *bits=NULL;
+  sox_dsd_packed_block_t packed;
+  int use_packed=0;
   size_t capacity=LSX_DSD_F64_ENCODE_INPUT,words,bytes,bit_words,bit_bytes;
   size_t factor_count=0,max_factors,i;
   unsigned channels,map[64],composed[64];
@@ -4949,6 +4961,8 @@ static int dsd_run_native_encode(void)
     dsd_report_observe_output(ofile->ft);
     report_file_info(ofile);
   }
+  use_packed=!auto_headroom && lsx_dsd_packed_write_supported(ofile->ft) &&
+      lsx_dsd_f64_encode_packed_supported(&encoder);
   if (show_progress==sox_option_default)show_progress=sox_option_no;
   if (show_progress)input_wide_samples=format.length_known?format.total_frames:0;
   setsig(SIGTERM,sigint);setsig(SIGINT,sigint);
@@ -4988,7 +5002,9 @@ static int dsd_run_native_encode(void)
     while (consumed<read_result.produced_frames) {
       size_t taken=read_result.produced_frames-consumed;
       size_t produced=LSX_DSD_F64_ENCODE_OUTPUT;
-      sox_dsd_status_t status=lsx_dsd_f64_encode_process_owned(&encoder,
+      sox_dsd_status_t status=use_packed?lsx_dsd_f64_encode_process_owned_packed(&encoder,
+          converted+consumed*channels,&taken,generation,consumed,&packed,&produced):
+          lsx_dsd_f64_encode_process_owned(&encoder,
           converted+consumed*channels,&taken,generation,consumed,bits,&produced);
       if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native PCM-to-DSD: composite failure (%d) at source frame %" PRIu64,
@@ -5001,7 +5017,8 @@ static int dsd_run_native_encode(void)
           if (produced>UINT64_MAX-scanned)goto done;
           scanned+=produced;
         } else {
-          size_t n=sox_write(ofile->ft,bits,produced*channels);
+          size_t n=use_packed?lsx_dsd_write_packed(ofile->ft,&packed):
+              sox_write(ofile->ft,bits,produced*channels);
           if (n!=produced*channels || produced>UINT64_MAX-committed) {
             lsx_fail("native PCM-to-DSD: short/failed physical bit write (%zu/%zu)",
                 n,produced*channels);goto done;
@@ -5046,7 +5063,8 @@ static int dsd_run_native_encode(void)
     if (user_abort || user_skip) {
       lsx_fail("native PCM-to-DSD: cancellation during final interpolation");goto done;
     }
-    status=lsx_dsd_f64_encode_finish(&encoder,bits,&produced);
+    status=use_packed?lsx_dsd_f64_encode_finish_packed(&encoder,&packed,&produced):
+        lsx_dsd_f64_encode_finish(&encoder,bits,&produced);
     if (status!=SOX_DSD_NEED_OUTPUT && status!=SOX_DSD_DONE) {
       lsx_fail("native PCM-to-DSD: composite finish failure (%d)",(int)status);
       dsd_f64_fail_detail("PCM-to-DSD",&encoder);
@@ -5057,7 +5075,8 @@ static int dsd_run_native_encode(void)
         if (produced>UINT64_MAX-scanned)goto done;
         scanned+=produced;
       } else {
-        size_t n=sox_write(ofile->ft,bits,produced*channels);
+        size_t n=use_packed?lsx_dsd_write_packed(ofile->ft,&packed):
+              sox_write(ofile->ft,bits,produced*channels);
         if (n!=produced*channels || produced>UINT64_MAX-committed) {
             lsx_fail("native PCM-to-DSD: short final bit write (%zu/%zu)",
                 n,produced*channels);goto done;

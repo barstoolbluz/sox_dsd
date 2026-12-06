@@ -102,6 +102,14 @@ sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
     sox_sample_t *, size_t *);
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
+/* Optional private packed result, borrowed until the next encoder call.
+ * Non-success never exposes a descriptor, including late EOF count failure
+ * with a nonzero internal output count. The caller checks status first. */
+int lsx_dsd_f64_encode_packed_supported(const lsx_dsd_f64_encoder *);
+sox_dsd_status_t lsx_dsd_f64_encode_process_owned_packed(lsx_dsd_f64_encoder *,
+    const double *,size_t *,uint64_t,size_t,sox_dsd_packed_block_t *,size_t *);
+sox_dsd_status_t lsx_dsd_f64_encode_finish_packed(lsx_dsd_f64_encoder *,
+    sox_dsd_packed_block_t *,size_t *);
 /* Run the identical frontend without one-bit generation, including EOF. */
 sox_dsd_status_t lsx_dsd_f64_encode_scan_begin(lsx_dsd_f64_encoder *);
 sox_dsd_status_t lsx_dsd_f64_encode_scan_peak(const lsx_dsd_f64_encoder *,double *);

@@ -281,21 +281,47 @@ static sox_dsd_status_t encoder_failure(lsx_dsd_f64_encoder *e,
   return e->error;
 }
 
+#define ENCODE_PACKED_STRIDE ((LSX_DSD_F64_ENCODE_OUTPUT+7u)/8u)
+
+int lsx_dsd_f64_encode_packed_supported(const lsx_dsd_f64_encoder *e)
+{
+  unsigned c;
+  if (!e || !e->channels || e->peak_only) return 0;
+  for (c=0;c<e->channels;++c)
+    if (!lsx_pcmdsd_packed_supported(e->channel[c])) return 0;
+  return 1;
+}
+
+/* The same bounded scratch allocation is used as bytes or sign words, never
+ * both in one call. Only a successful enclosing encoder result exposes it. */
+static void publish_packed(const lsx_dsd_f64_encoder *e,
+    sox_dsd_packed_block_t *b,size_t frames)
+{
+  if (!b || !frames) return;
+  b->data=(const uint8_t *)e->bits;
+  b->bytes=e->channels*ENCODE_PACKED_STRIDE;
+  b->frames=frames;b->channels=e->channels;
+  b->channel_stride=ENCODE_PACKED_STRIDE;b->byte_stride=1;
+  b->bit_order=SOX_DSD_PACKED_MSB;b->last_valid_bits=(unsigned)((frames-1)%8+1);
+}
+
 static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     const double *input, size_t *input_frames, bool owned,
     uint64_t generation, size_t offset,
-    sox_sample_t *output, size_t *output_frames)
+    sox_sample_t *output, sox_dsd_packed_block_t *packed,size_t *output_frames)
 {
   size_t available, capacity, used=0, produced=0, frame, c, at=0;
   bool retain=false;
   sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
   if (!e || !input_frames || !output_frames) return SOX_DSD_BAD_ARGUMENT;
   available=*input_frames;capacity=*output_frames;
+  if (packed) sox_dsd_packed_block_init(packed);
   *input_frames=*output_frames=0;
   if (e->error) return e->error;
   if (e->finishing || e->done) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
-  if (!output || (available && !input))
+  if ((!output && !packed) || (available && !input) ||
+      (packed && !lsx_dsd_f64_encode_packed_supported(e)))
     return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
@@ -341,12 +367,19 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
-    sox_dsd_status_t status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
-        e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at,
-        e->planar+(c+1)*LSX_DSD_F64_ENCODE_INPUT+at,&n,
-        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0):
-        lsx_pcmdsd_process(e->channel[c],e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at,&n,
-        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m);
+    sox_dsd_status_t status;
+    const double *in=e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at;
+    if (packed) {
+      uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
+      status=pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],
+          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,out,&m,0):
+          lsx_pcmdsd_pump_packed(e->channel[c],in,&n,out,&m,0);
+    } else {
+      status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
+          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,
+          e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0):
+          lsx_pcmdsd_process(e->channel[c],in,&n,e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m);
+    }
     if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT)
       return encoder_failure(e,status);
     if (c && (n!=used || m!=produced))
@@ -356,7 +389,7 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
   }
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames || (owned && used>available))
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-  if (!e->peak_only)
+  if (!packed && !e->peak_only)
     for (frame=0;frame<produced;frame++) for (c=0;c<e->channels;c++)
       output[frame*e->channels+c]=e->bits[c*LSX_DSD_F64_ENCODE_OUTPUT+frame];
   e->source_frames+=used;e->encoded_frames+=produced;
@@ -365,6 +398,7 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     if (e->owned_at==e->owned_frames) e->owned_frames=e->owned_at=0;
   }
   *input_frames=used;*output_frames=produced;
+  publish_packed(e,packed,produced);
   return rc;
 }
 
@@ -372,39 +406,56 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *e,
     const double *input, size_t *input_frames,
     sox_sample_t *output, size_t *output_frames)
 {
-  return encode_process(e,input,input_frames,false,0,0,output,output_frames);
+  return encode_process(e,input,input_frames,false,0,0,output,NULL,output_frames);
 }
 
 sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *e,
     const double *input, size_t *input_frames,uint64_t generation,size_t offset,
     sox_sample_t *output, size_t *output_frames)
 {
-  return encode_process(e,input,input_frames,true,generation,offset,output,output_frames);
+  return encode_process(e,input,input_frames,true,generation,offset,output,NULL,output_frames);
 }
 
-sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
-    sox_sample_t *output, size_t *output_frames)
+sox_dsd_status_t lsx_dsd_f64_encode_process_owned_packed(lsx_dsd_f64_encoder *e,
+    const double *input,size_t *input_frames,uint64_t generation,size_t offset,
+    sox_dsd_packed_block_t *packed,size_t *output_frames)
+{
+  if (!packed) return SOX_DSD_BAD_ARGUMENT;
+  return encode_process(e,input,input_frames,true,generation,offset,NULL,packed,output_frames);
+}
+
+static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
+    sox_sample_t *output,sox_dsd_packed_block_t *packed,size_t *output_frames)
 {
   size_t capacity,produced=0,frame,c;
   sox_dsd_status_t rc=SOX_DSD_DONE;
   uint64_t expected;
   if (!e || !output_frames) return SOX_DSD_BAD_ARGUMENT;
   capacity=*output_frames;*output_frames=0;
+  if (packed) sox_dsd_packed_block_init(packed);
   if (e->error) return e->error;
   if (e->done) return SOX_DSD_DONE;
   if (e->owned_frames) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   e->finishing=true; /* Latch EOF even when the caller has zero capacity. */
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
-  if (!output) return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+  if ((!output && !packed) || (packed && !lsx_dsd_f64_encode_packed_supported(e)))
+    return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
   for (c=0;c<e->channels;c++) {
     size_t n=capacity, ni=0;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
-    sox_dsd_status_t status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
-        e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&n,1):
-        lsx_pcmdsd_finish(e->channel[c],e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&n);
+    sox_dsd_status_t status;
+    if (packed) {
+      uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
+      status=pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],NULL,NULL,&ni,out,&n,1):
+          lsx_pcmdsd_pump_packed(e->channel[c],NULL,&ni,out,&n,1);
+    } else {
+      status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
+          e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&n,1):
+          lsx_pcmdsd_finish(e->channel[c],e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&n);
+    }
     if (status!=SOX_DSD_DONE && status!=SOX_DSD_NEED_OUTPUT)
       return encoder_failure(e,status);
     if (c && (n!=produced || status!=rc))
@@ -414,7 +465,7 @@ sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
   }
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-  if (!e->peak_only)
+  if (!packed && !e->peak_only)
     for (frame=0;frame<produced;frame++) for (c=0;c<e->channels;c++)
       output[frame*e->channels+c]=e->bits[c*LSX_DSD_F64_ENCODE_OUTPUT+frame];
   e->encoded_frames+=produced;
@@ -425,7 +476,21 @@ sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
       return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     e->done=true;
   }
+  publish_packed(e,packed,produced);
   return rc;
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *e,
+    sox_sample_t *output,size_t *output_frames)
+{
+  return encode_finish(e,output,NULL,output_frames);
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_finish_packed(lsx_dsd_f64_encoder *e,
+    sox_dsd_packed_block_t *packed,size_t *output_frames)
+{
+  if (!packed) return SOX_DSD_BAD_ARGUMENT;
+  return encode_finish(e,NULL,packed,output_frames);
 }
 
 sox_dsd_status_t lsx_dsd_f64_encode_scan_begin(lsx_dsd_f64_encoder *e)

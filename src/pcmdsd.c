@@ -410,8 +410,45 @@ sox_dsd_status_t lsx_pcmdsd_create(uint32_t source_hz, uint32_t native_hz,
  * it is modulated, and the peak covers every sample examined. The envelope
  * (0.5 plus two source LSBs) is inside the kernel's certified input bound,
  * which the kernel enforces again. */
+/* A private mono publication buffer is MSB-first, at most one 512-frame
+ * logical call. Append into zeroed storage; arbitrary subcall tails join
+ * without inserting padding. Expanded callers retain their old symbols. */
+static void emit_int8(sox_sample_t *out,uint8_t *packed,size_t at,
+    const int8_t *bits,size_t n)
+{
+  size_t i=0;
+  if (!packed) {
+    for (;i<n;++i) out[at+i]=bits[i]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    return;
+  }
+  while (i<n && ((at+i)&7)) {
+    packed[(at+i)/8]|=(uint8_t)((bits[i]>0)<<(7-((at+i)&7)));
+    ++i;
+  }
+  while (n-i>=8) {
+    packed[(at+i)/8]=(uint8_t)((bits[i]>0)<<7 | (bits[i+1]>0)<<6 |
+        (bits[i+2]>0)<<5 | (bits[i+3]>0)<<4 | (bits[i+4]>0)<<3 |
+        (bits[i+5]>0)<<2 | (bits[i+6]>0)<<1 | (bits[i+7]>0));
+    i+=8;
+  }
+  for (;i<n;++i) packed[(at+i)/8]|=(uint8_t)((bits[i]>0)<<(7-((at+i)&7)));
+}
+
+static void append_msb(uint8_t *out,size_t at,const uint8_t *bits,size_t n)
+{
+  size_t i;
+  if (!n) return;
+  if (!(at&7)) {
+    memcpy(out+at/8,bits,(n+7)/8);
+    if (n&7) out[(at+n)/8]&=(uint8_t)(0xffu<<(8-(n&7)));
+    return;
+  }
+  for (i=0;i<n;++i)
+    out[(at+i)/8]|=(uint8_t)(((bits[i/8]>>(7-(i&7)))&1u)<<(7-((at+i)&7)));
+}
+
 static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
-    sox_sample_t *output, size_t n)
+    sox_sample_t *output, uint8_t *packed,size_t at,size_t n)
 {
   size_t i,done=0,bad=n;
   int rc=LSX_DSD_RESONATOR_OK;
@@ -425,10 +462,10 @@ static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
     return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
   while (done<bad && rc==LSX_DSD_RESONATOR_OK) {
     int8_t bits[PCMDSD_NATIVE_BATCH];
-    size_t j,m=min(bad-done,(size_t)PCMDSD_NATIVE_BATCH);
+    size_t m=min(bad-done,(size_t)PCMDSD_NATIVE_BATCH);
     rc=lsx_dsd_resonator_process(&p->resonator,input+done,bits,m);
     if (rc!=LSX_DSD_RESONATOR_OK) break;
-    for (j=0;j<m;++j) output[done+j]=bits[j]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    emit_int8(output,packed,at+done,bits,m);
     done+=m;p->sdm.frames+=m;
   }
   lsx_dsd_resonator_counters(&p->resonator,&p->report.recovery_entries,
@@ -448,7 +485,7 @@ static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
 /* The R9 predictor uses constant-input receding horizon, not future input.
  * Each block can therefore commit immediately with no synthetic EOF tail. */
 static sox_dsd_status_t modulate_sdm10(lsx_pcmdsd *p,const double *in,
-    sox_sample_t *out,size_t n)
+    sox_sample_t *out,uint8_t *packed,size_t at,size_t n)
 {
   size_t done=0;
   while (done<n) {
@@ -472,7 +509,7 @@ static sox_dsd_status_t modulate_sdm10(lsx_pcmdsd *p,const double *in,
       p->report.sdm10_status=status;
       return fail_stream(p,LSX_PCMDSD_SDM10_FAILURE,status,UINT_MAX);
     }
-    for (i=0;i<m;++i) out[done+i]=bits[i]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    emit_int8(out,packed,at+done,bits,m);
     p->sdm.frames=p->sdm10.samples;
     done+=m;
   }
@@ -481,7 +518,7 @@ static sox_dsd_status_t modulate_sdm10(lsx_pcmdsd *p,const double *in,
 
 /* Direct controller: every valid native sample commits immediately. The
  * enclosing pump discards the entire failed output call, as for other SDMs. */
-static sox_dsd_status_t modulate_sdm256(lsx_pcmdsd *p,const double *in,sox_sample_t *out,size_t n)
+static sox_dsd_status_t modulate_sdm256(lsx_pcmdsd *p,const double *in,sox_sample_t *out,uint8_t *packed,size_t at,size_t n)
 {
   size_t done=0;
   if (n>UINT64_MAX-p->sdm.frames)
@@ -510,8 +547,8 @@ static sox_dsd_status_t modulate_sdm256(lsx_pcmdsd *p,const double *in,sox_sampl
     }
     for (i=0;i<m;++i) {
       if (fabs(in[done+i])>p->report.peak) p->report.peak=fabs(in[done+i]);
-      out[done+i]=bits[i]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
     }
+    emit_int8(out,packed,at+done,bits,m);
     done+=m;
   }
   return SOX_DSD_OK;
@@ -537,17 +574,19 @@ static void sdm1024_output(lsx_pcmdsd *p,const double *in,size_t stride,
   p->sdm.frames=p->sdm1024.state.frames;
   for (i=0;i<examined;++i) if (isfinite(in[i*stride]) && fabs(in[i*stride])>p->report.peak)
     p->report.peak=fabs(in[i*stride]);
-  for (i=0;i<n;++i) out[i]=(bits[i/8]&(0x80u>>(i%8)))?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+  if (out) for (i=0;i<n;++i) out[i]=(bits[i/8]&(0x80u>>(i%8)))?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
 }
-static sox_dsd_status_t modulate_sdm1024(lsx_pcmdsd *p,const double *in,sox_sample_t *out,size_t n)
+static sox_dsd_status_t modulate_sdm1024(lsx_pcmdsd *p,const double *in,sox_sample_t *out,uint8_t *packed,size_t at,size_t n)
 {
   size_t done=0;
   if (n>UINT64_MAX-p->sdm.frames) return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
   while (done<n) {
     uint8_t bits[(LSX_SDM1024_BATCH+7)/8];
-    size_t m=min(n-done,(size_t)LSX_SDM1024_BATCH), k=lsx_sdm1024_process(&p->sdm1024,in+done,m,bits);
+    uint8_t *dst=packed && !((at+done)&7)?packed+(at+done)/8:bits;
+    size_t m=min(n-done,(size_t)LSX_SDM1024_BATCH), k=lsx_sdm1024_process(&p->sdm1024,in+done,m,dst);
     unsigned status=p->sdm1024.state.status;
-    sdm1024_output(p,in+done,1,bits,out+done,k,k+(k<m && status!=6));
+    sdm1024_output(p,in+done,1,dst,out?out+at+done:NULL,k,k+(k<m && status!=6));
+    if (packed && dst==bits) append_msb(packed,at+done,bits,k);
     if (status || k!=m) return sdm1024_failure(p,k<m?in[done+k]:0.);
     done+=m;
   }
@@ -556,13 +595,13 @@ static sox_dsd_status_t modulate_sdm1024(lsx_pcmdsd *p,const double *in,sox_samp
 
 /* Called on already scaled samples. No clamp, gain rescue, reset or fallback.
  * The guarded recurrence checks its next bank before committing a decision. */
-sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
-    sox_sample_t *output, size_t n)
+static sox_dsd_status_t modulate(lsx_pcmdsd *p, const double *input,
+    sox_sample_t *output,uint8_t *packed,size_t at,size_t n)
 {
   size_t committed=0;
   unsigned coordinate=UINT_MAX;
   int rc;
-  if (!p || (!input && n) || (!output && n)) return SOX_DSD_BAD_ARGUMENT;
+  if (!p || (!input && n) || (!output && !packed && n)) return SOX_DSD_BAD_ARGUMENT;
   if (p->error) return p->error;
   /* A first pass for measured headroom performs the IDENTICAL SRC and FIR,
    * but never runs the SDM or writes decisions. Its maximum is the exact
@@ -579,14 +618,15 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
     p->sdm.frames+=n;
     return SOX_DSD_OK;
   }
-  if (p->profile->sdm1024) return modulate_sdm1024(p,input,output,n);
-  if (p->profile->sdm256_r5) return modulate_sdm256(p,input,output,n);
-  if (p->profile->sdm10) return modulate_sdm10(p,input,output,n);
+  if (p->profile->sdm1024) return modulate_sdm1024(p,input,output,packed,at,n);
+  if (p->profile->sdm256_r5) return modulate_sdm256(p,input,output,packed,at,n);
+  if (p->profile->sdm10) return modulate_sdm10(p,input,output,packed,at,n);
   if (p->sdm12 || p->sdm7) return SOX_DSD_UNSUPPORTED; /* needs streaming lookahead */
-  if (p->profile->resonator) return resonate(p,input,output,n);
+  if (p->profile->resonator) return resonate(p,input,output,packed,at,n);
   /* One immutable per-context call for the entire block. Each ISA kernel
    * owns its time recurrence, guard and monitor, not an indirect per bit. */
-  rc=p->sdm_kernel->sdm_block(&p->sdm,input,n,output,&committed,
+  if (packed) return SOX_DSD_UNSUPPORTED;
+  rc=p->sdm_kernel->sdm_block(&p->sdm,input,n,output?output+at:NULL,&committed,
       p->guarded?p->bounds:NULL,&coordinate,p->envelope,&p->report.peak);
   if (!rc) return SOX_DSD_OK;
   if (rc==LSX_DSD_SDM_OVERLOAD)
@@ -598,6 +638,12 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p, const double *input,
   return fail_stream(p,rc==LSX_DSD_SDM_BOUNDS?LSX_PCMDSD_STATE_BOUND:
       LSX_PCMDSD_STATE_NONFINITE,
       coordinate<8?p->sdm.state[p->sdm.bank^1][coordinate]:0,coordinate);
+}
+
+sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p,const double *input,
+    sox_sample_t *output,size_t n)
+{
+  return modulate(p,input,output,NULL,0,n);
 }
 
 static int feed_fir(lsx_pcmdsd *p, double x, double *out)
@@ -659,7 +705,7 @@ static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t 
 }
 
 static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
-    sox_sample_t *output,size_t *output_n,int finish,double *raw_native)
+    sox_sample_t *output,size_t *output_n,int finish,double *raw_native,uint8_t *packed)
 {
   size_t available=*input_n, capacity=*output_n,used=0,produced=0;
   double native[PCMDSD_NATIVE_BATCH];
@@ -668,7 +714,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
   if (p->error) return p->error;
   if (p->done) return finish?SOX_DSD_DONE:SOX_DSD_BAD_ARGUMENT;
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
-  if ((!output && !raw_native) || (!input && available)) return p->error=SOX_DSD_BAD_ARGUMENT;
+  if ((!output && !raw_native && !packed) || (!input && available)) return p->error=SOX_DSD_BAD_ARGUMENT;
   if (!finish && p->finishing) return p->error=SOX_DSD_BAD_ARGUMENT;
   if (finish && !p->finishing) {
     if (!ceil_working(p,&p->working_limit) ||
@@ -687,7 +733,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
     if (generated>allowed) goto stream_error;
     if (predictive) {
       int8_t bits[PCMDSD_NATIVE_BATCH];
-      size_t j,n=min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH);
+      size_t n=min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH);
       int status;
       if (finish && generated==allowed) {
         status=p->sdm7?lsx_sdm7_stream_end(p->sdm7):lsx_sdm12_stream_end(p->sdm12,NULL);
@@ -695,7 +741,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
       }
       status=p->sdm7?lsx_sdm7_stream_read(p->sdm7,bits,&n):lsx_sdm12_stream_read(p->sdm12,bits,&n);
       if (status) {predictive_failure(p,status);goto failed;}
-      for (j=0;j<n;++j) output[produced+j]=bits[j]>0?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+      emit_int8(output,packed,produced,bits,n);
       produced+=n;p->sdm.frames+=n;
       if (p->sdm7?lsx_sdm7_stream_done(p->sdm7):lsx_sdm12_stream_done(p->sdm12)) {p->done=1;break;}
       if (n) continue;
@@ -741,7 +787,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
         } else if (predictive) {
           if (predictive_accept(p,native,got)!=SOX_DSD_OK) goto failed;
         } else {
-          if (lsx_pcmdsd_modulate(p,native,output+produced,got)!=SOX_DSD_OK) goto failed;
+          if (modulate(p,native,output,packed,produced,got)!=SOX_DSD_OK) goto failed;
           produced+=got;
         }
         continue;
@@ -807,15 +853,32 @@ sox_dsd_status_t lsx_pcmdsd_process(lsx_pcmdsd *p,const double *in,size_t *ni,
 {
   if (!p) return SOX_DSD_BAD_ARGUMENT;
   if (!ni || !no) return p->error=SOX_DSD_BAD_ARGUMENT;
-  return pump(p,in,ni,out,no,0,NULL);
+  return pump(p,in,ni,out,no,0,NULL,NULL);
 }
 sox_dsd_status_t lsx_pcmdsd_finish(lsx_pcmdsd *p,sox_sample_t *out,size_t *no)
 {
   size_t n=0;
   if (!p) return SOX_DSD_BAD_ARGUMENT;
   if (!no) return p->error=SOX_DSD_BAD_ARGUMENT;
-  return pump(p,NULL,&n,out,no,1,NULL);
+  return pump(p,NULL,&n,out,no,1,NULL,NULL);
 }
+int lsx_pcmdsd_packed_supported(const lsx_pcmdsd *p)
+{
+  return p && !p->peak_only && (p->profile->sdm1024 || p->profile->sdm256_r5 ||
+      p->profile->sdm10 || p->profile->resonator || p->sdm7 || p->sdm12);
+}
+
+/* Capacity is in frames, bounded to 512. Caller provides ceil(capacity/8)
+ * writable bytes. No result from an erroneous call may be published. */
+sox_dsd_status_t lsx_pcmdsd_pump_packed(lsx_pcmdsd *p,const double *in,
+    size_t *ni,uint8_t *out,size_t *no,int finish)
+{
+  if (!lsx_pcmdsd_packed_supported(p) || !ni || !no || !out || *no>PCMDSD_NATIVE_BATCH)
+    return SOX_DSD_BAD_ARGUMENT;
+  memset(out,0,(*no+7)/8);
+  return pump(p,in,ni,NULL,no,finish,NULL,out);
+}
+
 int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
 {
   return l && r && l->profile->sdm1024 && l->profile==r->profile && !l->peak_only && !r->peak_only;
@@ -823,18 +886,19 @@ int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
 /* Both independent SRC pipelines produce the same count from the same timebase.
  * Only the shared-prefix kernel commits physical states. The coordinator never
  * publishes output from a failed call. Raw generation is bounded to one block. */
-sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
-    const double *il,const double *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish)
+static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const double *il,const double *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish,uint8_t *packed)
 {
   double a[LSX_SDM1024_BATCH],b[LSX_SDM1024_BATCH],x[2*LSX_SDM1024_BATCH];
-  uint8_t bits[2*((LSX_SDM1024_BATCH+7)/8)]={0};
+  uint8_t scratch[2*((LSX_SDM1024_BATCH+7)/8)]={0};
+  uint8_t *bits=packed?packed:scratch;
   size_t nl=*ni,nr=*ni,ml=*no,mr=*no,k,i,stride=(LSX_SDM1024_BATCH+7)/8;
   sox_dsd_status_t al,ar;
   *ni=*no=0;
   if (!lsx_pcmdsd_sdm1024_pair_supported(l,r) || ml>LSX_SDM1024_BATCH) return SOX_DSD_BAD_ARGUMENT;
   l->sdm1024_paired=r->sdm1024_paired=1;
-  al=pump(l,il,&nl,NULL,&ml,finish,a);
-  ar=pump(r,ir,&nr,NULL,&mr,finish,b);
+  al=pump(l,il,&nl,NULL,&ml,finish,a,NULL);
+  ar=pump(r,ir,&nr,NULL,&mr,finish,b,NULL);
   if (al!=SOX_DSD_NEED_INPUT && al!=SOX_DSD_NEED_OUTPUT && al!=SOX_DSD_DONE) return al;
   if (ar!=SOX_DSD_NEED_INPUT && ar!=SOX_DSD_NEED_OUTPUT && ar!=SOX_DSD_DONE) return ar;
   if (nl!=nr || ml!=mr || al!=ar) return fail_stream(l,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
@@ -856,6 +920,19 @@ sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
   l->report.committed_frames+=ml;r->report.committed_frames+=ml;
   *ni=nl;*no=ml;return al;
 }
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const double *il,const double *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish)
+{
+  return pair_pump(l,r,il,ir,ni,ol,orr,no,finish,NULL);
+}
+
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_packed(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const double *il,const double *ir,size_t *ni,uint8_t *bits,size_t *no,int finish)
+{
+  if (!bits || !ni || !no) return SOX_DSD_BAD_ARGUMENT;
+  return pair_pump(l,r,il,ir,ni,NULL,NULL,no,finish,bits);
+}
+
 sox_dsd_status_t lsx_pcmdsd_sdm1024_state_get(const lsx_pcmdsd *p,lsx_sdm1024_state *s)
 {
   if (!p || !s || !p->profile->sdm1024) return SOX_DSD_BAD_ARGUMENT;

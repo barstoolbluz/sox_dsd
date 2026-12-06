@@ -127,6 +127,13 @@ sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);
 int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *, const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *,lsx_pcmdsd *,
     const double *,const double *,size_t *,sox_sample_t *,sox_sample_t *,size_t *,int);
+/* Private packed publication, MSB-first, no padding between subcalls.
+ * Pair storage: two consecutive fixed 64-byte channel planes. */
+int lsx_pcmdsd_packed_supported(const lsx_pcmdsd *);
+sox_dsd_status_t lsx_pcmdsd_pump_packed(lsx_pcmdsd *,const double *,size_t *,
+    uint8_t *,size_t *,int);
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_packed(lsx_pcmdsd *,lsx_pcmdsd *,
+    const double *,const double *,size_t *,uint8_t *,size_t *,int);
 sox_dsd_status_t lsx_pcmdsd_sdm1024_state_get(const lsx_pcmdsd *,lsx_sdm1024_state *);
 int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *);
 /* Modulation primitive used by the pipeline and envelope/fault unit tests.
