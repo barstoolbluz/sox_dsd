@@ -45,7 +45,9 @@ struct lsx_dsd_report_context {
   decode_record *dec; size_t ndecs;
   encode_record *enc; size_t nencs;
   lsx_dsd_stats *effect_stat; /* most recent dsdstat; channels ordered */
-  unsigned out_of_memory;
+  unsigned out_of_memory,predictive_present;
+  uint64_t predictive_steps,predictive_refusals,predictive_restores;
+  size_t predictive_bytes;
   char *warnings[64]; size_t nwarnings, warnings_omitted;
   char *failure_reason; /* first emitted cause, not a later cleanup symptom */
   struct {
@@ -58,6 +60,13 @@ struct lsx_dsd_report_context {
   } headroom;
 };
 static lsx_dsd_report_context *current_report;
+void lsx_dsd_report_note_predictive(uint64_t steps,uint64_t refusals,uint64_t restores,size_t bytes)
+{
+  lsx_dsd_report_context *r=current_report;
+  if (!r) return;
+  r->predictive_present=1;r->predictive_steps=steps;r->predictive_refusals=refusals;
+  r->predictive_restores=restores;r->predictive_bytes=bytes;
+}
 
 static int increment(uint64_t *value)
 {
@@ -728,7 +737,17 @@ void lsx_dsd_report_json(FILE *f,const lsx_dsd_report_context *r,
   for(i=0;r && i<r->ndecs;i++){if(i)fputc(',',f);json_dec(f,&r->dec[i]);}
   fputs("],\"encoder\":[",f);
   for(i=0;r && i<r->nencs;i++){if(i)fputc(',',f);json_enc(f,&r->enc[i]);}
-  fputs("],\"headroom_scan\":",f);
+  fputs("]",f);
+  if (r && r->predictive_present) {
+    fputs(",\"frontend_predictive\":{\"mode\":",f);
+    jstr(f,r->predictive_steps?"complete-channel-step":"serial");
+    fputs(",\"parallel_steps\":",f);jint(f,r->predictive_steps);
+    fputs(",\"prework_refusals\":",f);jint(f,r->predictive_refusals);
+    fputs(",\"restorations\":",f);jint(f,r->predictive_restores);
+    fputs(",\"peak_checkpoint_bytes\":",f);jint(f,r->predictive_bytes);
+    fputc('}',f);
+  }
+  fputs(",\"headroom_scan\":",f);
   if (r && r->headroom.present) {
     fputs("{\"method\":\"source-rate-interleaved-binary64-two-pass\",",f);
     fputs("\"measured_scaled_peak\":",f);jnumber(f,r->headroom.peak);

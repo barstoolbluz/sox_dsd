@@ -10,6 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(HAVE_OPENMP) && defined(__linux__)
+#include <sched.h>
+#endif
 
 static pcm_f64_progress failure(lsx_dsd_f64_stream *s, pcm_f64_status code)
 {
@@ -305,6 +308,128 @@ static void publish_packed(const lsx_dsd_f64_encoder *e,
   b->bit_order=SOX_DSD_PACKED_MSB;b->last_valid_bits=(unsigned)((frames-1)%8+1);
 }
 
+/* W6A: experimental complete-channel predictive step. The caller owns
+ * all encoder counters and publication. Snapshot only at quiescence. */
+#if defined(HAVE_OPENMP) && defined(__linux__)
+#define PREDICTIVE_CHECKPOINT_BUDGET (16u*1024u*1024u)
+struct lsx_dsd_f64_predictive {
+  cpu_set_t allowed;
+  lsx_pcmdsd_predictive_checkpoint *before;
+  int pair;
+};
+static void predictive_destroy(struct lsx_dsd_f64_predictive *p)
+{if (p) {lsx_pcmdsd_predictive_checkpoint_destroy(p->before);free(p);}}
+static int predictive_mask(cpu_set_t *allowed)
+{
+  cpu_set_t seen;int c,core,n;char path[128];FILE *f;
+  if (sched_getaffinity(0,sizeof(*allowed),allowed) ||
+      (CPU_COUNT(allowed)!=2 && CPU_COUNT(allowed)!=4)) return 0;
+  CPU_ZERO(&seen);
+  for (c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,allowed)) {
+    snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",c);
+    f=fopen(path,"r");if (!f) return 0;
+    n=fscanf(f,"%d",&core);fclose(f);
+    if (n!=1 || core<0 || core>=CPU_SETSIZE || CPU_ISSET(core,&seen)) return 0;
+    CPU_SET(core,&seen);
+  }
+  return 1;
+}
+static int predictive_thread_ready(const lsx_dsd_f64_encoder *e,unsigned lane,cpu_set_t *mask)
+{
+  cpu_set_t subset;
+  if (sched_getaffinity(0,sizeof(*mask),mask) || !CPU_COUNT(mask) ||
+      pcm_f64_check_dsp_env()!=PCM_F64_OK) return 0;
+  CPU_AND(&subset,mask,&e->predictive->allowed);
+  return CPU_EQUAL(mask,&subset) && (!e->predictive->pair ||
+      lsx_pcmdsd_sdm12_pair_ready(e->channel[lane]));
+}
+typedef struct {size_t used,made;sox_dsd_status_t status;} predictive_step;
+/* Returns zero only before either lane executes. After execution every
+ * status, including a failure, is authoritative; never retry it. */
+static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available,
+    size_t capacity,int finish,int packed,size_t *used,size_t *made,sox_dsd_status_t *rc)
+{
+  struct lsx_dsd_f64_predictive *p=e->predictive;
+  predictive_step result[2];cpu_set_t mask[2];int ok[2]={0,0},run=0;
+  size_t bytes;
+  if (!p || e->channels!=2 || e->peak_only || !sox_globals.use_threads ||
+      omp_get_level()!=0 || omp_get_max_threads()<2 || omp_get_thread_limit()<2 ||
+      !lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1]) ||
+      (lsx_pcmdsd_predictive_pending(e->channel[0])>=capacity &&
+       lsx_pcmdsd_predictive_pending(e->channel[1])>=capacity)) return 0;
+  /* All source admission and caller FP checks preceded the team. */
+  #pragma omp parallel num_threads(2) shared(ok,run,mask,result)
+  {
+    unsigned lane=(unsigned)omp_get_thread_num();
+    if (omp_get_num_threads()==2) ok[lane]=predictive_thread_ready(e,lane,&mask[lane]);
+    #pragma omp barrier
+    #pragma omp single
+    {
+      if (ok[0] && ok[1]) {
+        cpu_set_t both;CPU_OR(&both,&mask[0],&mask[1]);
+        if (CPU_COUNT(&both)>=2)
+          run=lsx_pcmdsd_predictive_save(e->channel[1],&p->before,PREDICTIVE_CHECKPOINT_BUDGET);
+      }
+    }
+    if (run) {
+      predictive_step *r=&result[lane];
+      const double *in=finish?NULL:e->planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
+      r->used=available;r->made=capacity;
+      if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],1);
+      if (packed) r->status=lsx_pcmdsd_pump_packed(e->channel[lane],in,&r->used,
+          (uint8_t *)e->bits+lane*ENCODE_PACKED_STRIDE,&r->made,finish);
+      else if (finish) r->status=lsx_pcmdsd_finish(e->channel[lane],
+          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
+      else r->status=lsx_pcmdsd_process(e->channel[lane],in,&r->used,
+          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
+      if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],0);
+    }
+  }
+  bytes=lsx_pcmdsd_predictive_checkpoint_bytes(p->before);
+  if (bytes>e->predictive_peak_checkpoint_bytes) e->predictive_peak_checkpoint_bytes=bytes;
+  if (!run) {
+    if (e->predictive_refusals<UINT64_MAX) ++e->predictive_refusals;
+    predictive_destroy(p);e->predictive=NULL;return 0;
+  }
+  if (e->predictive_steps<UINT64_MAX) ++e->predictive_steps;
+  for (unsigned lane=0;lane<2;++lane) {
+    predictive_step *r=&result[lane];
+    sox_dsd_status_t error=SOX_DSD_OK;
+    if (r->status!=SOX_DSD_NEED_OUTPUT && r->status!=(finish?SOX_DSD_DONE:SOX_DSD_NEED_INPUT)) error=r->status;
+    else if (lane && (r->made!=*made || (finish?r->status!=*rc:r->used!=*used))) error=SOX_DSD_NUMERIC_ERROR;
+    if (error!=SOX_DSD_OK) {
+      if (!lane) {
+        if (!lsx_pcmdsd_predictive_restore(e->channel[1],p->before)) error=SOX_DSD_NUMERIC_ERROR;
+        else if (e->predictive_restores<UINT64_MAX) ++e->predictive_restores;
+      }
+      *rc=encoder_failure(e,error);return 1;
+    }
+    *used=r->used;*made=r->made;*rc=r->status;
+  }
+  return 1;
+}
+#endif
+int lsx_dsd_f64_enable_predictive(lsx_dsd_f64_encoder *e)
+{
+#if defined(HAVE_OPENMP) && defined(__linux__)
+  struct lsx_dsd_f64_predictive *p;cpu_set_t allowed;
+  const lsx_pcmdsd_profile *a,*b;
+  if (!e || e->predictive || e->channels!=2 || e->peak_only || e->source_frames ||
+      e->encoded_frames || e->finishing || e->done || e->error ||
+      !sox_globals.use_threads || omp_get_level()!=0 || omp_get_max_threads()<2 ||
+      omp_get_thread_limit()<2 || !predictive_mask(&allowed)) return 0;
+  a=lsx_pcmdsd_profile_of(e->channel[0]);b=lsx_pcmdsd_profile_of(e->channel[1]);
+  if (!a || a!=b || a->native_hz!=2822400u || (!a->sdm7 && !a->sdm12)) return 0;
+  p=calloc(1,sizeof(*p));if (!p) return 0;
+  p->allowed=allowed;
+  if (a->sdm12) p->pair=lsx_pcmdsd_prepare_sdm12_pair(e->channel[0],e->channel[1]);
+  if (!lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1])) {free(p);return 0;}
+  e->predictive=p;return 1;
+#else
+  (void)e;return 0;
+#endif
+}
+
 static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     const double *input, size_t *input_frames, bool owned,
     uint64_t generation, size_t offset,
@@ -364,6 +489,11 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
       e->owned_at=0;
     }
   }
+#if defined(HAVE_OPENMP) && defined(__linux__)
+  if (predictive_parallel(e,at,available,capacity,0,packed!=NULL,&used,&produced,&rc)) {
+    if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) return rc;
+  } else
+#endif
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
@@ -443,6 +573,13 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
+#if defined(HAVE_OPENMP) && defined(__linux__)
+  {
+    size_t ignored=0;
+    if (predictive_parallel(e,0,0,capacity,1,packed!=NULL,&ignored,&produced,&rc)) {
+      if (rc!=SOX_DSD_DONE && rc!=SOX_DSD_NEED_OUTPUT) return rc;
+    } else
+#endif
   for (c=0;c<e->channels;c++) {
     size_t n=capacity, ni=0;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
@@ -463,6 +600,9 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     produced=n;rc=status;
     if (pair) ++c;
   }
+#if defined(HAVE_OPENMP) && defined(__linux__)
+  }
+#endif
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   if (!packed && !e->peak_only)
@@ -571,6 +711,9 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *e)
 {
   unsigned channel;
   if (!e) return;
+#if defined(HAVE_OPENMP) && defined(__linux__)
+  predictive_destroy(e->predictive);
+#endif
   for (channel=0;channel<64;channel++)
     lsx_pcmdsd_destroy(e->channel[channel]);
   free(e->planar);free(e->bits);

@@ -66,6 +66,9 @@ typedef struct lsx_pcmdsd lsx_pcmdsd;
 #define LSX_DSD_F64_ENCODE_OUTPUT 512u
 typedef struct {
   lsx_pcmdsd *channel[64];
+  struct lsx_dsd_f64_predictive *predictive;
+  uint64_t predictive_steps,predictive_refusals,predictive_restores;
+  size_t predictive_peak_checkpoint_bytes;
   double *planar;
   sox_sample_t *bits;
   uint32_t source_hz, native_hz;
@@ -125,6 +128,7 @@ typedef void (*lsx_dsd_f64_admission_observer)(void *opaque,
     const double *words, size_t frames);
 void lsx_dsd_f64_encode_observe_admitted(lsx_dsd_f64_encoder *,
     unsigned channel, lsx_dsd_f64_admission_observer, void *opaque);
+int lsx_dsd_f64_enable_predictive(lsx_dsd_f64_encoder *);
 void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *encoder);
 
 /* Phase 06B: one qualified decoder, bounded PCM64 staging FIFO, ordered
