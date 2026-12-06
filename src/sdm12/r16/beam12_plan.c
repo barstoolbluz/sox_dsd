@@ -22,7 +22,7 @@
 typedef struct {
  /* Align private beam rows; all 8-lane loads stay within cache lines. */
  _Alignas(64) double upper[11][32]; double s0[32], cost[64];
- uint32_t population[32];
+ uint32_t population[32], signs;
 } Layer;
 _Static_assert(_Alignof(Layer) >= 64 && sizeof(Layer) % 64 == 0, "beam layer alignment and stride");
 static int env(void){
@@ -167,8 +167,48 @@ static inline int refine_cutoff(const BeamConfig *p,const Layer *paths,Selection
  return 1;
 }
 
-static inline int partition(const BeamConfig *p,const Layer *paths,Selection *sel,unsigned nb,unsigned T,uint8_t *order){
- if(sel->n<=32){unsigned pos=0;for(unsigned k=0;k<nb;k++){Keys v=sel->blocks[k];unsigned mask=_mm512_cmpneq_epi32_mask(v,empty_keys());map16(_mm512_maskz_compress_epi32(mask,v),order+pos);pos+=__builtin_popcount(mask);}return 1;}
+/* Convert the selected set to a dense parent array in place. Every
+ * relocation source is either a selected slot in [0,m), or outside
+ * [0,m). Therefore it cannot be overwritten by filling a hole. The
+ * order row preserves the original child ID for exact traceback. */
+static inline int materialize_masks(Layer *paths,uint32_t neg,uint32_t pos,unsigned m,uint8_t *order){
+ if(!m||m>32||__builtin_popcount(neg)+__builtin_popcount(pos)!=m)return 0;
+ uint32_t live=m==32?UINT32_MAX:(1u<<m)-1u;
+ uint32_t holes=live&~(neg|pos),extra_neg=neg&~live,extra_pos=pos&(~live|neg);
+ uint32_t signs=live&pos&~neg;
+
+ Keys ids=_mm512_setr_epi32(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15),sign=_mm512_set1_epi32(32);
+ map16(_mm512_mask_add_epi32(ids,(__mmask16)~neg,ids,sign),order);
+ ids=_mm512_add_epi32(ids,_mm512_set1_epi32(16));
+ map16(_mm512_mask_add_epi32(ids,(__mmask16)(~neg>>16),ids,sign),order+16);
+
+ 
+ while(holes){
+  unsigned dst=__builtin_ctz(holes);holes&=holes-1;
+  uint32_t avail=extra_neg|extra_pos;if(!avail)return 0;
+  unsigned src=__builtin_ctz(avail),id=src;uint32_t b=1u<<src;
+  if(extra_neg&b)extra_neg&=~b;else{extra_pos&=~b;id+=32;}
+  order[dst]=(uint8_t)id;signs|=(uint32_t)(id>>5)<<dst;
+  paths->cost[dst+(id&32)]=paths->cost[id];paths->population[dst]=paths->population[src];
+  paths->s0[dst]=paths->s0[src];for(unsigned k=0;k<11;k++)paths->upper[k][dst]=paths->upper[k][src];
+ }
+ 
+ paths->signs=signs;return !(extra_neg|extra_pos);
+}
+static inline int materialize_keys(Layer *paths,const Selection *sel,unsigned nb,uint32_t cutoff,unsigned m,uint8_t *order){
+ uint32_t neg=0,pos=0;Keys bound=_mm512_set1_epi32((int)cutoff);
+ for(unsigned k=0;k<nb;k++){
+  unsigned mask=_mm512_cmp_epu32_mask(sel->blocks[k],bound,_MM_CMPINT_LE);
+  neg|=(uint32_t)(mask&255u)<<(8*k);pos|=(uint32_t)(mask>>8)<<(8*k);
+ }
+ return materialize_masks(paths,neg,pos,m,order);
+}
+static inline int materialize_order(Layer *paths,uint8_t *order,unsigned m){
+ uint32_t neg=0,pos=0;for(unsigned k=0;k<m;k++){unsigned id=order[k];if(id&32)pos|=1u<<(id&31);else neg|=1u<<id;}
+ return materialize_masks(paths,neg,pos,m,order);
+}
+static inline int partition(const BeamConfig *p,Layer *paths,Selection *sel,unsigned nb,unsigned T,uint8_t *order){
+ if(sel->n<=32)return materialize_keys(paths,sel,nb,UINT32_MAX-1,sel->n,order);
  /* Four blocks (including any sentinel padding) are initialized.
   * Sort each half of 32 in opposite directions. Pairwise minima are
   * the low 32 keys, without the last two bitonic merge levels. */
@@ -181,8 +221,8 @@ static inline int partition(const BeamConfig *p,const Layer *paths,Selection *se
  a=_mm512_min_epu32(v0,v2);b=_mm512_min_epu32(v1,v3);
  Keys hi0=_mm512_max_epu32(v0,v2),hi1=_mm512_max_epu32(v1,v3);
  low=_mm512_reduce_max_epu32(_mm512_max_epu32(a,b));high=_mm512_reduce_min_epu32(_mm512_min_epu32(hi0,hi1));
- if((high>>6)-(low>>6)<=T)return refine_cutoff(p,paths,sel,low,high,T,order);
- map16(a,order);map16(b,order+16);return 1;
+ if((high>>6)-(low>>6)<=T)return refine_cutoff(p,paths,sel,low,high,T,order)&&materialize_order(paths,order,32);
+ return materialize_keys(paths,sel,4,low,32,order);
 }
 
 static inline int population(uint32_t rolling,uint32_t pop,int q,uint64_t sample,uint32_t *r,uint32_t *p){*p=pop-((rolling>>27)&1u)+(q>0);*r=((rolling<<1)|(q>0))&0xfffffffu;return sample<27||(*p>=4&&*p<=24);}
@@ -213,52 +253,18 @@ static inline Vec gather_child32(const double *a,Int ids){
 
 static inline __attribute__((always_inline)) int group(const BeamConfig *p,const Surrogate *sur,const Layer *parents,const uint8_t *order,unsigned i,unsigned n,double x,uint64_t sample,unsigned depth,int need_score,Layer *dest,Selection *sel,unsigned guard_mode,unsigned *probe_ok){
  unsigned active=(1u<<n)-1u;
- Int ids=_mm512_cvtepu8_epi64(_mm_loadl_epi64((const __m128i*)(const void*)(order+i))),idx=ids;
- Vec a[12],t[12],v=splat(x),zero=splat(0.);
- unsigned plusbit=_mm512_test_epi64_mask(ids,isplat(32));
- unsigned h=_mm512_test_epi64_mask(idx,isplat(16))&active,l=_mm512_test_epi64_mask(idx,isplat(8))&active;
- Vec base;__m256i basepop;unsigned first=0,second=0;Int perm=idx;int two=1;
- if(!h||h==active){first=h?16:0;second=first+8;}
- else if(!l||l==active){first=l?8:0;second=first+16;perm=_mm512_or_si512(_mm512_and_si512(idx,isplat(7)),_mm512_srli_epi64(_mm512_and_si512(idx,isplat(16)),1));}
- else if(h==l||h==(active&~l)){first=h==l?0:8;second=h==l?24:16;perm=_mm512_or_si512(_mm512_and_si512(idx,isplat(7)),_mm512_srli_epi64(_mm512_and_si512(idx,isplat(16)),1));}
- else two=0;
- if(two){
-#define GATHER2(row) _mm512_permutex2var_pd(_mm512_loadu_pd((row)+first),perm,_mm512_loadu_pd((row)+second))
-  base=GATHER2(parents->s0);if(!need_score)for(unsigned k=1;k<12;k++)a[k]=GATHER2(parents->upper[k-1]);
-#undef GATHER2
- }else{
-  base=gather_upper32(parents->s0,idx);
-#if defined(R16_FULL)
-  if(!need_score)
-#endif
-  for(unsigned k=1;k<12;k++)a[k]=gather_upper32(parents->upper[k-1],idx);
- }
- basepop=gather_population(parents->population,idx);
+ (void)order;Vec a[12],t[12],v=splat(x),zero=splat(0.);
+ unsigned plusbit=(parents->signs>>i)&255u;
+ Vec base=_mm512_load_pd(parents->s0+i);
+ if(!need_score)for(unsigned k=1;k<12;k++)a[k]=_mm512_load_pd(parents->upper[k-1]+i);
+ __m256i basepop=_mm256_loadu_si256((const __m256i*)(const void*)(parents->population+i));
  a[0]=depth?minus(base,_mm512_mask_blend_pd(plusbit,splat(-1.),splat(1.))):base;
  /* Fused speculative comparator and upper recurrence; the exact first
   * coordinate and all committed arithmetic remain noncontracted. */
  t[0]=plus(a[0],splat(x));
  const double (*r)[12]=physical_r[sur==&surrogates[1]];
  Vec z0=zero,z1=zero,z2=zero,z3=zero;
-#if defined(R16_DIRECT)
- /* Only the two guarded coordinates remain live. Writes target the next
-  * private layer, never committed state. The entire layer is discarded
-  * on guard failure; no child from a group with zero legal children can
-  * be selected. Inactive lanes are not part of the certified beam. */
- int early=need_score && guard_mode==2;
- if(early){
-  if(two)asm_hot_direct(p,r,parents->upper[0]+first,parents->upper[0]+second,perm,a[0],v,t,&v,&z0,&z1,&z2,&z3,dest->upper[0]+i);
-  else asm_hot_directfull(p,r,parents->upper[0],parents->upper[0]+8,idx,_mm512_test_epi64_mask(idx,isplat(16)),a[0],v,t,&v,&z0,&z1,&z2,&z3,dest->upper[0]+i);
- }else
-#endif
- if(two && need_score){
-  asm_hot(p,r,parents->upper[0]+first,parents->upper[0]+second,perm,a[0],v,t,&v,&z0,&z1,&z2,&z3);
- }
-#if defined(R16_FULL)
- else if(need_score){
-  asm_hot_full(p,r,parents->upper[0],parents->upper[0]+8,idx,_mm512_test_epi64_mask(idx,isplat(16)),a[0],v,t,&v,&z0,&z1,&z2,&z3);
- }
-#endif
+ if(need_score)asm_hot_contig(p,r,parents->upper[0]+i,a[0],v,t,&v,&z0,&z1,&z2,&z3);
  else{
  for(unsigned k=0;k<12;k++)v=_mm512_fmadd_pd(splat(p->a[k]),a[k],v);
  /* Interleave four projection accumulators with the existing recurrence.
@@ -306,11 +312,8 @@ static inline __attribute__((always_inline)) int group(const BeamConfig *p,const
  __m256i packed=advance_population(basepop,plusbit);
  if(sample>=27){__m256i pm=_mm256_srli_epi32(packed,27);okm&=population_interval(pm,4);okp&=population_interval(pm,3);}
  if(!(okm|okp)){sel->blocks[i/8]=empty_keys();return 1;}
-#if defined(R16_DIRECT)
- if(!early)
-#endif
  for(unsigned k=1;k<12;k++)_mm512_storeu_pd(dest->upper[k-1]+i,t[k]);
- Vec oldcost;if(two){Vec lo=_mm512_permutex2var_pd(_mm512_loadu_pd(parents->cost+first),perm,_mm512_loadu_pd(parents->cost+second));Vec hi=_mm512_permutex2var_pd(_mm512_loadu_pd(parents->cost+32+first),perm,_mm512_loadu_pd(parents->cost+32+second));oldcost=_mm512_mask_blend_pd(plusbit,lo,hi);}else oldcost=gather_child32(parents->cost,ids);
+ Vec oldcost=_mm512_mask_blend_pd(plusbit,_mm512_load_pd(parents->cost+i),_mm512_load_pd(parents->cost+32+i));
  Vec om=_mm512_max_pd(minus(em,splat(1.)),zero),op=_mm512_max_pd(minus(ep,splat(1.)),zero);
  Vec cm=_mm512_fmadd_pd(mul(splat(4.),om),om,_mm512_fmadd_pd(em,em,oldcost));
  Vec cp=_mm512_fmadd_pd(mul(splat(4.),op),op,_mm512_fmadd_pd(ep,ep,oldcost));
@@ -392,7 +395,7 @@ static inline __attribute__((always_inline)) PlanResult plan(const BeamConfig *p
   unsigned len=p->h,m=1,ix=0;int retry=0;
   if(cursor->depth){m=cursor->m;ix=cursor->ix;result.branches=cursor->branches;}
   else {
-   Layer *root=&pp[0];root->s0[0]=s->s[0];root->cost[0]=root->cost[32]=0.;root->population[0]=pack_root_population(s->rolling,s->pop);for(unsigned k=1;k<12;k++)root->upper[k-1][0]=s->s[k];order[0][0]=(uint8_t)((s->rolling&1u)*32u);
+   Layer *root=&pp[0];root->s0[0]=s->s[0];root->cost[0]=root->cost[32]=0.;root->population[0]=pack_root_population(s->rolling,s->pop);root->signs=s->rolling&1u;for(unsigned k=1;k<12;k++)root->upper[k-1][0]=s->s[k];order[0][0]=(uint8_t)((s->rolling&1u)*32u);
    for(unsigned k=0;k<12;k++)if(fabs(s->s[k])>state_bounds[k])retry=1;
   }
   unsigned skip_guard=0;
