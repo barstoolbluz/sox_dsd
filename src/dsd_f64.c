@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* Phase 05A: bounded, private, unchanged-rate/channel binary64 coordinator.
  * The format adapters own container parsing and I/O. This stream has no
  * knowledge of argv, signal handlers, headers, or the legacy int32 carrier. */
