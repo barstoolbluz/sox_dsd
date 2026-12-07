@@ -66,9 +66,13 @@ typedef struct lsx_pcmdsd lsx_pcmdsd;
 #define LSX_DSD_F64_ENCODE_OUTPUT 512u
 typedef struct {
   lsx_pcmdsd *channel[64];
+  int frontend_selected; /* immutable after first accepted startup */
   struct lsx_dsd_f64_fast_batch *fast_batch;
   uint64_t batch_calls,batch_worker_steps,batch_accepted_steps,batch_handbacks;
   size_t batch_peak_checkpoint_bytes;
+  struct lsx_dsd_f64_predictive *predictive;
+  uint64_t predictive_steps,predictive_refusals,predictive_restores;
+  size_t predictive_peak_checkpoint_bytes;
   double *planar;
   sox_sample_t *bits;
   uint32_t source_hz, native_hz;
@@ -109,6 +113,8 @@ sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
 typedef enum {LSX_DSD_BATCH_DECLINED,LSX_DSD_BATCH_PROGRESS,
   LSX_DSD_BATCH_DSP_ERROR,LSX_DSD_BATCH_STOP} lsx_dsd_f64_batch_result;
 typedef bool (*lsx_dsd_f64_batch_publish)(void *,const sox_dsd_packed_block_t *,size_t,size_t);
+/* Common experimental selector: 0 serial, 1 fast batch, 2 predictive step. */
+int lsx_dsd_f64_enable_frontend(lsx_dsd_f64_encoder *);
 int lsx_dsd_f64_enable_fast_batch(lsx_dsd_f64_encoder *);
 lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *,
     const double *,size_t *,uint64_t generation,size_t offset,
@@ -138,6 +144,7 @@ typedef void (*lsx_dsd_f64_admission_observer)(void *opaque,
     const double *words, size_t frames);
 void lsx_dsd_f64_encode_observe_admitted(lsx_dsd_f64_encoder *,
     unsigned channel, lsx_dsd_f64_admission_observer, void *opaque);
+int lsx_dsd_f64_enable_predictive(lsx_dsd_f64_encoder *);
 void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *encoder);
 
 /* Phase 06B: one qualified decoder, bounded PCM64 staging FIFO, ordered

@@ -5005,9 +5005,7 @@ static int dsd_run_native_encode(void)
   }
   use_packed=!auto_headroom && lsx_dsd_packed_write_supported(ofile->ft) &&
       lsx_dsd_f64_encode_packed_supported(&encoder);
-  /* Explicit experimental two-core comparison only. Unknown-length and
-   * unsupported inputs remain on the existing serial coordinator. */
-  if (use_packed && format.length_known) lsx_dsd_f64_enable_fast_batch(&encoder);
+  if (use_packed && format.length_known) lsx_dsd_f64_enable_frontend(&encoder);
   if (show_progress==sox_option_default)show_progress=sox_option_no;
   if (show_progress)input_wide_samples=format.length_known?format.total_frames:0;
   setsig(SIGTERM,sigint);setsig(SIGINT,sigint);
@@ -5211,8 +5209,8 @@ static int dsd_run_native_encode(void)
     lsx_dsd_report_note_headroom(measured_peak,headroom,spool.frames,scanned,
         source_hz,channels,scan_profile,scan_backend,
         dsd_p07_seconds(&scan_started,&scan_finished),-1.);
-    if (format.length_known && lsx_dsd_packed_write_supported(ofile->ft))
-      lsx_dsd_f64_enable_fast_batch(&encoder);
+    if (format.length_known && lsx_dsd_packed_write_supported(ofile->ft) &&
+        lsx_dsd_f64_encode_packed_supported(&encoder)) lsx_dsd_f64_enable_frontend(&encoder);
     if (!dsd_p07_replay(&spool,&encoder,converted,bits,&committed,"PCM encode") ||
         committed!=expected)goto done;
     gettimeofday(&replay_finished,NULL);
@@ -5228,8 +5226,12 @@ static int dsd_run_native_encode(void)
     fprintf(stderr,"\rNative DSD64/128: 100%%, %" PRIu64 " DSD frames\n",committed);
   finished=1;rc=SOX_EOF;
 done:
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
   lsx_dsd_report_note_fast_batch(encoder.batch_calls,encoder.batch_worker_steps,
       encoder.batch_accepted_steps,encoder.batch_handbacks,encoder.batch_peak_checkpoint_bytes);
+  lsx_dsd_report_note_predictive(encoder.predictive_steps,encoder.predictive_refusals,
+      encoder.predictive_restores,encoder.predictive_peak_checkpoint_bytes);
+#endif
   /* The report records each certified kernel's actual admitted peak, clipped
    * native count, recovery counters and failure, even after partial output. */
   for (i=0;i<encoder.channels;i++) {

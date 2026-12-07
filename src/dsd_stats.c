@@ -49,6 +49,9 @@ struct lsx_dsd_report_context {
   int frontend_present;
   uint64_t fast_batches,fast_worker_steps,fast_accepted_steps,fast_handbacks;
   size_t fast_peak_checkpoint_bytes;
+  unsigned predictive_present;
+  uint64_t predictive_steps,predictive_refusals,predictive_restores;
+  size_t predictive_bytes;
   char *warnings[64]; size_t nwarnings, warnings_omitted;
   char *failure_reason; /* first emitted cause, not a later cleanup symptom */
   struct {
@@ -61,6 +64,13 @@ struct lsx_dsd_report_context {
   } headroom;
 };
 static lsx_dsd_report_context *current_report;
+void lsx_dsd_report_note_predictive(uint64_t steps,uint64_t refusals,uint64_t restores,size_t bytes)
+{
+  lsx_dsd_report_context *r=current_report;
+  if (!r) return;
+  r->predictive_present=1;r->predictive_steps=steps;r->predictive_refusals=refusals;
+  r->predictive_restores=restores;r->predictive_bytes=bytes;
+}
 
 static int increment(uint64_t *value)
 {
@@ -750,6 +760,15 @@ void lsx_dsd_report_json(FILE *f,const lsx_dsd_report_context *r,
     fputs(",\"accepted_dsp_steps\":",f);jint(f,r->fast_accepted_steps);
     fputs(",\"handbacks\":",f);jint(f,r->fast_handbacks);
     fputs(",\"peak_checkpoint_bytes\":",f);jint(f,r->fast_peak_checkpoint_bytes);
+    fputc('}',f);
+  }
+  if (r && r->predictive_present) {
+    fputs(",\"frontend_predictive\":{\"mode\":",f);
+    jstr(f,r->predictive_steps?"complete-channel-step":"serial");
+    fputs(",\"parallel_steps\":",f);jint(f,r->predictive_steps);
+    fputs(",\"prework_refusals\":",f);jint(f,r->predictive_refusals);
+    fputs(",\"restorations\":",f);jint(f,r->predictive_restores);
+    fputs(",\"peak_checkpoint_bytes\":",f);jint(f,r->predictive_bytes);
     fputc('}',f);
   }
   fputs(",\"headroom_scan\":",f);

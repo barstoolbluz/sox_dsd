@@ -129,6 +129,21 @@ int lsx_pcmdsd_fast_restore(lsx_pcmdsd *,lsx_pcmdsd_fast_checkpoint *);
 size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *);
 size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *,void *,size_t);
 void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *);
+/* Private W6A quiescent predictive rollback: independent FIFO anchor,
+ * caller-supplied allocation ceiling, no live worker pool. */
+typedef struct lsx_pcmdsd_predictive_checkpoint lsx_pcmdsd_predictive_checkpoint;
+int lsx_pcmdsd_predictive_safe(const lsx_pcmdsd *);
+int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint **,size_t);
+int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint *);
+size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *);
+void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *);
+size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *);
+/* Qualification-only observation of actual predictive numerical state. */
+size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *,void *,size_t);
+int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *,size_t);
+int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *,lsx_pcmdsd *);
+int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *);
+void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *,int);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 /* R5 native diagnostic snapshot, not a public ABI. */
 sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);

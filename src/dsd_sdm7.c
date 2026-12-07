@@ -141,6 +141,36 @@ void lsx_sdm7_stream_destroy(lsx_sdm7_stream *p)
 #endif
     free(p);
 }
+/* Checkpoint admission is based on immutable worker allocation, not
+ * observed past utilization or the requested count. No live worker ownership
+ * may enter a value snapshot. Preserve the request and telemetry verbatim. */
+size_t lsx_sdm7_stream_checkpoint_bytes(void)
+{return sizeof(lsx_sdm7_stream);}
+int lsx_sdm7_stream_checkpoint_safe(const lsx_sdm7_stream *p)
+{
+    if (!p) return 0;
+#ifdef SDM7_X86_WORKERS
+    /* ncpus is fixed during creation; no later call can allocate new CPUs.
+     * Only a stream with at least two admitted CPUs can create a pool. */
+    return p->ncpus<2 && !p->pool && !p->pool_workers;
+#else
+    return 1;
+#endif
+}
+int lsx_sdm7_stream_save(const lsx_sdm7_stream *p, lsx_sdm7_stream **backup)
+{
+    if (!backup || !lsx_sdm7_stream_checkpoint_safe(p)) return 0;
+    if (!*backup && !(*backup=malloc(sizeof(**backup)))) return 0;
+    memcpy(*backup,p,sizeof(*p));
+    return 1;
+}
+void lsx_sdm7_stream_restore(lsx_sdm7_stream *p, const lsx_sdm7_stream *backup)
+{
+    memcpy(p,backup,sizeof(*p));
+}
+size_t lsx_sdm7_stream_pending(const lsx_sdm7_stream *p)
+{return p && !p->error?p->output_n-p->output_pos:0;}
+
 size_t lsx_sdm7_stream_space(const lsx_sdm7_stream *p)
 {return p && !p->ended && !p->error ? LSX_SDM7_BLOCK+LSX_SDM7_LOOKAHEAD-p->input_n:0;}
 int lsx_sdm7_stream_push(lsx_sdm7_stream *p,const double *in,size_t *n)

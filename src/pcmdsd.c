@@ -1054,6 +1054,117 @@ size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
   return n;
 }
 
+size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
+{
+  size_t n;
+  if (!p) return 0;
+  if (p->sdm7) {
+    sdm7_state state={0};sdm7_stats stats={0};n=sizeof(state)+sizeof(stats);
+    if (!out) return n;
+    if (capacity<n) return 0;
+    lsx_sdm7_stream_state(p->sdm7,&state,&stats);
+    memcpy(out,&state,sizeof(state));memcpy((char *)out+sizeof(state),&stats,sizeof(stats));
+    return n;
+  }
+  if (p->sdm12) {
+    BeamState state={0};n=sizeof(state);
+    if (!out) return n;
+    if (capacity<n || lsx_sdm12_stream_state(p->sdm12,&state)!=BEAM_OK) return 0;
+    memcpy(out,&state,n);return n;
+  }
+  return 0;
+}
+struct lsx_pcmdsd_predictive_checkpoint {
+  const lsx_pcmdsd *owner;
+  lsx_pcmdsd saved;
+  lsx_rate_f64_checkpoint *source,*interpolator;
+  lsx_sdm7_stream *sdm7;
+  lsx_sdm12_stream *sdm12;
+  int valid;
+  double ring[];
+};
+int lsx_pcmdsd_predictive_safe(const lsx_pcmdsd *p)
+{
+  return p && p->profile && p->profile->native_hz==2822400u &&
+      !p->observer && !p->admitted && !p->peak_only &&
+      (p->sdm7?lsx_sdm7_stream_checkpoint_safe(p->sdm7):
+       p->sdm12?lsx_sdm12_stream_checkpoint_safe(p->sdm12):0);
+}
+size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *p)
+{
+  return p && p->sdm7?lsx_sdm7_stream_pending(p->sdm7):
+      p && p->sdm12?lsx_sdm12_stream_pending(p->sdm12):0;
+}
+/* Even draining the entire existing SRC cannot exceed the original
+ * source-count holdback. If the offered block cannot fill the predictive
+ * input queue, team creation and a large rollback copy buy no planning. */
+int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *p,size_t offered)
+{
+  uint64_t allowed;
+  size_t space;
+  if (!p || (!p->sdm7 && !p->sdm12)) return 0;
+  if (offered>UINT64_MAX-p->report.input_frames ||
+      !lsx_dsd_count_convert(p->report.input_frames+offered,p->input_hz,
+          p->profile->native_hz,&allowed) || allowed<p->native_received) return 1;
+  space=p->sdm7?lsx_sdm7_stream_space(p->sdm7):lsx_sdm12_stream_space(p->sdm12);
+  return allowed-p->native_received>=space;
+}
+int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *a,lsx_pcmdsd *b)
+{return a && b && lsx_sdm12_stream_prepare_pair(a->sdm12,b->sdm12);}
+int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *p)
+{return p && lsx_sdm12_stream_pair_ready(p->sdm12);}
+void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *p,int active)
+{if (p) lsx_sdm12_stream_pair_active(p->sdm12,active);}
+static size_t predictive_snapshot_fixed(const lsx_pcmdsd *p)
+{return sizeof(lsx_pcmdsd_predictive_checkpoint)+2*p->profile->taps*sizeof(double);}
+size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *b)
+{
+  size_t n,a,c,k;
+  if (!b) return 0;
+  n=predictive_snapshot_fixed(b->owner);
+  k=b->sdm7?lsx_sdm7_stream_checkpoint_bytes():b->sdm12?lsx_sdm12_stream_checkpoint_bytes():0;
+  a=lsx_rate_f64_checkpoint_bytes(b->source);c=lsx_rate_f64_checkpoint_bytes(b->interpolator);
+  return k>SIZE_MAX-n || a>SIZE_MAX-n-k || c>SIZE_MAX-n-k-a ? SIZE_MAX : n+k+a+c;
+}
+void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *b)
+{
+  if (!b) return;
+  lsx_rate_f64_checkpoint_destroy(b->source);
+  lsx_rate_f64_checkpoint_destroy(b->interpolator);
+  lsx_sdm7_stream_destroy(b->sdm7);lsx_sdm12_stream_destroy(b->sdm12);free(b);
+}
+int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint **out,size_t byte_limit)
+{
+  lsx_pcmdsd_predictive_checkpoint *b;
+  size_t n,k,a,c;
+  if (!out || !lsx_pcmdsd_predictive_safe(p)) return 0;
+  b=*out;
+  if (b && b->owner!=p) return 0;
+  n=predictive_snapshot_fixed(p);
+  k=p->sdm7?lsx_sdm7_stream_checkpoint_bytes():lsx_sdm12_stream_checkpoint_bytes();
+  a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,NULL);
+  c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,NULL);
+  if (n>byte_limit || k>byte_limit-n || a>byte_limit-n-k || c>byte_limit-n-k-a) return 0;
+  if (!b) {b=calloc(1,n);if (!b) return 0;b->owner=p;*out=b;}
+  b->valid=0;
+  if (!lsx_rate_f64_save(p->source,&b->source) ||
+      !lsx_rate_f64_save(p->interpolator,&b->interpolator) ||
+      (p->sdm7 && !lsx_sdm7_stream_save(p->sdm7,&b->sdm7)) ||
+      (p->sdm12 && !lsx_sdm12_stream_save(p->sdm12,&b->sdm12))) return 0;
+  b->saved=*p;memcpy(b->ring,p->ring,2*p->profile->taps*sizeof(double));b->valid=1;
+  return 1;
+}
+int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint *b)
+{
+  if (!p || !b || !b->valid || b->owner!=p || !lsx_pcmdsd_predictive_safe(p) ||
+      !lsx_rate_f64_restore_ready(p->source,b->source) ||
+      !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
+  *p=b->saved;memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
+  lsx_rate_f64_restore(p->source,b->source);lsx_rate_f64_restore(p->interpolator,b->interpolator);
+  if (p->sdm7) lsx_sdm7_stream_restore(p->sdm7,b->sdm7);
+  if (p->sdm12) lsx_sdm12_stream_restore(p->sdm12,b->sdm12);
+  b->valid=0;return 1;
+}
 void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
 {
   if (!p) return;
