@@ -93,9 +93,3 @@ size_t lsx_sdm1024_process_pair(lsx_sdm1024 *l,lsx_sdm1024 *r,const double *x,si
   }
   l->state=s[0];r->state=s[1];return k;
 }
-const char *lsx_sdm1024_status_reason(unsigned s)
-{
-  switch(s) {case 0:return "ok";case 1:return "input admission";case 2:return "quantizer input bound";
-    case 3:return "physical coordinate bound";case 4:return "population bound";
-    case 6:return "floating-point environment or stream invariant";default:return "unknown failure";}
-}

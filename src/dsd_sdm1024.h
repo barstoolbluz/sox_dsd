@@ -26,5 +26,11 @@ int lsx_sdm1024_init(lsx_sdm1024 *);
 size_t lsx_sdm1024_process(lsx_sdm1024 *,const double *,size_t,uint8_t *);
 /* Common-prefix stereo. x is interleaved; packed output is planar. */
 size_t lsx_sdm1024_process_pair(lsx_sdm1024 *,lsx_sdm1024 *,const double *,size_t,uint8_t *,size_t);
-const char *lsx_sdm1024_status_reason(unsigned);
+/* Diagnostic mapping used by the CLI; keep private across shared-library linkage. */
+static inline const char *lsx_sdm1024_status_reason(unsigned s)
+{
+  switch(s) {case 0:return "ok";case 1:return "input admission";case 2:return "quantizer input bound";
+    case 3:return "physical coordinate bound";case 4:return "population bound";
+    case 6:return "floating-point environment or stream invariant";default:return "unknown failure";}
+}
 #endif
