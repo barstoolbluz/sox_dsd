@@ -338,5 +338,15 @@ EXTRA_PROGRAMS += dsd_test_sdm1024_native
 dsd_test_sdm1024_native_SOURCES = ../tests/dsd/test_sdm1024_native.c
 dsd_test_sdm1024_native_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm1024_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
-dsd_test_sdm1024_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+# The native oracle calls hidden private entry points, as the SDM-7 and
+# SDM-12 oracles do. Link the very same configured convenience objects;
+# do not export controller internals from a shared libsox_ng.
+dsd_test_sdm1024_native_LDADD = $(top_builddir)/src/libsdm1024_dispatch.la $(top_builddir)/src/libsdm1024_portable.la
+if HAVE_SDM7_X86
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm1024_avx.la $(top_builddir)/src/libsdm1024_avx2.la $(top_builddir)/src/libsdm1024_vl.la $(top_builddir)/src/libsdm1024_fma.la $(top_builddir)/src/libsdm1024_zmm.la
+endif
+if HAVE_SDM1024_NEON
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm1024_neon.la
+endif
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
 EXTRA_DIST += ../tests/dsd/fixtures/sdm1024-oracle/sdm.h ../tests/dsd/fixtures/sdm1024-oracle/pair_ref.c
