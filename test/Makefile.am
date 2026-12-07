@@ -348,5 +348,7 @@ endif
 if HAVE_SDM1024_NEON
 dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm1024_neon.la
 endif
-dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+# The dispatcher also calls the export-filtered private FP guard. Reuse
+# its already configured, strict production object rather than a test shim.
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsox_ng_la-pcm_f64.lo $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
 EXTRA_DIST += ../tests/dsd/fixtures/sdm1024-oracle/sdm.h ../tests/dsd/fixtures/sdm1024-oracle/pair_ref.c
