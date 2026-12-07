@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
 #include <stdatomic.h>
 #include <sched.h>
 #include <pthread.h>
@@ -315,7 +315,7 @@ static void publish_packed(const lsx_dsd_f64_encoder *e,
 
 /* W6A: experimental complete-channel predictive step. The caller owns
  * all encoder counters and publication. Snapshot only at quiescence. */
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
 #define PREDICTIVE_CHECKPOINT_BUDGET (16u*1024u*1024u)
 struct lsx_dsd_f64_predictive {
   cpu_set_t allowed;
@@ -431,7 +431,7 @@ static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available
   return 1;
 }
 #endif
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
 static int start_predictive(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
 {
   struct lsx_dsd_f64_predictive *p;
@@ -516,7 +516,7 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   rc=encoder_admit(e,input,available,owned,generation,offset,&at);
   if (rc!=SOX_DSD_OK) return rc;
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
   if (predictive_parallel(e,at,available,capacity,0,packed!=NULL,&used,&produced,&rc)) {
     if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) return rc;
   } else
@@ -586,7 +586,7 @@ sox_dsd_status_t lsx_dsd_f64_encode_process_owned_packed(lsx_dsd_f64_encoder *e,
  * authoritative; channel one's unaccepted suffix is restored after join. */
 #define FAST_BATCH_STEPS 64u
 #define FAST_BATCH_CHECKPOINT_BUDGET (16u*1024u*1024u)
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
 #define FAST_BATCH_DONE 0x80000000u
 typedef struct {
   size_t used,made;
@@ -734,7 +734,7 @@ static lsx_dsd_f64_batch_result fast_primary(lsx_dsd_f64_encoder *e,
 }
 #endif
 
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
 static int start_fast_batch(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
 {
   struct lsx_dsd_f64_fast_batch *b;
@@ -782,7 +782,7 @@ lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
     const double *input,size_t *frames,uint64_t generation,size_t offset,
     lsx_dsd_f64_batch_publish publish,void *opaque,sox_dsd_status_t *error)
 {
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
   struct lsx_dsd_f64_fast_batch *b;
   size_t n,at=0,start=0;unsigned keep=0;
   uint64_t handbacks_before;
@@ -869,7 +869,7 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
   {
     size_t ignored=0;
     if (predictive_parallel(e,0,0,capacity,1,packed!=NULL,&ignored,&produced,&rc)) {
@@ -896,7 +896,7 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     produced=n;rc=status;
     if (pair) ++c;
   }
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
   }
 #endif
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
@@ -1007,7 +1007,7 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *e)
 {
   unsigned channel;
   if (!e) return;
-#if defined(HAVE_OPENMP) && defined(__linux__)
+#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
   fast_batch_destroy(e->fast_batch);
   predictive_destroy(e->predictive);
 #endif

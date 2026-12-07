@@ -4631,6 +4631,7 @@ static void dsd_f64_fail_detail(const char *kind,const lsx_dsd_f64_encoder *e)
   }
 }
 
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
 /* One callback per accepted original call; no access to live cores. */
 struct dsd_fast_sink {uint64_t *written;const char *kind;int replay;};
 static bool dsd_fast_publish(void *opaque,const sox_dsd_packed_block_t *packed,
@@ -4659,6 +4660,7 @@ static bool dsd_fast_publish(void *opaque,const sox_dsd_packed_block_t *packed,
   return true;
 }
 
+#endif
 static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     lsx_dsd_f64_encoder *encoder,double *pcm,sox_sample_t *bits,
     uint64_t *written,const char *kind)
@@ -4689,6 +4691,7 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
     while (consumed<read.produced_frames) {
       size_t taken=read.produced_frames-consumed;
       size_t made=LSX_DSD_F64_ENCODE_OUTPUT,n;
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
       if (use_packed && encoder->fast_batch) {
         struct dsd_fast_sink sink={written,kind,1};sox_dsd_status_t error=SOX_DSD_OK;
         lsx_dsd_f64_batch_result batch=lsx_dsd_f64_encode_batch(encoder,
@@ -4703,6 +4706,7 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
           continue;
         }
       }
+#endif
       sox_dsd_status_t st=use_packed?lsx_dsd_f64_encode_process_owned_packed(encoder,
           pcm+consumed*encoder->channels,&taken,generation,consumed,&packed,&made):
           lsx_dsd_f64_encode_process_owned(encoder,
@@ -5005,7 +5009,9 @@ static int dsd_run_native_encode(void)
   }
   use_packed=!auto_headroom && lsx_dsd_packed_write_supported(ofile->ft) &&
       lsx_dsd_f64_encode_packed_supported(&encoder);
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
   if (use_packed && format.length_known) lsx_dsd_f64_enable_frontend(&encoder);
+#endif
   if (show_progress==sox_option_default)show_progress=sox_option_no;
   if (show_progress)input_wide_samples=format.length_known?format.total_frames:0;
   setsig(SIGTERM,sigint);setsig(SIGINT,sigint);
@@ -5045,6 +5051,7 @@ static int dsd_run_native_encode(void)
     while (consumed<read_result.produced_frames) {
       size_t taken=read_result.produced_frames-consumed;
       size_t produced=LSX_DSD_F64_ENCODE_OUTPUT;
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
       if (use_packed && encoder.fast_batch) {
         struct dsd_fast_sink sink={&committed,"PCM-to-DSD",0};sox_dsd_status_t error=SOX_DSD_OK;
         lsx_dsd_f64_batch_result batch=lsx_dsd_f64_encode_batch(&encoder,
@@ -5060,6 +5067,7 @@ static int dsd_run_native_encode(void)
           continue;
         }
       }
+#endif
       sox_dsd_status_t status=use_packed?lsx_dsd_f64_encode_process_owned_packed(&encoder,
           converted+consumed*channels,&taken,generation,consumed,&packed,&produced):
           lsx_dsd_f64_encode_process_owned(&encoder,
@@ -5209,8 +5217,10 @@ static int dsd_run_native_encode(void)
     lsx_dsd_report_note_headroom(measured_peak,headroom,spool.frames,scanned,
         source_hz,channels,scan_profile,scan_backend,
         dsd_p07_seconds(&scan_started,&scan_finished),-1.);
+#ifdef LSX_W7_EXPERIMENTAL_FRONTEND
     if (format.length_known && lsx_dsd_packed_write_supported(ofile->ft) &&
         lsx_dsd_f64_encode_packed_supported(&encoder)) lsx_dsd_f64_enable_frontend(&encoder);
+#endif
     if (!dsd_p07_replay(&spool,&encoder,converted,bits,&committed,"PCM encode") ||
         committed!=expected)goto done;
     gettimeofday(&replay_finished,NULL);
