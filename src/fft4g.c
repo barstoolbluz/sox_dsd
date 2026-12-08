@@ -295,6 +295,11 @@ Appendix :
 #include <math.h>
 #include "fft4g.h"
 
+#if !defined(FFT4G_FLOAT) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define R7_FFT_X86 1
+#endif
+
 #ifdef FFT4G_FLOAT
   #define double float
   #define sin   sinf
@@ -322,6 +327,9 @@ static void cft1st(size_t n, double *a, double const *w);
 static void cftbsub(size_t n, double *a, double const *w);
 static void cftfsub(size_t n, double *a, double const *w);
 static void cftmdl(size_t n, unsigned l, double *a, double const *w);
+static void cftfsub_impl(size_t n, double *a, double const *w, unsigned tier);
+static void cftbsub_impl(size_t n, double *a, double const *w, unsigned tier);
+static void cftmdl_select(size_t n, unsigned l, double *a, double const *w, unsigned tier);
 #ifndef SOX_H
 static void dctsub(size_t n, double *a, int nc, double const *c);
 static void dstsub(size_t n, double *a, int nc, double const *c);
@@ -356,7 +364,7 @@ void cdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
 }
 
 
-void rdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
+static void rdft_impl(size_t n, int isgn, double *a, unsigned *ip, double *w, unsigned tier)
 {
     unsigned nw, nc;
     double xi;
@@ -379,10 +387,10 @@ void rdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
     if (isgn >= 0) {
         if (n > 4) {
             bitrv2(n, ip + 2, a);
-            cftfsub(n, a, w);
+            cftfsub_impl(n, a, w, tier);
             rftfsub(n, a, nc, w + nw);
         } else if (n == 4) {
-            cftfsub(n, a, w);
+            cftfsub_impl(n, a, w, tier);
         }
         xi = a[0] - a[1];
         a[0] += a[1];
@@ -393,12 +401,23 @@ void rdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
         if (n > 4) {
             rftbsub(n, a, nc, w + nw);
             bitrv2(n, ip + 2, a);
-            cftbsub(n, a, w);
+            cftbsub_impl(n, a, w, tier);
         } else if (n == 4) {
-            cftfsub(n, a, w);
+            cftfsub_impl(n, a, w, tier);
         }
     }
 }
+
+void rdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
+{
+    rdft_impl(n, isgn, a, ip, w, 0);
+}
+#ifndef FFT4G_FLOAT
+void lsx_rdft_ordered(size_t n, int isgn, double *a, unsigned *ip, double *w, unsigned tier)
+{
+    rdft_impl(n, isgn, a, ip, w, tier);
+}
+#endif
 
 #ifndef SOX_H
 void ddct(size_t n, int isgn, double *a, unsigned *ip, double *w)
@@ -962,7 +981,7 @@ static void bitrv2conj(size_t n, unsigned *ip0, double *a)
 }
 
 
-static void cftfsub(size_t n, double *a, double const *w)
+static void cftfsub_impl(size_t n, double *a, double const *w, unsigned tier)
 {
     unsigned j, j1, j2, j3, l;
     double x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
@@ -972,7 +991,7 @@ static void cftfsub(size_t n, double *a, double const *w)
         cft1st(n, a, w);
         l = 8;
         while ((l << 2) < n) {
-            cftmdl(n, l, a, w);
+            cftmdl_select(n, l, a, w, tier);
             l <<= 2;
         }
     }
@@ -1012,7 +1031,12 @@ static void cftfsub(size_t n, double *a, double const *w)
 }
 
 
-static void cftbsub(size_t n, double *a, double const *w)
+static void cftfsub(size_t n, double *a, double const *w)
+{
+    cftfsub_impl(n, a, w, 0);
+}
+
+static void cftbsub_impl(size_t n, double *a, double const *w, unsigned tier)
 {
     unsigned j, j1, j2, j3, l;
     double x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
@@ -1022,7 +1046,7 @@ static void cftbsub(size_t n, double *a, double const *w)
         cft1st(n, a, w);
         l = 8;
         while ((l << 2) < n) {
-            cftmdl(n, l, a, w);
+            cftmdl_select(n, l, a, w, tier);
             l <<= 2;
         }
     }
@@ -1061,6 +1085,11 @@ static void cftbsub(size_t n, double *a, double const *w)
     }
 }
 
+
+static void cftbsub(size_t n, double *a, double const *w)
+{
+    cftbsub_impl(n, a, w, 0);
+}
 
 static void cft1st(size_t n, double *a, double const *w)
 {
@@ -1291,6 +1320,246 @@ static void cftmdl(size_t n, unsigned l, double *a, double const *w)
             a[j3 + 1] = wk3r * x0i + wk3i * x0r;
         }
     }
+}
+
+#ifdef R7_FFT_X86
+
+__attribute__((target("avx2"))) static inline __m256d v4_swap(__m256d x) { return _mm256_permute_pd(x, 5); }
+__attribute__((target("avx2"))) static inline __m256d v4_addsub(__m256d x, __m256d y) { return _mm256_addsub_pd(x,y); }
+__attribute__((target("avx2"))) static inline __m256d v4_cmul(__m256d x, __m256d r, __m256d i)
+{
+    return v4_addsub(_mm256_mul_pd(r,x), _mm256_mul_pd(i,v4_swap(x)));
+}
+__attribute__((target("avx2"))) static void cftmdl_v4(size_t n, unsigned l, double *a, double const *w)
+{
+    unsigned j, j1, j2, j3, k, k1, k2, m, m2;
+    double wk1r, wk1i, wk2r, wk2i, wk3r, wk3i;
+    double x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
+    
+    m = l << 2;
+    for (j = 0; j < l; j += 2) {
+        j1 = j + l;
+        j2 = j1 + l;
+        j3 = j2 + l;
+        x0r = a[j] + a[j1];
+        x0i = a[j + 1] + a[j1 + 1];
+        x1r = a[j] - a[j1];
+        x1i = a[j + 1] - a[j1 + 1];
+        x2r = a[j2] + a[j3];
+        x2i = a[j2 + 1] + a[j3 + 1];
+        x3r = a[j2] - a[j3];
+        x3i = a[j2 + 1] - a[j3 + 1];
+        a[j] = x0r + x2r;
+        a[j + 1] = x0i + x2i;
+        a[j2] = x0r - x2r;
+        a[j2 + 1] = x0i - x2i;
+        a[j1] = x1r - x3i;
+        a[j1 + 1] = x1i + x3r;
+        a[j3] = x1r + x3i;
+        a[j3 + 1] = x1i - x3r;
+    }
+    wk1r = w[2];
+    for (j = m; j < l + m; j += 2) {
+        j1 = j + l;
+        j2 = j1 + l;
+        j3 = j2 + l;
+        x0r = a[j] + a[j1];
+        x0i = a[j + 1] + a[j1 + 1];
+        x1r = a[j] - a[j1];
+        x1i = a[j + 1] - a[j1 + 1];
+        x2r = a[j2] + a[j3];
+        x2i = a[j2 + 1] + a[j3 + 1];
+        x3r = a[j2] - a[j3];
+        x3i = a[j2 + 1] - a[j3 + 1];
+        a[j] = x0r + x2r;
+        a[j + 1] = x0i + x2i;
+        a[j2] = x2i - x0i;
+        a[j2 + 1] = x0r - x2r;
+        x0r = x1r - x3i;
+        x0i = x1i + x3r;
+        a[j1] = wk1r * (x0r - x0i);
+        a[j1 + 1] = wk1r * (x0r + x0i);
+        x0r = x3i + x1r;
+        x0i = x3r - x1i;
+        a[j3] = wk1r * (x0i - x0r);
+        a[j3 + 1] = wk1r * (x0i + x0r);
+    }
+    k1 = 0;
+    m2 = 2 * m;
+    for (k = m2; k < n; k += m2) {
+        k1 += 2;
+        k2 = 2 * k1;
+        wk2r = w[k1];
+        wk2i = w[k1 + 1];
+        wk1r = w[k2];
+        wk1i = w[k2 + 1];
+        wk3r = wk1r - 2 * wk2i * wk1i;
+        wk3i = 2 * wk2i * wk1r - wk1i;
+        {
+            const __m256d r1 = _mm256_set1_pd(wk1r), i1 = _mm256_set1_pd(wk1i);
+            const __m256d r2 = _mm256_set1_pd(wk2r), i2 = _mm256_set1_pd(wk2i);
+            const __m256d r3 = _mm256_set1_pd(wk3r), i3 = _mm256_set1_pd(wk3i);
+            for (j = k; j < l + (k); j += 4) {
+                __m256d b0 = _mm256_loadu_pd(a+j), b1 = _mm256_loadu_pd(a+j+l);
+                __m256d b2 = _mm256_loadu_pd(a+j+2*l), b3 = _mm256_loadu_pd(a+j+3*l);
+                __m256d x0 = _mm256_add_pd(b0,b1), x1 = _mm256_sub_pd(b0,b1);
+                __m256d x2 = _mm256_add_pd(b2,b3), x3 = _mm256_sub_pd(b2,b3);
+                _mm256_storeu_pd(a+j,_mm256_add_pd(x0,x2));
+                _mm256_storeu_pd(a+j+2*l,v4_cmul(_mm256_sub_pd(x0,x2),r2,i2));
+                _mm256_storeu_pd(a+j+l,v4_cmul(v4_addsub(x1,v4_swap(x3)),r1,i1));
+                /* Swap operands within pairs before alternating add/sub: preserves
+                 * the original real add and imaginary subtract (even signed zero). */
+                _mm256_storeu_pd(a+j+3*l,v4_cmul(v4_swap(v4_addsub(v4_swap(x1),x3)),r3,i3));
+            }
+        }
+        wk1r = w[k2 + 2];
+        wk1i = w[k2 + 3];
+        wk3r = wk1r - 2 * wk2r * wk1i;
+        wk3i = 2 * wk2r * wk1r - wk1i;
+        {
+            const __m256d r1 = _mm256_set1_pd(wk1r), i1 = _mm256_set1_pd(wk1i);
+            const __m256d r2 = _mm256_set1_pd(-wk2i), i2 = _mm256_set1_pd(wk2r);
+            const __m256d r3 = _mm256_set1_pd(wk3r), i3 = _mm256_set1_pd(wk3i);
+            for (j = k + m; j < l + (k + m); j += 4) {
+                __m256d b0 = _mm256_loadu_pd(a+j), b1 = _mm256_loadu_pd(a+j+l);
+                __m256d b2 = _mm256_loadu_pd(a+j+2*l), b3 = _mm256_loadu_pd(a+j+3*l);
+                __m256d x0 = _mm256_add_pd(b0,b1), x1 = _mm256_sub_pd(b0,b1);
+                __m256d x2 = _mm256_add_pd(b2,b3), x3 = _mm256_sub_pd(b2,b3);
+                _mm256_storeu_pd(a+j,_mm256_add_pd(x0,x2));
+                _mm256_storeu_pd(a+j+2*l,v4_cmul(_mm256_sub_pd(x0,x2),r2,i2));
+                _mm256_storeu_pd(a+j+l,v4_cmul(v4_addsub(x1,v4_swap(x3)),r1,i1));
+                /* Swap operands within pairs before alternating add/sub: preserves
+                 * the original real add and imaginary subtract (even signed zero). */
+                _mm256_storeu_pd(a+j+3*l,v4_cmul(v4_swap(v4_addsub(v4_swap(x1),x3)),r3,i3));
+            }
+        }
+    }
+}
+
+__attribute__((target("avx512f"))) static inline __m512d v8_swap(__m512d x) { return _mm512_permute_pd(x, 0x55); }
+__attribute__((target("avx512f"))) static inline __m512d v8_addsub(__m512d x, __m512d y) { return _mm512_mask_sub_pd(_mm512_maskz_add_pd(0xaa, x, y), 0x55, x, y); }
+__attribute__((target("avx512f"))) static inline __m512d v8_cmul(__m512d x, __m512d r, __m512d i)
+{
+    return v8_addsub(_mm512_mul_pd(r,x), _mm512_mul_pd(i,v8_swap(x)));
+}
+__attribute__((target("avx512f"))) static void cftmdl_v8(size_t n, unsigned l, double *a, double const *w)
+{
+    unsigned j, j1, j2, j3, k, k1, k2, m, m2;
+    double wk1r, wk1i, wk2r, wk2i, wk3r, wk3i;
+    double x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
+    
+    m = l << 2;
+    for (j = 0; j < l; j += 2) {
+        j1 = j + l;
+        j2 = j1 + l;
+        j3 = j2 + l;
+        x0r = a[j] + a[j1];
+        x0i = a[j + 1] + a[j1 + 1];
+        x1r = a[j] - a[j1];
+        x1i = a[j + 1] - a[j1 + 1];
+        x2r = a[j2] + a[j3];
+        x2i = a[j2 + 1] + a[j3 + 1];
+        x3r = a[j2] - a[j3];
+        x3i = a[j2 + 1] - a[j3 + 1];
+        a[j] = x0r + x2r;
+        a[j + 1] = x0i + x2i;
+        a[j2] = x0r - x2r;
+        a[j2 + 1] = x0i - x2i;
+        a[j1] = x1r - x3i;
+        a[j1 + 1] = x1i + x3r;
+        a[j3] = x1r + x3i;
+        a[j3 + 1] = x1i - x3r;
+    }
+    wk1r = w[2];
+    for (j = m; j < l + m; j += 2) {
+        j1 = j + l;
+        j2 = j1 + l;
+        j3 = j2 + l;
+        x0r = a[j] + a[j1];
+        x0i = a[j + 1] + a[j1 + 1];
+        x1r = a[j] - a[j1];
+        x1i = a[j + 1] - a[j1 + 1];
+        x2r = a[j2] + a[j3];
+        x2i = a[j2 + 1] + a[j3 + 1];
+        x3r = a[j2] - a[j3];
+        x3i = a[j2 + 1] - a[j3 + 1];
+        a[j] = x0r + x2r;
+        a[j + 1] = x0i + x2i;
+        a[j2] = x2i - x0i;
+        a[j2 + 1] = x0r - x2r;
+        x0r = x1r - x3i;
+        x0i = x1i + x3r;
+        a[j1] = wk1r * (x0r - x0i);
+        a[j1 + 1] = wk1r * (x0r + x0i);
+        x0r = x3i + x1r;
+        x0i = x3r - x1i;
+        a[j3] = wk1r * (x0i - x0r);
+        a[j3 + 1] = wk1r * (x0i + x0r);
+    }
+    k1 = 0;
+    m2 = 2 * m;
+    for (k = m2; k < n; k += m2) {
+        k1 += 2;
+        k2 = 2 * k1;
+        wk2r = w[k1];
+        wk2i = w[k1 + 1];
+        wk1r = w[k2];
+        wk1i = w[k2 + 1];
+        wk3r = wk1r - 2 * wk2i * wk1i;
+        wk3i = 2 * wk2i * wk1r - wk1i;
+        {
+            const __m512d r1 = _mm512_set1_pd(wk1r), i1 = _mm512_set1_pd(wk1i);
+            const __m512d r2 = _mm512_set1_pd(wk2r), i2 = _mm512_set1_pd(wk2i);
+            const __m512d r3 = _mm512_set1_pd(wk3r), i3 = _mm512_set1_pd(wk3i);
+            for (j = k; j < l + (k); j += 8) {
+                __m512d b0 = _mm512_loadu_pd(a+j), b1 = _mm512_loadu_pd(a+j+l);
+                __m512d b2 = _mm512_loadu_pd(a+j+2*l), b3 = _mm512_loadu_pd(a+j+3*l);
+                __m512d x0 = _mm512_add_pd(b0,b1), x1 = _mm512_sub_pd(b0,b1);
+                __m512d x2 = _mm512_add_pd(b2,b3), x3 = _mm512_sub_pd(b2,b3);
+                _mm512_storeu_pd(a+j,_mm512_add_pd(x0,x2));
+                _mm512_storeu_pd(a+j+2*l,v8_cmul(_mm512_sub_pd(x0,x2),r2,i2));
+                _mm512_storeu_pd(a+j+l,v8_cmul(v8_addsub(x1,v8_swap(x3)),r1,i1));
+                /* Swap operands within pairs before alternating add/sub: preserves
+                 * the original real add and imaginary subtract (even signed zero). */
+                _mm512_storeu_pd(a+j+3*l,v8_cmul(v8_swap(v8_addsub(v8_swap(x1),x3)),r3,i3));
+            }
+        }
+        wk1r = w[k2 + 2];
+        wk1i = w[k2 + 3];
+        wk3r = wk1r - 2 * wk2r * wk1i;
+        wk3i = 2 * wk2r * wk1r - wk1i;
+        {
+            const __m512d r1 = _mm512_set1_pd(wk1r), i1 = _mm512_set1_pd(wk1i);
+            const __m512d r2 = _mm512_set1_pd(-wk2i), i2 = _mm512_set1_pd(wk2r);
+            const __m512d r3 = _mm512_set1_pd(wk3r), i3 = _mm512_set1_pd(wk3i);
+            for (j = k + m; j < l + (k + m); j += 8) {
+                __m512d b0 = _mm512_loadu_pd(a+j), b1 = _mm512_loadu_pd(a+j+l);
+                __m512d b2 = _mm512_loadu_pd(a+j+2*l), b3 = _mm512_loadu_pd(a+j+3*l);
+                __m512d x0 = _mm512_add_pd(b0,b1), x1 = _mm512_sub_pd(b0,b1);
+                __m512d x2 = _mm512_add_pd(b2,b3), x3 = _mm512_sub_pd(b2,b3);
+                _mm512_storeu_pd(a+j,_mm512_add_pd(x0,x2));
+                _mm512_storeu_pd(a+j+2*l,v8_cmul(_mm512_sub_pd(x0,x2),r2,i2));
+                _mm512_storeu_pd(a+j+l,v8_cmul(v8_addsub(x1,v8_swap(x3)),r1,i1));
+                /* Swap operands within pairs before alternating add/sub: preserves
+                 * the original real add and imaginary subtract (even signed zero). */
+                _mm512_storeu_pd(a+j+3*l,v8_cmul(v8_swap(v8_addsub(v8_swap(x1),x3)),r3,i3));
+            }
+        }
+    }
+}
+#endif
+
+/* Research leaf: no different FFT algorithm, twiddle table or dependency
+ * chain. The private caller admits the CPU/OS tier once at creation. */
+static void cftmdl_select(size_t n, unsigned l, double *a, double const *w, unsigned tier)
+{
+#ifdef R7_FFT_X86
+    if (tier == 8 && l >= 8 && l % 8 == 0) { cftmdl_v8(n,l,a,w); return; }
+    if (tier == 4 && l >= 4 && l % 4 == 0) { cftmdl_v4(n,l,a,w); return; }
+#else
+    (void)tier;
+#endif
+    cftmdl(n,l,a,w);
 }
 
 

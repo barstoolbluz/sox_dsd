@@ -36,6 +36,7 @@
 #endif
 
 #include "sox_i.h"
+#include "dsd_kernels.h"
 #include "fft4g.h"
 #include "dft_filter.h"
 #include "rate_internal.h"
@@ -111,6 +112,7 @@ typedef struct stage {
 
   /* For a stage with variable (run-time generated) filter coefs: */
   rate_shared_t * shared;
+  unsigned   ordered_fft_tier; /* private finite SRC only; immutable */
   int        dft_filter_num; /* Which, if any, of the 2 DFT filters to use */
 
   /* For a stage with variable L/M: */
@@ -158,6 +160,12 @@ static void cubic_stage_fn(stage_t * p, fifo_t * output_fifo)
   p->at.parts.integer = 0;
 }
 
+static void stage_rdft(stage_t const *p, unsigned len, int type, double *output)
+{
+  if (p->ordered_fft_tier) lsx_safe_rdft_ordered(len, type, output, p->ordered_fft_tier);
+  else lsx_safe_rdft(len, type, output);
+}
+
 static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
 {
   sample_t * output, tmp;
@@ -178,7 +186,7 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
     if (lsx_is_power_of_2(p->L)) { /* F-domain */
       size_t portion = f->dft_length / p->L;
       memcpy(output, input, (unsigned)portion * sizeof(*output));
-      lsx_safe_rdft(portion, 1, output);
+      stage_rdft(p, portion, 1, output);
       for (i = portion + 2; i < (portion << 1); i += 2)
         output[i] = output[(portion << 1) - i],
         output[i+1] = -output[(portion << 1) - i + 1];
@@ -198,7 +206,7 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
           output[i] = input[j];
         p->remL = p->L - 1 - divd.rem;
       }
-      lsx_safe_rdft(f->dft_length, 1, output);
+      stage_rdft(p, f->dft_length, 1, output);
     }
     output[0] *= f->coefs[0];
     if (p->step.parts.integer > 0) {
@@ -208,7 +216,7 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
         output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
         output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
       }
-      lsx_safe_rdft(f->dft_length, -1, output);
+      stage_rdft(p, f->dft_length, -1, output);
       if (p->step.parts.integer != 1) {
         for (j = 0, i = p->remM; i < f->dft_length - overlap; ++j,
             i += p->step.parts.integer)
@@ -226,7 +234,7 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
         output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
       }
       output[1] = f->coefs[i] * output[i] - f->coefs[i+1] * output[i+1];
-      lsx_safe_rdft(f->dft_length >> m, -1, output);
+      stage_rdft(p, f->dft_length >> m, -1, output);
       lsx_fifo_trim_by(output_fifo, (((1 << m) - 1) * f->dft_length + overlap) >>m);
     }
   }
@@ -1163,6 +1171,18 @@ sox_dsd_status_t lsx_rate_f64_create(
       return SOX_DSD_NUMERIC_ERROR;
     }
   }
+  /* Research candidate. Bind to one admitted ISA at finite-SRC creation;
+   * no new public control, no shared mutable selection. */
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+  if (!ctx->identity) {
+    unsigned features = lsx_dsd_features_host();
+    unsigned tier = (features & LSX_DSD_CPU_AVX2) ? 4 : 0;
+    for (int i = 0; i < ctx->rate.num_stages; ++i)
+      if (ctx->rate.stages[i].fn == dft_stage_fn)
+        ctx->rate.stages[i].ordered_fft_tier = tier;
+    lsx_debug("R7 ordered finite FFT tier=%u", tier);
+  }
+#endif
   *out = ctx;
   return SOX_DSD_OK;
 }

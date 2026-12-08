@@ -264,6 +264,14 @@ void lsx_safe_rdft(unsigned len, int type, double * d)
   done_with_fft_cache(is_writer);
 }
 
+/* Same table/cache protocol as the ordinary transform. */
+void lsx_safe_rdft_ordered(unsigned len, int type, double *d, unsigned tier)
+{
+  sox_bool is_writer = update_fft_cache(len);
+  lsx_rdft_ordered(len, type, d, lsx_fft_br, lsx_fft_sc, tier);
+  done_with_fft_cache(is_writer);
+}
+
 void lsx_safe_cdft(unsigned len, int type, double * d)
 {
   sox_bool is_writer = update_fft_cache(len);

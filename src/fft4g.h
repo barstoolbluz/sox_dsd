@@ -19,6 +19,8 @@
 
 void lsx_cdft(size_t, int, double *, unsigned *, double *);
 void lsx_rdft(size_t, int, double *, unsigned *, double *);
+/* Private ordered finite-SRC research leaf. Tier 0 is scalar. */
+void lsx_rdft_ordered(size_t, int, double *, unsigned *, double *, unsigned tier);
 void lsx_ddct(size_t, int, double *, unsigned *, double *);
 void lsx_ddst(size_t, int, double *, unsigned *, double *);
 void lsx_dfct(size_t, double *, double *, unsigned *, double *);
