@@ -982,6 +982,31 @@ static void bitrv2conj(size_t n, unsigned *ip0, double *a)
 }
 
 
+#ifdef R7_FFT_X86
+__attribute__((target("avx2"))) static void r8_fft_final_v4(double *a,unsigned l,int radix4,int inverse)
+{
+    const __m256d odd_sign = _mm256_setr_pd(0.,-0.,0.,-0.);
+    for (unsigned j=0;j<l;j+=4) {
+        __m256d b0=_mm256_loadu_pd(a+j),b1=_mm256_loadu_pd(a+j+l);
+        if (inverse) {b0=_mm256_xor_pd(b0,odd_sign);b1=_mm256_xor_pd(b1,odd_sign);}
+        __m256d x0=_mm256_add_pd(b0,b1),x1=_mm256_sub_pd(b0,b1);
+        if (!radix4) {_mm256_storeu_pd(a+j,x0);_mm256_storeu_pd(a+j+l,x1);continue;}
+        __m256d b2=_mm256_loadu_pd(a+j+2*l),b3=_mm256_loadu_pd(a+j+3*l);
+        __m256d x2=_mm256_add_pd(b2,b3),x3=_mm256_sub_pd(b2,b3),sw=_mm256_permute_pd(x3,5);
+        if (inverse) {
+            x2=_mm256_xor_pd(x2,odd_sign);
+            _mm256_storeu_pd(a+j+l,_mm256_sub_pd(x1,sw));
+            _mm256_storeu_pd(a+j+3*l,_mm256_add_pd(x1,sw));
+        } else {
+            _mm256_storeu_pd(a+j+l,_mm256_addsub_pd(x1,sw));
+            _mm256_storeu_pd(a+j+3*l,_mm256_permute_pd(_mm256_addsub_pd(_mm256_permute_pd(x1,5),x3),5));
+        }
+        _mm256_storeu_pd(a+j,_mm256_add_pd(x0,x2));
+        _mm256_storeu_pd(a+j+2*l,_mm256_sub_pd(x0,x2));
+    }
+}
+#endif
+
 static void cftfsub_impl(size_t n, double *a, double const *w, unsigned tier)
 {
     unsigned j, j1, j2, j3, l;
@@ -996,6 +1021,9 @@ static void cftfsub_impl(size_t n, double *a, double const *w, unsigned tier)
             l <<= 2;
         }
     }
+#ifdef R7_FFT_X86
+    if (tier==4 && l>=4 && !(l%4)) {r8_fft_final_v4(a,l,(l<<2)==n,0);return;}
+#endif
     if ((l << 2) == n) {
         for (j = 0; j < l; j += 2) {
             j1 = j + l;
@@ -1051,6 +1079,9 @@ static void cftbsub_impl(size_t n, double *a, double const *w, unsigned tier)
             l <<= 2;
         }
     }
+#ifdef R7_FFT_X86
+    if (tier==4 && l>=4 && !(l%4)) {r8_fft_final_v4(a,l,(l<<2)==n,1);return;}
+#endif
     if ((l << 2) == n) {
         for (j = 0; j < l; j += 2) {
             j1 = j + l;
