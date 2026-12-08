@@ -365,6 +365,51 @@ void cdft(size_t n, int isgn, double *a, unsigned *ip, double *w)
 }
 
 
+#ifdef R7_FFT_X86
+__attribute__((target("avx2"))) static void r8_real_split_v4(size_t n,double *a,unsigned nc,const double *c,int inverse)
+{
+    unsigned m=n>>1,ks=2*nc/m,j=2,kk=ks;
+    if (inverse) a[1]=-a[1];
+    const __m256d odd_sign=_mm256_setr_pd(0.,-0.,0.,-0.);
+    for (;j+2<m;j+=4,kk+=2*ks) {
+        unsigned k=n-j;
+        double r0=.5-c[nc-kk],r1=.5-c[nc-kk-ks],i0=c[kk],i1=c[kk+ks];
+        __m256d b0=_mm256_loadu_pd(a+j),br=_mm256_loadu_pd(a+k-2);
+        __m256d b1=_mm256_permute2f128_pd(br,br,1);
+        __m256d x=_mm256_sub_pd(b0,_mm256_xor_pd(b1,odd_sign));
+        __m256d p=_mm256_mul_pd(_mm256_setr_pd(r0,r0,r1,r1),x),q=_mm256_mul_pd(_mm256_setr_pd(i0,i0,i1,i1),_mm256_permute_pd(x,5));
+        __m256d y=inverse?_mm256_add_pd(p,_mm256_xor_pd(q,odd_sign)):_mm256_addsub_pd(p,q);
+        if (inverse) {
+            _mm256_storeu_pd(a+j,_mm256_sub_pd(_mm256_blend_pd(b0,y,10),_mm256_blend_pd(y,b0,10)));
+            __m256d t=_mm256_add_pd(_mm256_blend_pd(b1,y,10),_mm256_xor_pd(_mm256_blend_pd(y,b1,10),odd_sign));
+            _mm256_storeu_pd(a+k-2,_mm256_permute2f128_pd(t,t,1));
+        } else {
+            _mm256_storeu_pd(a+j,_mm256_sub_pd(b0,y));
+            __m256d t=_mm256_add_pd(b1,_mm256_xor_pd(y,odd_sign));
+            _mm256_storeu_pd(a+k-2,_mm256_permute2f128_pd(t,t,1));
+        }
+    }
+    for (;j<m;j+=2,kk+=ks) {
+        unsigned k=n-j;double wkr=.5-c[nc-kk],wki=c[kk],xr=a[j]-a[k],xi=a[j+1]+a[k+1];
+        if (inverse) {
+            double yr=wkr*xr+wki*xi,yi=wkr*xi-wki*xr;
+            a[j]-=yr;a[j+1]=yi-a[j+1];a[k]+=yr;a[k+1]=yi-a[k+1];
+        } else {
+            double yr=wkr*xr-wki*xi,yi=wkr*xi+wki*xr;
+            a[j]-=yr;a[j+1]-=yi;a[k]+=yr;a[k+1]-=yi;
+        }
+    }
+    if (inverse) a[m+1]=-a[m+1];
+}
+#endif
+static void r8_real_split(size_t n,double *a,unsigned nc,const double *c,int inverse,unsigned tier)
+{
+#ifdef R7_FFT_X86
+    if (tier==4 && n>=16) {r8_real_split_v4(n,a,nc,c,inverse);return;}
+#endif
+    if (inverse) rftbsub(n,a,nc,c);else rftfsub(n,a,nc,c);
+}
+
 static void rdft_impl(size_t n, int isgn, double *a, unsigned *ip, double *w, unsigned tier)
 {
     unsigned nw, nc;
@@ -389,7 +434,7 @@ static void rdft_impl(size_t n, int isgn, double *a, unsigned *ip, double *w, un
         if (n > 4) {
             bitrv2(n, ip + 2, a);
             cftfsub_impl(n, a, w, tier);
-            rftfsub(n, a, nc, w + nw);
+            r8_real_split(n,a,nc,w+nw,0,tier);
         } else if (n == 4) {
             cftfsub_impl(n, a, w, tier);
         }
@@ -400,7 +445,7 @@ static void rdft_impl(size_t n, int isgn, double *a, unsigned *ip, double *w, un
         a[1] = 0.5 * (a[0] - a[1]);
         a[0] -= a[1];
         if (n > 4) {
-            rftbsub(n, a, nc, w + nw);
+            r8_real_split(n,a,nc,w+nw,1,tier);
             bitrv2(n, ip + 2, a);
             cftbsub_impl(n, a, w, tier);
         } else if (n == 4) {
