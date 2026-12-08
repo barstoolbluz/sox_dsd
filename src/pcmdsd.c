@@ -27,6 +27,10 @@ extern const char *sdm10_perf_kernel(void);
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && FLT_EVAL_METHOD == 0
+#include <immintrin.h>
+#define R7_PAIR_PEAK_AVX2 1
+#endif
 
 #define PCMDSD_BATCH 256
 #define PCMDSD_NATIVE_BATCH 512
@@ -143,6 +147,9 @@ struct lsx_pcmdsd {
   lsx_sdm256 sdm256;
   lsx_sdm1024 sdm1024;
   int sdm1024_paired;
+#ifdef R7_PAIR_PEAK_AVX2
+  unsigned sdm1024_pair_peak_avx2; /* immutable, VL dispatch only */
+#endif
   uint64_t native_received;
   lsx_pcmdsd_report report;
   sox_dsd_status_t error;
@@ -309,6 +316,9 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   if (profile->sdm1024) {
     if (lsx_sdm1024_init(&p->sdm1024)) {lsx_pcmdsd_destroy(p);return SOX_DSD_UNSUPPORTED;}
+#ifdef R7_PAIR_PEAK_AVX2
+    p->sdm1024_pair_peak_avx2=!strcmp(p->sdm1024.pair_backend,"sdm1024-pair-vl");
+#endif
     *out=p;return SOX_DSD_OK;
   }
   if (profile->sdm256_r5) {
@@ -883,6 +893,28 @@ int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
 {
   return l && r && l->profile->sdm1024 && l->profile==r->profile && !l->peak_only && !r->peak_only;
 }
+#ifdef R7_PAIR_PEAK_AVX2
+/* The packed paired controller has accepted every word in this block. The
+ * peak is an absolute finite maximum, not a floating-point sum. Evaluate the
+ * planar buffers already available here, with no interleaved scalar rescan.
+ * Do not use this shortcut on a rejected prefix or a different backend. */
+__attribute__((target("avx2"))) static void r7_pair_peak(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const double *a,const double *b,size_t n)
+{
+  const __m256d sign=_mm256_set1_pd(-0.);
+  __m256d pl=_mm256_setzero_pd(),pr=pl;
+  size_t i=0;
+  double vl[4],vr[4];
+  for(;i+4<=n;i+=4){
+    pl=_mm256_max_pd(pl,_mm256_andnot_pd(sign,_mm256_loadu_pd(a+i)));
+    pr=_mm256_max_pd(pr,_mm256_andnot_pd(sign,_mm256_loadu_pd(b+i)));
+  }
+  _mm256_storeu_pd(vl,pl);_mm256_storeu_pd(vr,pr);
+  for(unsigned j=0;j<4;++j){if(vl[j]>l->report.peak)l->report.peak=vl[j];if(vr[j]>r->report.peak)r->report.peak=vr[j];}
+  for(;i<n;++i){if(fabs(a[i])>l->report.peak)l->report.peak=fabs(a[i]);if(fabs(b[i])>r->report.peak)r->report.peak=fabs(b[i]);}
+  l->sdm.frames=l->sdm1024.state.frames;r->sdm.frames=r->sdm1024.state.frames;
+}
+#endif
 /* Both independent SRC pipelines produce the same count from the same timebase.
  * Only the shared-prefix kernel commits physical states. The coordinator never
  * publishes output from a failed call. Raw generation is bounded to one block. */
@@ -905,8 +937,16 @@ static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
   if (ml) {
     for (i=0;i<ml;++i) {x[2*i]=a[i];x[2*i+1]=b[i];}
     k=lsx_sdm1024_process_pair(&l->sdm1024,&r->sdm1024,x,ml,bits,stride);
+#ifdef R7_PAIR_PEAK_AVX2
+    if (packed && l->sdm1024_pair_peak_avx2 && r->sdm1024_pair_peak_avx2 &&
+        k==ml && !l->sdm1024.state.status && !r->sdm1024.state.status)
+      r7_pair_peak(l,r,a,b,k);
+    else
+#endif
+    {
     sdm1024_output(l,x,2,bits,ol,k,k+(k<ml && l->sdm1024.state.status && l->sdm1024.state.status!=6));
     sdm1024_output(r,x+1,2,bits+stride,orr,k,k+(k<ml && r->sdm1024.state.status && r->sdm1024.state.status!=6));
+    }
     if (l->sdm1024.state.status || r->sdm1024.state.status || k!=ml) {
       if (l->sdm1024.state.status) sdm1024_failure(l,k<ml?a[k]:0.);
       if (r->sdm1024.state.status) sdm1024_failure(r,k<ml?b[k]:0.);
