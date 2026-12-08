@@ -47,6 +47,7 @@ struct lsx_dsd_report_context {
   lsx_dsd_stats *effect_stat; /* most recent dsdstat; channels ordered */
   unsigned out_of_memory;
   int frontend_present;
+  int fast_retained_active;
   uint64_t fast_batches,fast_worker_steps,fast_accepted_steps,fast_handbacks;
   size_t fast_peak_checkpoint_bytes;
   unsigned predictive_present;
@@ -471,12 +472,13 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
 }
 
 void lsx_dsd_report_note_fast_batch(uint64_t batches,uint64_t worker_steps,
-    uint64_t accepted,uint64_t handbacks,size_t peak_bytes)
+    uint64_t accepted,uint64_t handbacks,size_t peak_bytes,int retained_active)
 {
   lsx_dsd_report_context *r=current_report;
   if (!r) return;
   r->frontend_present=1;r->fast_batches=batches;r->fast_worker_steps=worker_steps;
   r->fast_accepted_steps=accepted;r->fast_handbacks=handbacks;r->fast_peak_checkpoint_bytes=peak_bytes;
+  r->fast_retained_active=retained_active;
 }
 
 /* Phase 07 records facts measured by the actual completed scan and replay.
@@ -760,6 +762,7 @@ void lsx_dsd_report_json(FILE *f,const lsx_dsd_report_context *r,
     fputs(",\"accepted_dsp_steps\":",f);jint(f,r->fast_accepted_steps);
     fputs(",\"handbacks\":",f);jint(f,r->fast_handbacks);
     fputs(",\"peak_checkpoint_bytes\":",f);jint(f,r->fast_peak_checkpoint_bytes);
+    fputs(",\"retained_active\":",f);fputs(r->fast_retained_active?"true":"false",f);
     fputc('}',f);
   }
   if (r && r->predictive_present) {

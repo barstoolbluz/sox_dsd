@@ -5238,7 +5238,8 @@ static int dsd_run_native_encode(void)
 done:
 #ifdef LSX_W7_EXPERIMENTAL_FRONTEND
   lsx_dsd_report_note_fast_batch(encoder.batch_calls,encoder.batch_worker_steps,
-      encoder.batch_accepted_steps,encoder.batch_handbacks,encoder.batch_peak_checkpoint_bytes);
+      encoder.batch_accepted_steps,encoder.batch_handbacks,encoder.batch_peak_checkpoint_bytes,
+      encoder.fast_batch != NULL);
   lsx_dsd_report_note_predictive(encoder.predictive_steps,encoder.predictive_refusals,
       encoder.predictive_restores,encoder.predictive_peak_checkpoint_bytes);
 #endif
