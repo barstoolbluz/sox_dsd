@@ -324,6 +324,7 @@ Appendix :
 static void bitrv2conj(size_t n, unsigned *ip, double *a);
 static void bitrv2(size_t n, unsigned *ip, double *a);
 static void cft1st(size_t n, double *a, double const *w);
+static void cft1st_select(size_t n, double *a, double const *w, unsigned tier);
 static void cftbsub(size_t n, double *a, double const *w);
 static void cftfsub(size_t n, double *a, double const *w);
 static void cftmdl(size_t n, unsigned l, double *a, double const *w);
@@ -988,7 +989,7 @@ static void cftfsub_impl(size_t n, double *a, double const *w, unsigned tier)
     
     l = 2;
     if (n > 8) {
-        cft1st(n, a, w);
+        cft1st_select(n, a, w, tier);
         l = 8;
         while ((l << 2) < n) {
             cftmdl_select(n, l, a, w, tier);
@@ -1043,7 +1044,7 @@ static void cftbsub_impl(size_t n, double *a, double const *w, unsigned tier)
     
     l = 2;
     if (n > 8) {
-        cft1st(n, a, w);
+        cft1st_select(n, a, w, tier);
         l = 8;
         while ((l << 2) < n) {
             cftmdl_select(n, l, a, w, tier);
@@ -1330,6 +1331,34 @@ __attribute__((target("avx2"))) static inline __m256d v4_cmul(__m256d x, __m256d
 {
     return v4_addsub(_mm256_mul_pd(r,x), _mm256_mul_pd(i,v4_swap(x)));
 }
+/* First-stage pairs are adjacent eight-word butterflies. Keep the two
+ * special butterflies scalar, and calculate each twiddle exactly as the
+ * original before packing its independent complex operands. */
+__attribute__((target("avx2"))) static inline __m256d first_load(const double *a)
+{
+    return _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(a)),_mm_loadu_pd(a+8),1);
+}
+__attribute__((target("avx2"))) static inline void first_store(double *a,__m256d x)
+{
+    _mm_storeu_pd(a,_mm256_castpd256_pd128(x));
+    _mm_storeu_pd(a+8,_mm256_extractf128_pd(x,1));
+}
+__attribute__((target("avx2"))) static void cft1st_v4(size_t n,double *a,const double *w)
+{
+    cft1st(16,a,w);
+    for(size_t j=16;j<n;j+=16){
+        size_t k1=j/8,k2=2*k1;
+        double r2=w[k1],i2=w[k1+1],r1a=w[k2],i1a=w[k2+1],r1b=w[k2+2],i1b=w[k2+3];
+        double r3a=r1a-2*i2*i1a,i3a=2*i2*r1a-i1a;
+        double r3b=r1b-2*r2*i1b,i3b=2*r2*r1b-i1b;
+        __m256d b0=first_load(a+j),b1=first_load(a+j+2),b2=first_load(a+j+4),b3=first_load(a+j+6);
+        __m256d x0=_mm256_add_pd(b0,b1),x1=_mm256_sub_pd(b0,b1),x2=_mm256_add_pd(b2,b3),x3=_mm256_sub_pd(b2,b3);
+        first_store(a+j,_mm256_add_pd(x0,x2));
+        first_store(a+j+4,v4_cmul(_mm256_sub_pd(x0,x2),_mm256_setr_pd(r2,r2,-i2,-i2),_mm256_setr_pd(i2,i2,r2,r2)));
+        first_store(a+j+2,v4_cmul(v4_addsub(x1,v4_swap(x3)),_mm256_setr_pd(r1a,r1a,r1b,r1b),_mm256_setr_pd(i1a,i1a,i1b,i1b)));
+        first_store(a+j+6,v4_cmul(v4_swap(v4_addsub(v4_swap(x1),x3)),_mm256_setr_pd(r3a,r3a,r3b,r3b),_mm256_setr_pd(i3a,i3a,i3b,i3b)));
+    }
+}
 __attribute__((target("avx2"))) static void cftmdl_v4(size_t n, unsigned l, double *a, double const *w)
 {
     unsigned j, j1, j2, j3, k, k1, k2, m, m2;
@@ -1551,6 +1580,16 @@ __attribute__((target("avx512f"))) static void cftmdl_v8(size_t n, unsigned l, d
 
 /* Research leaf: no different FFT algorithm, twiddle table or dependency
  * chain. The private caller admits the CPU/OS tier once at creation. */
+static void cft1st_select(size_t n,double *a,const double *w,unsigned tier)
+{
+#ifdef R7_FFT_X86
+    if(tier==4 && n>=16 && n%16==0){cft1st_v4(n,a,w);return;}
+#else
+    (void)tier;
+#endif
+    cft1st(n,a,w);
+}
+
 static void cftmdl_select(size_t n, unsigned l, double *a, double const *w, unsigned tier)
 {
 #ifdef R7_FFT_X86
