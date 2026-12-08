@@ -41,6 +41,7 @@
 #include "dft_filter.h"
 #include "rate_internal.h"
 #include "dsd.h"
+#include "r7_spectral.h"
 
 typedef double raw_coef_t;
 
@@ -211,6 +212,10 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
     output[0] *= f->coefs[0];
     if (p->step.parts.integer > 0) {
       output[1] *= f->coefs[1];
+#ifdef LSX_R7_SPECTRAL_X86
+      if (p->ordered_fft_tier==4) r7_spectral_avx2(output,f->coefs,f->dft_length);
+      else
+#endif
       for (i = 2; i < f->dft_length; i += 2) {
         tmp = output[i];
         output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
@@ -228,6 +233,12 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
     }
     else { /* F-domain */
       int m = -p->step.parts.integer;
+#ifdef LSX_R7_SPECTRAL_X86
+      if (p->ordered_fft_tier==4) {
+        i=max(2,f->dft_length >> m);
+        r7_spectral_avx2(output,f->coefs,i);
+      } else
+#endif
       for (i = 2; i < (f->dft_length >> m); i += 2) {
         tmp = output[i];
         output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
