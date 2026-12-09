@@ -54,7 +54,19 @@ size_t encode_batch(const Config *c,State *s,const double *x,size_t n,uint8_t *o
  __m256d e0=load4(s,0,0),o0=load4(s,0,1),e1=load4(s,0,4),o1=load4(s,0,5),pe0=load4(s,1,0),po0=load4(s,1,1),pe1=load4(s,1,4),po1=load4(s,1,5);
  const __m256d ae0=coeff4(c->a,0),ao0=coeff4(c->a,1),ae1=coeff4(c->a,4),ao1=coeff4(c->a,5),g0=coeff4(c->g,0),g1=coeff4(c->g,4),ce0=coeff4(caps,0),co0=coeff4(caps,1),ce1=coeff4(caps,4),co1=coeff4(caps,5);
 #endif
-#ifdef VTELEM
+#ifdef R7_PAIR_POP32
+ /* Low two uint32 lanes hold independent population windows; upper lanes
+  * are ignored. All unsigned arithmetic wraps exactly like the scalar path. */
+ __m128i hv=_mm_setr_epi32(s[0].hist,s[1].hist,0,0),
+   nv=_mm_setr_epi32(s[0].histn,s[1].histn,0,0),
+   pv=_mm_setr_epi32(s[0].pop,s[1].pop,0,0),
+   mnv=_mm_setr_epi32(s[0].minpop,s[1].minpop,0,0),
+   mxv=_mm_setr_epi32(s[0].maxpop,s[1].maxpop,0,0);
+ const __m128i i1=_mm_set1_epi32(1), i27=_mm_set1_epi32(27),
+   i28=_mm_set1_epi32(28), i4=_mm_set1_epi32(4), i20=_mm_set1_epi32(20),
+   hmask=_mm_set1_epi32(0xfffffff);
+ uint32_t hist[2],hn[2],pop[2],minpop[2],maxpop[2];uint64_t run[2],maxrun[2],ones[2];unsigned last[2];
+#elif defined(VTELEM)
  U hist,hn,pop,minpop,maxpop,run,maxrun,ones,last;
 #else
  uint32_t hist[2],hn[2],pop[2],minpop[2],maxpop[2];uint64_t run[2],maxrun[2],ones[2];unsigned last[2];
@@ -86,7 +98,7 @@ size_t encode_batch(const Config *c,State *s,const double *x,size_t n,uint8_t *o
   v=_mm_add_pd(v,_mm_mul_pd(bias,prev));
 #endif
   unsigned kv=(unsigned)_mm_movemask_pd(_mm_cmple_pd(abs2(v),eight));
-#ifndef VTELEM
+#if !defined(VTELEM) && !defined(R7_PAIR_POP32)
   unsigned bits=(unsigned)_mm_movemask_pd(v)^3u;
 #endif
   __m128d y=_mm_or_pd(_mm_and_pd(v,sign),one),d0=_mm_sub_pd(db,y);
@@ -101,7 +113,15 @@ size_t encode_batch(const Config *c,State *s,const double *x,size_t n,uint8_t *o
   unsigned ke=255,ko=255;
   if(allstate!=15){ke=(unsigned)_mm256_movemask_pd(ge0)|((unsigned)_mm256_movemask_pd(ge1)<<4);ko=(unsigned)_mm256_movemask_pd(go0)|((unsigned)_mm256_movemask_pd(go1)<<4);}
 #endif
-#ifdef VTELEM
+#ifdef R7_PAIR_POP32
+  __m128i bit=_mm_xor_si128(_mm_shuffle_epi32(_mm_srli_epi64(_mm_castpd_si128(v),63),_MM_SHUFFLE(3,1,2,0)),i1);
+  __m128i outgoing=_mm_and_si128(_mm_srli_epi32(hv,27),i1);
+  outgoing=_mm_and_si128(outgoing,_mm_cmpeq_epi32(nv,i28));
+  __m128i pnext=_mm_sub_epi32(_mm_add_epi32(pv,bit),outgoing);
+  /* Unsigned interval test is equivalent even for arbitrary initial uint32 values. */
+  unsigned kp=(_mm_cmp_epu32_mask(nv,i27,_MM_CMPINT_LT)|
+    _mm_cmp_epu32_mask(_mm_sub_epi32(pnext,i4),i20,_MM_CMPINT_LE))&3u;
+#elif defined(VTELEM)
   U bit=us(1)-((U)v>>63),pnext=(pop+bit-((hist>>27)&us(1)&(U)(hn==us(28))))&us(UINT32_MAX);
   U goodp=(U)(hn<us(27))|((U)(pnext>=us(4))&(U)(pnext<=us(24)));
   unsigned kp=(unsigned)_mm_movemask_pd((__m128d)goodp);
@@ -123,7 +143,12 @@ size_t encode_batch(const Config *c,State *s,const double *x,size_t n,uint8_t *o
   e0=ne0;o0=no0;e1=ne1;o1=no1;pe0=max4(pe0,be0);po0=max4(po0,bo0);pe1=max4(pe1,be1);po1=max4(po1,bo1);
 #endif
   vpeak=max2(vpeak,abs2(v));prev=y;
-#ifdef VTELEM
+#ifdef R7_PAIR_POP32
+  pv=pnext;hv=_mm_and_si128(_mm_or_si128(_mm_slli_epi32(hv,1),bit),hmask);
+  nv=_mm_mask_add_epi32(nv,_mm_cmp_epu32_mask(nv,i28,_MM_CMPINT_LT),nv,i1);
+  __mmask8 full=_mm_cmp_epi32_mask(nv,i28,_MM_CMPINT_EQ);
+  mnv=_mm_mask_min_epu32(mnv,full,mnv,pv);mxv=_mm_mask_max_epu32(mxv,full,mxv,pv);
+#elif defined(VTELEM)
   pop=pnext;hist=((hist<<1)|bit)&us(0xfffffff);hn+=((U)(hn<us(28))&us(1));
   U full=(U)(hn==us(28));minpop=sel(full,umin(minpop,pop),minpop);maxpop=sel(full,umax(maxpop,pop),maxpop);
   run=(run&(U)(last==bit))+us(1);last=bit;maxrun=umax(maxrun,run);ones+=bit;
@@ -134,8 +159,16 @@ size_t encode_batch(const Config *c,State *s,const double *x,size_t n,uint8_t *o
    /* Run and count telemetry is accumulated from committed bytes. */
   }
 #endif
+#ifdef R7_PAIR_POP32
+  if((k&7)==7){hist[0]=(uint32_t)_mm_cvtsi128_si32(hv);hist[1]=(uint32_t)_mm_extract_epi32(hv,1);}
+#endif
   if((k&7)==7){for(unsigned j=0;j<2;j++){unsigned b=hist[j]&255u;out[j*out_stride+(k>>3)]=(uint8_t)b;tele_byte(b,&last[j],&run[j],&maxrun[j],&ones[j]);}}
  }
+#ifdef R7_PAIR_POP32
+ #define R7_STORE_PAIR(dst,src) do{(dst)[0]=(uint32_t)_mm_cvtsi128_si32(src);(dst)[1]=(uint32_t)_mm_extract_epi32(src,1);}while(0)
+ R7_STORE_PAIR(hist,hv);R7_STORE_PAIR(hn,nv);R7_STORE_PAIR(pop,pv);R7_STORE_PAIR(minpop,mnv);R7_STORE_PAIR(maxpop,mxv);
+ #undef R7_STORE_PAIR
+#endif
  if(k&7){for(unsigned j=0;j<2;j++){unsigned nbit=k&7;out[j*out_stride+(k>>3)]=(uint8_t)(hist[j]<<(8-nbit));tele_bits(hist[j],nbit,&last[j],&run[j],&maxrun[j],&ones[j]);}}
  else if(k<n){out[k>>3]=0;out[out_stride+(k>>3)]=0;}
 #ifdef WIDE
