@@ -629,6 +629,23 @@ static int dff_write_buf(sox_format_t *ft)
 	return SOX_SUCCESS;
 }
 
+/* The reader exposes whole channel bytes as a uint64_t interleaved
+ * bit count. Reserve space for the final partial group as well as complete
+ * groups, before consuming any bits from this logical write. */
+static int dff_check_write_extent(sox_format_t *ft, size_t frames)
+{
+  struct dsdiff *dff = ft->priv;
+  uint64_t remaining;
+  if (dff->data_size <= UINT64_MAX / 8u) {
+    remaining = ((UINT64_MAX / 8u - dff->data_size) /
+        ft->signal.channels) * 8u;
+    if (dff->bit_pos <= remaining && frames <= remaining - dff->bit_pos)
+      return SOX_SUCCESS;
+  }
+  lsx_fail_errno(ft, SOX_EOF, "DSDIFF padded interleaved count overflow");
+  return dff->write_error = SOX_EOF;
+}
+
 static void dff_write_bits(struct dsdiff *dff, const sox_sample_t *buf,
                            unsigned channels, unsigned start_bit, unsigned len)
 {
@@ -656,6 +673,8 @@ static size_t dff_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 		return 0;
 
 	len /= nchan;
+	if (dff_check_write_extent(ft, len))
+		return 0;
 
 	if (dff->bit_pos) {
 		unsigned pre = min(len, 8 - dff->bit_pos);
@@ -703,7 +722,7 @@ size_t lsx_dff_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
   struct dsdiff *dff = ft->priv;
   unsigned channels = ft->signal.channels, c;
   size_t at = 0;
-  if (dff->write_error) return 0;
+  if (dff->write_error || dff_check_write_extent(ft, b->frames)) return 0;
   if (dff->bit_pos) {
     unsigned pre = (unsigned)min(b->frames, (size_t)(8 - dff->bit_pos));
     for (c = 0; c < channels; ++c)

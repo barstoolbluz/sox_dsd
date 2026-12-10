@@ -467,6 +467,20 @@ static int dsf_write_buf(sox_format_t *ft)
 	return SOX_SUCCESS;
 }
 
+/* DSF stores valid frames, but the reader and generic writer accounting
+ * expose interleaved samples. Reject an unrepresentable cumulative count
+ * before modifying the pending block or committing payload bytes. */
+static int dsf_check_write_extent(sox_format_t *ft, size_t frames)
+{
+  struct dsf *dsf = ft->priv;
+  uint64_t limit = UINT64_MAX / dsf->chan_num;
+  if (dsf->scount <= limit && frames <= limit - dsf->scount)
+    return SOX_SUCCESS;
+  lsx_fail_errno(ft, SOX_EOF, "DSF interleaved count overflow");
+  dsf->write_failed = 1;
+  return SOX_EOF;
+}
+
 static void dsf_write_bits(struct dsf *dsf, const sox_sample_t *buf,
 			   unsigned start_bit, unsigned len)
 {
@@ -494,6 +508,8 @@ static size_t dsf_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 	if (dsf->write_failed)
 		return 0;
 	len /= nchan;
+	if (dsf_check_write_extent(ft, len))
+		return 0;
 
 	if (dsf->bit_pos) {
 		unsigned pre = min(len, 8 - dsf->bit_pos);
@@ -543,7 +559,7 @@ size_t lsx_dsf_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
   struct dsf *dsf = ft->priv;
   size_t at = 0;
   unsigned c;
-  if (dsf->write_failed) return 0;
+  if (dsf->write_failed || dsf_check_write_extent(ft, b->frames)) return 0;
   while (at < b->frames) {
     size_t remaining = b->frames - at;
     if (!dsf->bit_pos && remaining >= 8 && !((b->bit_offset + at) & 7u)) {
