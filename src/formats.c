@@ -2075,6 +2075,21 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
         "DSF cannot encode this channel identity":
         "native DSD: output channel roles are unrepresentable");return NULL;
   }
+  /* DFF stores whole bytes per channel. Its reader exposes the padded
+   * interleaved bit count as uint64_t, so a representable valid-frame
+   * count alone is insufficient. Check known extents before acquiring or
+   * truncating the destination; preserve the existing length sentinels. */
+  if (!strcmp(handler->names[0],"dff") && signal->length != SOX_UNSPEC &&
+      signal->length != SOX_UNKNOWN_LEN && signal->length != SOX_IGNORE_LENGTH) {
+    uint64_t payload_bytes, chunk_span;
+    if (signal->length % signal->channels ||
+        !lsx_dsd_dff_extent(signal->length / signal->channels,
+            signal->channels, &payload_bytes, &chunk_span) ||
+        payload_bytes > UINT64_MAX / 8u) {
+      lsx_fail("native DSD: declared DFF extent is unrepresentable");
+      return NULL;
+    }
+  }
   if (cancel_requested && cancel_requested()) {
     lsx_fail("native DSD: cancelled before output commit");return NULL;
   }
