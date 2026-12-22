@@ -1209,7 +1209,15 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
    * read: its null source is not a valid memcpy argument even for n=0. */
   if (!lsx_fifo_occupancy(&ctx->rate.stages[ctx->rate.num_stages].fifo))
     return 0;
-  rate_output(&ctx->rate, output, &n);
+  /* The finite path counts delivered frames in uint64_t.  Do not update
+   * the legacy signed samples_out counter: a valid finite count can
+   * exceed INT64_MAX, and no finite operation uses that legacy counter.
+   * The allowed bound above also prevents delivered from wrapping. */
+  {
+    fifo_t *fifo = &ctx->rate.stages[ctx->rate.num_stages].fifo;
+    n = min(n, lsx_fifo_occupancy(fifo));
+    lsx_fifo_read(fifo, n, output);
+  }
   ctx->delivered += n;
   return n;
 }
