@@ -3930,6 +3930,15 @@ static int dsd_report_publish(char const *status)
     if (!files[i]->ft ||
         sox_dsd_get_stream_info(files[i]->ft,&infos[i])!=SOX_DSD_OK)
       memset(&infos[i],0,sizeof(*infos));
+    /* Strict64 FLAC metadata comes from the admitted built-in reader's
+     * STREAMINFO, not the DSD-layout bridge or inferred output length. */
+    if (precision_requested == LSX_PRECISION_64 && files[i]->ft) {
+      lsx_pcm_f64_flac_facts flac_facts;
+      if (lsx_pcm_f64_flac_query(files[i]->ft,&flac_facts)==PCM_F64_OK) {
+        infos[i].length_known=flac_facts.stream.length_known;
+        infos[i].frames=flac_facts.stream.total_frames;
+      }
+    }
     if (files[i]->ft) {
       sox_dsd_layout_t *copy=NULL;
       if (sox_dsd_get_layout(files[i]->ft,&copy)==SOX_DSD_OK)
@@ -4423,8 +4432,12 @@ static int dsd_run_native_pcm(void)
         lsx_pcm_f64_flac_read(source,(pcm_f64_output){input,capacity});
     if (pcm_f64_is_failure(read_result.status) ||
         read_result.produced_frames>capacity) {
-      lsx_fail("native PCM64: input read failed: %s",
-          pcm_f64_status_name(read_result.status));
+      if (!wav_input && source->sox_errno && source->sox_errstr[0])
+        lsx_fail("native PCM64: input read failed: %s (%s)",
+            pcm_f64_status_name(read_result.status),source->sox_errstr);
+      else
+        lsx_fail("native PCM64: input read failed: %s",
+            pcm_f64_status_name(read_result.status));
       goto done;
     }
     while (consumed<read_result.produced_frames) {
@@ -5028,8 +5041,12 @@ static int dsd_run_native_encode(void)
         lsx_pcm_f64_flac_read(source,(pcm_f64_output){input,capacity});
     if (pcm_f64_is_failure(read_result.status) ||
         read_result.produced_frames>capacity) {
-      lsx_fail("native PCM-to-DSD: source read: %s",
-          pcm_f64_status_name(read_result.status));goto done;
+      if (!wav_input && source->sox_errno && source->sox_errstr[0])
+        lsx_fail("native PCM-to-DSD: source read: %s (%s)",
+            pcm_f64_status_name(read_result.status),source->sox_errstr);
+      else
+        lsx_fail("native PCM-to-DSD: source read: %s",
+            pcm_f64_status_name(read_result.status));goto done;
     }
     if (read_result.produced_frames) {
       pcm_f64_progress gain=lsx_dsd_f64_process(&pcm,

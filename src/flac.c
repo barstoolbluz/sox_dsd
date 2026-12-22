@@ -41,6 +41,10 @@ typedef struct {
    * retained across reads, never present in a dynamically loaded plugin. */
   sox_sample_t *native_scratch;
   size_t native_scratch_samples;
+  /* Native terminal state survives libFLAC's finish/reset. */
+  int native_terminal; /* 0: open, 1: verified EOF, -1: failed EOF */
+  bool native_finish_called;
+  bool native_seek_attempted;
 #endif
 
   FLAC__StreamDecoder * decoder;
@@ -98,7 +102,13 @@ pcm_f64_status lsx_flac_native_decoder_state(const sox_format_t *ft,
   if (!ft || !at_eof || !ft->priv || ft->mode != 'r')
     return PCM_F64_ARGUMENT;
   p = (const priv_t *)ft->priv;
-  if (!p->decoder || ft->sox_errno) return PCM_F64_IO;
+  if (!p->decoder || ft->sox_errno || p->native_terminal < 0)
+    return PCM_F64_IO;
+  if (p->native_seek_attempted) return PCM_F64_UNSUPPORTED;
+  if (p->native_terminal > 0) {
+    *at_eof = true;
+    return PCM_F64_OK;
+  }
   state = FLAC__stream_decoder_get_state(p->decoder);
   *at_eof = state == FLAC__STREAM_DECODER_END_OF_STREAM;
   return state > FLAC__STREAM_DECODER_END_OF_STREAM ?
@@ -345,6 +355,9 @@ static size_t read_samples(sox_format_t * const ft, sox_sample_t * sampleBuffer,
 {
   priv_t * p = (priv_t *)ft->priv;
   size_t prev_requested;
+#if defined(STATIC_FLAC) || !defined(HAVE_LIBLTDL)
+  if (p->native_terminal) return 0;
+#endif
 
   if (p->seek_pending) {
     p->seek_pending = sox_false;
@@ -409,11 +422,58 @@ static size_t read_samples(sox_format_t * const ft, sox_sample_t * sampleBuffer,
   return requested - p->number_of_requested_samples;
 }
 
-
+#if defined(STATIC_FLAC) || !defined(HAVE_LIBLTDL)
+/* Native-only EOF transaction: the declared count is not evidence of physical
+ * EOF.  Bypass sox_read's declared-length cap for exactly one frame, reject
+ * surplus samples, and finish before exposing successful terminal status.
+ * A zero STREAMINFO digest is permitted by FLAC; finish checks a supplied
+ * digest, not authenticity.  No seek/reset or unbounded draining. */
+pcm_f64_status lsx_flac_native_finish(sox_format_t *ft)
+{
+  priv_t *p;
+  sox_sample_t extra[FLAC__MAX_CHANNELS];
+  if (!ft || ft->mode != 'r' || !ft->priv) return PCM_F64_ARGUMENT;
+  p = (priv_t *)ft->priv;
+  if (p->native_terminal)
+    return p->native_terminal > 0 ? PCM_F64_DONE : PCM_F64_IO;
+  if (!p->decoder || ft->sox_errno || p->native_seek_attempted ||
+      !p->channels || p->channels > FLAC__MAX_CHANNELS ||
+      ft->olength % p->channels ||
+      (p->total_samples && ft->olength / p->channels != p->total_samples))
+    goto fail;
+  if (p->number_of_leftover_samples) goto fail;
+  if (FLAC__stream_decoder_get_state(p->decoder) !=
+      FLAC__STREAM_DECODER_END_OF_STREAM &&
+      read_samples(ft, extra, p->channels) != 0)
+    goto fail;
+  if (ft->sox_errno || p->number_of_leftover_samples ||
+      FLAC__stream_decoder_get_state(p->decoder) !=
+          FLAC__STREAM_DECODER_END_OF_STREAM)
+    goto fail;
+  p->native_finish_called = true;
+  if (!FLAC__stream_decoder_finish(p->decoder)) {
+    p->native_terminal = -1;
+    lsx_fail_errno(ft, SOX_EINVAL, "native FLAC STREAMINFO MD5 mismatch");
+    return PCM_F64_IO;
+  }
+  p->native_terminal = 1;
+  return PCM_F64_DONE;
+fail:
+  p->native_terminal = -1;
+  if (!ft->sox_errno)
+    lsx_fail_errno(ft, SOX_EINVAL, "native FLAC terminal extent or decoder state mismatch");
+  return PCM_F64_IO;
+}
+#endif
 
 static int stop_read(sox_format_t * const ft)
 {
   priv_t * p = (priv_t *)ft->priv;
+  int result = SOX_SUCCESS;
+#if defined(STATIC_FLAC) || !defined(HAVE_LIBLTDL)
+  if (p->native_terminal < 0) result = SOX_EOF;
+  if (!p->native_finish_called)
+#endif
   if (!FLAC__stream_decoder_finish(p->decoder) && p->eof)
     lsx_warn("decoder MD5 checksum mismatch.");
   FLAC__stream_decoder_delete(p->decoder);
@@ -426,7 +486,7 @@ static int stop_read(sox_format_t * const ft)
   p->native_scratch = NULL;
   p->native_scratch_samples = 0;
 #endif
-  return SOX_SUCCESS;
+  return result;
 }
 
 
@@ -679,6 +739,10 @@ static int seek(sox_format_t * ft, sox_uint64_t offset)
   priv_t * p = (priv_t *)ft->priv;
   if (ft->mode != 'r')
     return SOX_EOF;
+#if defined(STATIC_FLAC) || !defined(HAVE_LIBLTDL)
+  if (p->native_terminal) return SOX_EOF;
+  p->native_seek_attempted = true;
+#endif
   p->seek_offset = offset;
   p->seek_pending = sox_true;
   return SOX_SUCCESS;

@@ -117,15 +117,14 @@ pcm_f64_progress lsx_pcm_f64_flac_read(sox_format_t *ft, pcm_f64_output out)
     return result;
   }
   already = ft->olength / facts.stream.channels;
-  if (facts.stream.length_known && already >= facts.stream.total_frames) {
-    result.status = already == facts.stream.total_frames ?
-        PCM_F64_DONE : PCM_F64_STATE;
-    return result;
-  }
   result.status = lsx_flac_native_decoder_state(ft, &eof);
   if (result.status != PCM_F64_OK) return result;
-  if (eof) {
-    result.status = facts.stream.length_known ? PCM_F64_IO : PCM_F64_DONE;
+  if (facts.stream.length_known && already > facts.stream.total_frames) {
+    result.status = PCM_F64_STATE;
+    return result;
+  }
+  if (eof || (facts.stream.length_known && already == facts.stream.total_frames)) {
+    result.status = lsx_flac_native_finish(ft);
     return result;
   }
   if (!out.capacity_frames) {
@@ -170,14 +169,12 @@ pcm_f64_progress lsx_pcm_f64_flac_read(sox_format_t *ft, pcm_f64_output out)
     already += got / facts.stream.channels;
     remaining -= got / facts.stream.channels;
     if (got < requested) {
-      result.status = facts.stream.length_known &&
-          already != facts.stream.total_frames ? PCM_F64_IO :
-          (eof ? PCM_F64_DONE : PCM_F64_IO);
+      result.status = eof ? lsx_flac_native_finish(ft) : PCM_F64_IO;
       return result;
     }
   }
-  result.status = facts.stream.length_known &&
-      already == facts.stream.total_frames ? PCM_F64_DONE : PCM_F64_OK;
+  result.status = eof || (facts.stream.length_known &&
+      already == facts.stream.total_frames) ? lsx_flac_native_finish(ft) : PCM_F64_OK;
 #else
   (void)ft;
   (void)out;
