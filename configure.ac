@@ -919,9 +919,13 @@ AC_OPTIONAL_FORMAT(oggvorbis, OGG_VORBIS, [AC_CHECK_HEADER(vorbis/codec.h,
 # before checking opusfile.
 
 # Extra square brackets are required otherwise m4 mangles them
-CFLAGS="$(echo "$CFLAGS" | sed 's|\(-I[[^ ]]*\)|\1 \1/opus|g') -I/usr/local/include/opus -I/usr/include/opus"
+# Apply the workaround only during an actual Opus probe. A disabled or
+# unavailable optional codec must not inject host include paths into
+# otherwise hermetic builds.
+opus_saved_CFLAGS=$CFLAGS
 
-AC_OPTIONAL_FORMAT(opus, OPUS, [AC_CHECK_HEADER(opus/opusfile.h,
+AC_OPTIONAL_FORMAT(opus, OPUS, [CFLAGS="$(echo "$CFLAGS" | sed 's|\(-I[[^ ]]*\)|\1 \1/opus|g') -I/usr/local/include/opus -I/usr/include/opus"
+  AC_CHECK_HEADER(opus/opusfile.h,
   [AC_CHECK_LIB(opus, opus_decoder_create, OPUS_LIBS="$OPUS_LIBS -lopus", using_opus=no)
    AC_CHECK_LIB(opusfile, op_open_callbacks, OPUS_LIBS="$OPUS_LIBS -lopusfile", using_opus=no, $OPUS_LIBS $OGG_VORBIS_LIBS)
    AC_CHECK_LIB(opusenc, opus_encoder_create,
@@ -930,6 +934,10 @@ AC_OPTIONAL_FORMAT(opus, OPUS, [AC_CHECK_HEADER(opus/opusfile.h,
                 using_opusenc=no, $OPUS_LIBS $OGG_VORBIS_LIBS)
   ],
   using_opus=no)])
+
+if test "$using_opus" = no; then
+  CFLAGS=$opus_saved_CFLAGS
+fi
 
 # Check for FLAC libraries
 #  Note passing in OGG_VORBIS_LIBS.  That is because FLAC has optional
