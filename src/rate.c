@@ -1148,12 +1148,12 @@ struct lsx_rate_f64 {
   /* Scratch identity, not DSP state: only rate_input/rate_process write
    * FIFO storage; rate_output only advances the final FIFO read cursor. */
   uint64_t fifo_epoch;
-  unsigned identity, finishing, done;
+  unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
   sox_dsd_status_t error;
 };
 
-sox_dsd_status_t lsx_rate_f64_create(
-    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
+static sox_dsd_status_t rate_f64_create(
+    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced)
 {
   lsx_rate_f64_t *ctx;
   int err;
@@ -1166,6 +1166,7 @@ sox_dsd_status_t lsx_rate_f64_create(
     return SOX_DSD_BAD_ARGUMENT;
   ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
+  ctx->paced = paced;
   ctx->input_hz = cfg->input_hz;
   ctx->output_hz = cfg->output_hz;
   ctx->identity = cfg->input_hz == cfg->output_hz;
@@ -1196,6 +1197,18 @@ sox_dsd_status_t lsx_rate_f64_create(
 #endif
   *out = ctx;
   return SOX_DSD_OK;
+}
+
+sox_dsd_status_t lsx_rate_f64_create(
+    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
+{
+  return rate_f64_create(cfg, out, 0);
+}
+
+sox_dsd_status_t lsx_rate_f64_create_paced(
+    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
+{
+  return rate_f64_create(cfg, out, 1);
 }
 
 static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
@@ -1252,7 +1265,10 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     produced += lsx_rate_f64_available(ctx, output + produced,
                                        cap - produced, allowed);
-    if (used == avail) break;
+    /* Encoder callers can retain unconsumed input. Do not grow a queue
+     * after exhausting their output capacity. Decoder and legacy callers
+     * retain the original commitment contract. */
+    if (used == avail || (ctx->paced && produced == cap)) break;
     /* A bounded batch limits intermediate queues and keeps calls independent
      * of caller chunk size.  Only committed input contributes to the
      * conservative pre-EOF output-count holdback. */

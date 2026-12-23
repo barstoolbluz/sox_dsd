@@ -102,6 +102,10 @@ int lsx_pcmdsd_qualified(uint32_t);
 sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
     const lsx_pcmdsd_profile *,double reference_scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **);
+/* Strict64 coordinator: retain offered suffix on backpressure. */
+sox_dsd_status_t lsx_pcmdsd_create_profile_paced(uint32_t source_hz,
+    const lsx_pcmdsd_profile *,double reference_scale,unsigned channel,
+    unsigned channels,unsigned workers,lsx_pcmdsd **);
 /* Report the actual speculative-worker shortfall once at route teardown. */
 void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *);
 void lsx_pcmdsd_warn_sdm10(const lsx_pcmdsd *);

@@ -14,6 +14,9 @@ typedef struct {
   unsigned phase_percent;
 } lsx_rate_f64_config;
 sox_dsd_status_t lsx_rate_f64_create(const lsx_rate_f64_config *, lsx_rate_f64_t **);
+/* Encoder-only opt-in: process may consume zero while filling output.
+ * The policy is fixed at creation and preserved by checkpoints. */
+sox_dsd_status_t lsx_rate_f64_create_paced(const lsx_rate_f64_config *, lsx_rate_f64_t **);
 sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *, const double *,
     size_t *input_frames, double *, size_t *output_frames);
 sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *, uint64_t final_frames,
