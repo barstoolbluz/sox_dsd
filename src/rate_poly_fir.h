@@ -37,6 +37,30 @@
 static void FUNCTION(stage_t * p, fifo_t * output_fifo)
 {
   sample_t const * input = stage_read_p(p);
+  /* Only non-exact legacy interpolated clocks on the private paced encoder
+   * take this branch; original rational and fixed-clock paths are unchanged. */
+  if (p->exact_den) {
+    size_t n=stage_occupancy(p),count=rate_exact_count(p,n),pos=0,i=0;
+    uint64_t frac=p->exact_phase;
+    sample_t *output=lsx_fifo_reserve(output_fifo,count?count:1);
+    for (;pos<n;++i) {
+      sample_t const * in=input+pos;
+      uint32_t fraction=rate_exact_fraction(frac,p->exact_den);
+      int phase=fraction>>(32-PHASE_BITS);
+#if COEF_INTERP > 0
+      sample_t x=(sample_t)(fraction<<PHASE_BITS)*(1/MULT32);
+#endif
+      sample_t sum=0;int j=0;
+      CONVOLVE
+      assert(i<count);output[i]=sum;
+      rate_exact_advance(p->exact_num,p->exact_den,&pos,&frac);
+    }
+    assert(i==count);
+    lsx_fifo_read(&p->fifo,pos,NULL);
+    p->exact_phase=frac;
+    if (!count) lsx_fifo_trim_by(output_fifo,1);
+    return;
+  }
   int i, num_in = stage_occupancy(p), max_num_out = 1 + num_in*p->out_in_ratio;
   sample_t * output = lsx_fifo_reserve(output_fifo, max_num_out);
 

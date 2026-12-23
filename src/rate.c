@@ -131,7 +131,79 @@ typedef struct stage {
   sox_bool   use_hi_prec_clock;
   int        L, remL, remM;
   int        n, phase_bits;
+  /* Exact rational interpolated clock, private paced encoder only.
+   * Zero denominator selects the unchanged legacy clock. */
+  uint64_t exact_num, exact_den, exact_phase;
 } stage_t;
+
+static uint64_t rate_gcd64(uint64_t a, uint64_t b)
+{
+  while (b) {uint64_t t=a%b; a=b; b=t;}
+  return a;
+}
+
+/* Reduce cross factors before multiplying. Inputs are exact integer Hz and
+ * the actual integer stage factors, never reconstructed from binary64 ratios. */
+static int rate_exact_step(uint32_t in, uint32_t out, int shift,
+    int preL, int preM, int postL, int postM, uint64_t *n, uint64_t *d)
+{
+  uint64_t a[3]={in,(uint64_t)preL,(uint64_t)postL};
+  uint64_t b[4]={out,(uint64_t)max(preM,1),(uint64_t)postM,0};
+  if (shift<0 || shift>=64 || preL<1 || preM<0 || postL<1 || postM<1) return 0;
+  b[3]=UINT64_C(1)<<shift;
+  for (unsigned i=0;i<3;++i) for (unsigned j=0;j<4;++j) {
+    uint64_t g=rate_gcd64(a[i],b[j]);a[i]/=g;b[j]/=g;
+  }
+  *n=*d=1;
+  for (unsigned i=0;i<3;++i) {if (*n>UINT64_MAX/a[i]) return 0;*n*=a[i];}
+  for (unsigned j=0;j<4;++j) {if (*d>UINT64_MAX/b[j]) return 0;*d*=b[j];}
+  return 1;
+}
+
+static int rate_exact_equal(uint64_t n,uint64_t d,uint64_t m,uint64_t l)
+{
+  uint64_t g=rate_gcd64(m,l);
+  return n==m/g && d==l/g;
+}
+
+/* Advance normalized exact phase; no multiplication or addition can wrap. */
+static void rate_exact_advance(uint64_t num,uint64_t den,
+    size_t *pos,uint64_t *phase)
+{
+  uint64_t q=num/den,r=num%den;
+  assert(q<=SIZE_MAX-*pos);
+  *pos+=(size_t)q;
+  if (*phase>=den-r) {assert(*pos<SIZE_MAX);++*pos;*phase-=den-r;}
+  else *phase+=r;
+}
+static uint32_t rate_exact_fraction(uint64_t phase,uint64_t den)
+{
+  if (den<=UINT32_MAX) return (uint32_t)((phase<<32)/den);
+  /* Exact binary long division, with no 128-bit arithmetic dependency. */
+  uint32_t out=0;
+  for (unsigned k=0;k<32;++k) {
+    out<<=1;
+    if (phase>=den-phase) {phase-=den-phase;out|=1;}
+    else phase+=phase;
+  }
+  return out;
+}
+static size_t rate_exact_count(const stage_t *p,size_t n)
+{
+  uint64_t den=p->exact_den,num=p->exact_num,phase=p->exact_phase;
+  if (!n) return 0;
+  if (n<=UINT64_MAX/den) {
+    uint64_t span=(uint64_t)n*den-phase;
+    uint64_t q=span/num+(span%num!=0);
+    assert(q<=SIZE_MAX);return (size_t)q;
+  }
+  /* Local bounded passes normally use the direct quotient; safe fallback
+   * for unusually wide denominators. */
+  size_t pos=0,count=0;
+  while (pos<n) {assert(count<SIZE_MAX);++count;rate_exact_advance(num,den,&pos,&phase);}
+  return count;
+}
+
 
 #if 0
 #define stage_occupancy(s) max(0, lsx_fifo_occupancy(&(s)->fifo) - (s)->pre_post)
@@ -309,7 +381,7 @@ typedef struct {
 #define arb_stage       p->stages[shift + have_pre_stage]
 #define post_stage      p->stages[shift + have_pre_stage + have_arb_stage]
 #define have_pre_stage  (preM  * preL  != 1)
-#define have_arb_stage  (arbM  * arbL  != 1)
+#define have_arb_stage  (arbM * arbL != 1 || exact_arb_required)
 #define have_post_stage (postM * postL != 1)
 
 #define TO_3dB(a)       ((1.6e-6*a-7.5e-4)*a+.646)
@@ -532,7 +604,8 @@ static int rate_init(
   int interpolator,          /* Force a particular coef interpolator.   -1    */
   int max_coefs_size,        /* k bytes of coefs to try to keep below.  400   */
   sox_bool noSmallIntOpt,    /* Disable small integer optimizations.  false   */
-  sox_bool disable_lpc)     /* Private P07: zero boundary, never LPC.        */
+  sox_bool disable_lpc,     /* Private P07: zero boundary, never LPC.        */
+  sox_bool exact_encoder_clock)
 {
   double factor = (outrate != 0) ? (double)inrate / (double)outrate : 0;
   double att = (bits + 1) * linear_to_dB(2.), attArb = att;    /* pass + stop */
@@ -543,7 +616,8 @@ static int rate_init(
   int mode = rolloff > rolloff_small? factor > 1 || bw_pc > LOW_Q_BW0_PC :
     ceil(2 + (bits - 17) / 4);
   stage_t * s;
-  int err;
+  int err, exact_arb_required=0;
+  uint64_t exact_n=0,exact_d=0;
 
   assert(factor > 0);
   assert(!bits || (15 <= bits && bits <= 33));
@@ -561,11 +635,14 @@ static int rate_init(
     preM = upsample || (arbM > 1.5 && arbM < 2);
     postM = 1 + (arbM > 1 && preM), arbM /= postM;
     preL = 1 + (!preM && arbM < 2) + (upsample && mode), arbM *= preL;
+    if (exact_encoder_clock && !rate_exact_step((uint32_t)inrate,(uint32_t)outrate,shift,preL,preM,postL,postM,&exact_n,&exact_d)) return SOX_EINVAL;
     if ((frac = arbM - (int)arbM))
       epsilon = fabs((uint32_t)(frac * MULT32 + .5) / (frac * MULT32) - 1);
-    for (i = 1, rational = !frac; i <= maxL && !rational; ++i) {
+    rational = !frac && (!exact_encoder_clock || rate_exact_equal(exact_n,exact_d,(uint64_t)arbM,1));
+    for (i = 1; frac && i <= maxL && !rational; ++i) {
       d = frac * i, try = d + .5;
-      if ((rational = fabs(try / d - 1) <= epsilon)) {    /* No long doubles! */
+      if ((rational = fabs(try / d - 1) <= epsilon &&
+           (!exact_encoder_clock || rate_exact_equal(exact_n,exact_d,(uint64_t)i*(uint64_t)arbM+(uint64_t)try,(uint64_t)i)))) {    /* No long doubles! */
         if (try == i)
           arbM = ceil(arbM), shift += arbM > 2, arbM /= 1 + (arbM > 2);
         else arbM = i * (int)arbM + try, arbL = i;
@@ -582,6 +659,10 @@ static int rate_init(
       ++mode, n = 0;
   }
 
+  if (exact_encoder_clock) {
+    if (!rate_exact_step((uint32_t)inrate,(uint32_t)outrate,shift,preL,preM,postL,postM,&exact_n,&exact_d)) return SOX_EINVAL;
+    exact_arb_required=exact_n!=exact_d;
+  }
   p->num_stages = shift + have_pre_stage + have_arb_stage + have_post_stage;
 
   if (!p->num_stages)
@@ -703,6 +784,18 @@ static int rate_init(
       arb_stage.at.all = at * MULT32 + .5;
       arb_stage.step.all = arbM * MULT32 + .5;
       arb_stage.out_in_ratio = MULT32 * arbL / arb_stage.step.all;
+      if (exact_encoder_clock && !rational &&
+          !rate_exact_equal(exact_n,exact_d,(uint64_t)arb_stage.step.all,UINT64_C(1)<<32)) {
+        /* Initial interpolation phase is either zero or one half. */
+        assert(arbL==1 && (at==0. || at==.5));
+        if (at==.5 && (exact_d&1)) {
+          if (exact_n>UINT64_MAX/2 || exact_d>UINT64_MAX/2) return SOX_EINVAL;
+          exact_n*=2;exact_d*=2;
+        }
+        arb_stage.exact_num=exact_n;arb_stage.exact_den=exact_d;
+        arb_stage.exact_phase=at==.5?exact_d/2:0;
+        arb_stage.out_in_ratio=(double)exact_d/(double)exact_n;
+      }
     }
   }
 
@@ -917,7 +1010,7 @@ static int start_rate(sox_effect_t * effp)
   err = rate_init(&p->rate, p->shared_ptr, effp->in_signal.rate, out_rate,
       p->bit_depth, p->phase, p->bw_0dB_pc, p->anti_aliasing_pc, p->rolloff,
       !p->given_0dB_pt, p->use_hi_prec_clock, p->coef_interp,
-      p->max_coefs_size, p->noIOpt, sox_false);
+      p->max_coefs_size, p->noIOpt, sox_false, sox_false);
 
   if (err)
     return err;
@@ -1148,9 +1241,50 @@ struct lsx_rate_f64 {
   /* Scratch identity, not DSP state: only rate_input/rate_process write
    * FIFO storage; rate_output only advances the final FIFO read cursor. */
   uint64_t fifo_epoch;
+  uint64_t padding_limit; /* bounded support, private paced encoder */
   unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
   sox_dsd_status_t error;
 };
+
+/* Backward conservative support bound. Each stage supplies at least
+ * gain*(input-loss) complete words, including initial phase, residual and
+ * DFT remL/remM. Compose with ceil(inverse gain), a safe integral upper
+ * bound, so a one-word final margin covers ceil of the requested ratio.
+ * No floating-point clock arithmetic enters this bound. */
+static int rate_f64_padding_limit(const rate_t *r,uint64_t *result)
+{
+  uint64_t need=1;
+  for (int i=r->num_stages;i-->0;) {
+    const stage_t *s=&r->stages[i];
+    uint64_t inv=0,loss=0;
+    if (s->fn==dft_stage_fn) {
+      const dft_filter_t *f=&s->shared->dft_filter[s->dft_filter_num];
+      uint64_t L=(uint64_t)s->L,M=s->step.parts.integer>0?
+          (uint64_t)s->step.parts.integer:UINT64_C(1)<<-s->step.parts.integer;
+      inv=M/L+(M%L!=0);
+      loss=(uint64_t)f->dft_length+M+L+4;
+    } else {
+      int half=0,rat=0;
+      for (size_t j=0;j<array_length(half_firs);++j)
+        if (s->fn==half_firs[j].fn) half=1;
+      for (size_t j=0;j<array_length(poly_firs);++j)
+        if (s->fn==poly_firs[j].interp[0].fn) rat=1;
+      uint64_t num=half?2:rat?(uint64_t)s->step.parts.integer:
+          s->exact_den?s->exact_num:(uint64_t)s->step.all;
+      uint64_t den=half?1:rat?(uint64_t)s->L:
+          s->exact_den?s->exact_den:UINT64_C(1)<<32;
+      if (!num || !den || s->use_hi_prec_clock) return 0;
+      inv=num/den+(num%den!=0);
+      if (s->pre_post>UINT64_MAX-inv-2) return 0;
+      loss=(uint64_t)s->pre_post+inv+2;
+    }
+    if (!inv || need>(UINT64_MAX-loss)/inv) return 0;
+    need=need*inv+loss;
+  }
+  if (need>INT64_MAX-128) return 0;
+  *result=max(need,UINT64_C(65536));
+  return 1;
+}
 
 static sox_dsd_status_t rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced)
@@ -1167,6 +1301,7 @@ static sox_dsd_status_t rate_f64_create(
   ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->paced = paced;
+  ctx->padding_limit=65536;
   ctx->input_hz = cfg->input_hz;
   ctx->output_hz = cfg->output_hz;
   ctx->identity = cfg->input_hz == cfg->output_hz;
@@ -1176,12 +1311,15 @@ static sox_dsd_status_t rate_f64_create(
     bits = cfg->rejection_db / (20. * log10(2.)) - 1.;
     err = rate_init(&ctx->rate, &ctx->shared, cfg->input_hz, cfg->output_hz,
         bits, 50., cfg->bandwidth_0db_pct, 100., rolloff_none,
-        sox_false, sox_false, -1, 400, sox_false, sox_true);
+        sox_false, sox_false, -1, 400, sox_false, sox_true, paced != 0);
     if (err || !ctx->rate.num_stages) {
       rate_close(&ctx->rate);
       free(ctx);
       return SOX_DSD_NUMERIC_ERROR;
     }
+  }
+  if (paced && !ctx->identity && !rate_f64_padding_limit(&ctx->rate,&ctx->padding_limit)) {
+    rate_close(&ctx->rate);free(ctx);return SOX_DSD_NUMERIC_ERROR;
   }
   /* Research candidate. Bind to one admitted ISA at finite-SRC creation;
    * no new public control, no shared mutable selection. */
@@ -1316,7 +1454,7 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
     /* No LPC; append numeric zeros until the backend's centered filters
      * have enough lookahead.  Bound support work to prevent a silent loop. */
     if (ctx->rate.samples_in > INT64_MAX - 128 ||
-        ctx->rate.samples_in - (int64_t)ctx->accepted > 65536)
+        (uint64_t)(ctx->rate.samples_in - (int64_t)ctx->accepted) > ctx->padding_limit)
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     {
       double zeros[128] = {0};
