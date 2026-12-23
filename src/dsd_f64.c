@@ -707,7 +707,12 @@ static lsx_dsd_f64_batch_result fast_primary(lsx_dsd_f64_encoder *e,
     if ((ready&~FAST_BATCH_DONE)<=i) {
       /* Worker released all access before DONE. Reexecute no committed
        * call; the original serial next channel is still at its boundary. */
-      assert((ready&FAST_BATCH_DONE) && b->executed==i);
+      if (!(ready&FAST_BATCH_DONE) || b->executed!=i) {
+        /* No confirmed handback: do not touch lane 1 or publish this step.
+         * The caller requests stop and joins the team before settlement. */
+        *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+        return LSX_DSD_BATCH_DSP_ERROR;
+      }
       fast_run_channel(e,1,start+*at,available,&y);r=&y;handback=true;
       ++e->batch_handbacks;
     } else {r=&b->step[i];*keep=i+1;}
@@ -830,7 +835,12 @@ lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
   if (rejected) {fast_batch_destroy(b);e->fast_batch=NULL;return result;}
   if (admission!=SOX_DSD_OK) {*error=admission;*frames=0;return LSX_DSD_BATCH_DSP_ERROR;}
   e->batch_worker_steps+=b->executed;
-  assert(keep<=b->executed);
+  if (keep>b->executed) {
+    /* Team has joined. No verified checkpoint can repair this history. */
+    *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    fast_batch_destroy(b);e->fast_batch=NULL;
+    *frames=at;return LSX_DSD_BATCH_DSP_ERROR;
+  }
   if (keep<b->executed) {
     if (!lsx_pcmdsd_fast_restore(e->channel[1],b->before[keep])) {
       *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);result=LSX_DSD_BATCH_DSP_ERROR;
