@@ -193,7 +193,10 @@ $(src_pcm_f64_object) libsox_ng_la-dsd_f64.lo: override CFLAGS += $(PCM_F64_STRI
 # CORE-MATH relies on strict binary64 evaluation for the routine itself and
 # for argument construction at all five D6 call sites. Setup-time only.
 coremath_gain_objects = coremath/libsox_ng_la-exp10.lo libsox_ng_la-gain.lo libsox_ng_la-pcmdsd.lo libsox_ng_la-dsd_plan.lo
-$(coremath_gain_objects) sox-sox_ng.o sox-coremath-exp10.o: override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
+# Automake uses unprefixed objects for sox (no per-program CFLAGS).
+# The private P08 qualification program has its own prefixed objects.
+coremath_program_objects = $(filter %sox_ng.$(OBJEXT) %exp10.$(OBJEXT),$(sox_OBJECTS) $(sox_p08_qualification_OBJECTS))
+$(coremath_gain_objects) $(coremath_program_objects): override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
 
 if NATIVE_F64
 # Catch unsafe flags passed to make *after* configure (configuring safely is
