@@ -5,7 +5,9 @@
  * or file-sized allocation is needed.  The native index selected by the stage
  * phases is G mod D; discard G / D causal outputs and the first returned
  * intermediate sample is centered at native time zero.  At EOF, append only
- * numeric +0.0 to the first stage until ceil(N/D) centered samples exist.
+ * filter support to the first stage until ceil(N/D) centered samples exist.
+ * Numeric zero remains the default outside the stream. A verified balanced
+ * eight-bit idle cycle at an endpoint is continued with its exact phase.
  * Rounding mode is inherited.  No modification to the caller FP environment.
  */
 #include "dsd_decode.h"
@@ -19,6 +21,7 @@
 
 #define LSX_DSD_MAX_STAGES 8
 #define LSX_DSD_ALIGN 64
+#define LSX_DSD_EDGE_BITS 64u
 
 typedef struct {
   const double *h;
@@ -44,6 +47,7 @@ struct lsx_dsd_reconstruction {
   uint64_t real_frames, emitted, raw_outputs, wanted;
   unsigned finish_started, done;
   sox_dsd_status_t error;
+  uint64_t edge[];     /* one chronological 64-bit window per channel */
 };
 
 static const bank hb = {lsx_dsd_coeff_halfband, 57, 1};
@@ -81,7 +85,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
   lsx_dsd_reconstruction *ctx;
   const bank *last;
   const lsx_dsd_frontend_profile *desc;
-  size_t elements = 0, offset = 0, c;
+  size_t elements = 0, offset = 0, c, ctx_bytes, stage_bytes, frame_bytes, history_bytes;
   uint64_t G = 0;
   unsigned depth, j;
   if (!out) return SOX_DSD_BAD_ARGUMENT;
@@ -100,7 +104,11 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     case LSX_DSD_BANK_WIDEBAND: last = &wide; break;
     default: return SOX_DSD_UNSUPPORTED;
   }
-  ctx = calloc(1, sizeof(*ctx));
+  ctx_bytes = (size_t)channels * sizeof(uint64_t);
+  if (ctx_bytes / sizeof(uint64_t) != channels ||
+      ctx_bytes > SIZE_MAX - sizeof(*ctx)) return SOX_DSD_BAD_ARGUMENT;
+  ctx_bytes += sizeof(*ctx);
+  ctx = calloc(1, ctx_bytes);
   if (!ctx) return SOX_DSD_NUMERIC_ERROR; /* allocation failure */
   ctx->info.native_hz = rate;
   ctx->info.intermediate_hz = desc->intermediate_hz;
@@ -116,7 +124,20 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     elements += (size_t)channels * ring_stride(b->taps);
   }
   if (elements > SIZE_MAX / sizeof(double)) goto invalid_size;
-  if (G != desc->delay_native_frames) goto invalid_size;
+  if (G != desc->delay_native_frames || G < LSX_DSD_EDGE_BITS ||
+      ctx->info.factor % 8u) goto invalid_size;
+  /* Account for all independently allocated storage without size_t wrap. */
+  if (channels > SIZE_MAX / sizeof(stage_state) / depth) goto invalid_size;
+  stage_bytes = (size_t)channels * depth * sizeof(stage_state);
+  frame_bytes = (size_t)channels * sizeof(double);
+  if (frame_bytes / sizeof(double) != channels) goto invalid_size;
+  history_bytes = elements * sizeof(double);
+  if (history_bytes > SIZE_MAX - (LSX_DSD_ALIGN - 1)) goto invalid_size;
+  history_bytes += LSX_DSD_ALIGN - 1;
+  if (stage_bytes > SIZE_MAX - ctx_bytes ||
+      frame_bytes > SIZE_MAX - ctx_bytes - stage_bytes ||
+      history_bytes > SIZE_MAX - ctx_bytes - stage_bytes - frame_bytes)
+    goto invalid_size;
   if (lsx_dsd_kernel_select(LSX_DSD_FIR,kernel_fir,&ctx->fir)) goto unsupported_kernel;
   ctx->info.delay_native_frames = G;
   ctx->info.discard_frames = G / ctx->info.factor;
@@ -138,8 +159,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
       offset += ring_stride(b->taps);
     }
   }
-  ctx->info.allocated_bytes = sizeof(*ctx) + channels * depth * sizeof(stage_state)
-      + channels * sizeof(double) + elements * sizeof(double) + LSX_DSD_ALIGN - 1;
+  ctx->info.allocated_bytes = ctx_bytes + stage_bytes + frame_bytes + history_bytes;
   *out = ctx;
   return SOX_DSD_OK;
 unsupported_kernel:
@@ -163,6 +183,91 @@ sox_dsd_status_t lsx_dsd_reconstruction_create(
 const char *lsx_dsd_reconstruction_kernel_name(const lsx_dsd_reconstruction *ctx)
 {
   return ctx && ctx->fir ? ctx->fir->name : NULL;
+}
+
+/* Require eight complete repetitions of a zero-mean byte, irrespective of
+ * byte alignment or storage bit order. A nonzero return is a cycle with its
+ * oldest bit in bit 7. Incomplete/nonperiodic/unbalanced edges keep the
+ * historical numeric-zero boundary condition. */
+static unsigned idle_cycle(uint64_t window)
+{
+  unsigned cycle = (unsigned)(window & 255u), ones = 0, i;
+  if (window != UINT64_C(0x0101010101010101) * cycle) return 0;
+  for (i = cycle; i; i >>= 1) ones += i & 1u;
+  return ones == 4 ? cycle : 0;
+}
+
+typedef int (*edge_feed)(lsx_dsd_reconstruction *, unsigned, unsigned,
+                         double, double *);
+
+/* The initial 64 actual decisions have already entered the causal cascade,
+ * but G >= 64 guarantees none of its centered outputs can have escaped.
+ * Rebuild only a recognized channel: fill its complete causal support with
+ * phase-continuous history, reset the stage counters (not the filled rings)
+ * and replay the actual first 64 decisions. The synthetic feed count is a
+ * multiple of D and eight. Thus all stage phases, raw output counts, delay
+ * compensation and real input/output accounting retain their original clocks.
+ * No output from priming/replay is published; ordinary interior feed remains
+ * directly bound to its selected kernel. */
+static void prime_idle_edge(lsx_dsd_reconstruction *ctx, unsigned c,
+                            edge_feed feed)
+{
+  const unsigned cycle = idle_cycle(ctx->edge[c]);
+  const uint64_t D = ctx->info.factor;
+  const uint64_t support = 2 * ctx->info.delay_native_frames;
+  const uint64_t warm = (support / D + (support % D != 0)) * D;
+  stage_state *st = ctx->stages + (size_t)c * ctx->info.stages;
+  unsigned j;
+  uint64_t i;
+  if (!cycle) return;
+  for (j = 0; j < ctx->info.stages; ++j) {
+    memset(st[j].ring, 0, 2 * st[j].taps * sizeof(double));
+    st[j].head = 0;
+    st[j].samples = 0;
+  }
+  for (i = 0; i < warm; ++i)
+    (void)feed(ctx, c, 0, (cycle >> (7u - (i & 7u))) & 1u ? 1.0 : -1.0,
+               &ctx->frame[c]);
+  for (j = 0; j < ctx->info.stages; ++j)
+    st[j].samples = 0;
+  for (i = 0; i < LSX_DSD_EDGE_BITS; ++i)
+    (void)feed(ctx, c, 0, (ctx->edge[c] >> (63u - i)) & 1u ? 1.0 : -1.0,
+               &ctx->frame[c]);
+}
+
+/* Once finish starts, edge[c] contains only a recognized trailing cycle,
+ * or zero for the original numeric-zero extension. Stage 0's sample count
+ * is the chronological native clock, including prior padding; subtract the
+ * accepted real count to continue even across an interrupted finish call. */
+static double edge_padding(const lsx_dsd_reconstruction *ctx, unsigned c)
+{
+  uint64_t k;
+  if (!ctx->edge[c]) return 0.0;
+  k = ctx->stages[(size_t)c * ctx->info.stages].samples - ctx->real_frames;
+  return (ctx->edge[c] >> (7u - (k & 7u))) & 1u ? 1.0 : -1.0;
+}
+
+#define LSX_DSD_RECORD_PREFIX(FEED, BIT) do {                                \
+  if (ctx->real_frames < LSX_DSD_EDGE_BITS) {                                \
+    ctx->edge[c] = (ctx->edge[c] << 1) | (unsigned)(BIT);                     \
+    if (ctx->real_frames == LSX_DSD_EDGE_BITS - 1)                           \
+      prime_idle_edge(ctx, c, FEED);                                         \
+  }                                                                         \
+} while (0)
+
+/* Capture only the final 64 newly accepted decisions per call, excluding
+ * any prefix already recorded by the direct feed. Larger caller blocks
+ * therefore do not add rolling-window stores to every native input bit. */
+static size_t suffix_start(const lsx_dsd_reconstruction *ctx, size_t consumed)
+{
+  uint64_t first = ctx->real_frames - consumed;
+  size_t start = consumed > LSX_DSD_EDGE_BITS ? consumed - LSX_DSD_EDGE_BITS : 0;
+  if (first < LSX_DSD_EDGE_BITS) {
+    size_t prefix = (size_t)(LSX_DSD_EDGE_BITS - first);
+    if (prefix > consumed) prefix = consumed;
+    if (start < prefix) start = prefix;
+  }
+  return start;
 }
 
 /* scalar directly bound: feed one sample through a mono cascade.  Stage phases are common to all
@@ -192,8 +297,9 @@ static int accept_frame_scalar(lsx_dsd_reconstruction *ctx, const sox_sample_t *
   int produced = 0;
   for (c = 0; c < ctx->info.channels; ++c) {
     int got;
-    double x = pad ? 0.0 : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
+    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
     got = feed_scalar(ctx, c, 0, x, &ctx->frame[c]);
+    if (!pad) LSX_DSD_RECORD_PREFIX(feed_scalar, x > 0.0);
     if (!c) produced = got;
     /* Each channel shares stage clocks; no channel-specific phase drift. */
   }
@@ -237,8 +343,9 @@ static int accept_frame_sse2(lsx_dsd_reconstruction *ctx, const sox_sample_t *bi
   int produced = 0;
   for (c = 0; c < ctx->info.channels; ++c) {
     int got;
-    double x = pad ? 0.0 : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
+    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
     got = feed_sse2(ctx, c, 0, x, &ctx->frame[c]);
+    if (!pad) LSX_DSD_RECORD_PREFIX(feed_sse2, x > 0.0);
     if (!c) produced = got;
     /* Each channel shares stage clocks; no channel-specific phase drift. */
   }
@@ -283,8 +390,9 @@ static int accept_frame_avx1(lsx_dsd_reconstruction *ctx, const sox_sample_t *bi
   int produced = 0;
   for (c = 0; c < ctx->info.channels; ++c) {
     int got;
-    double x = pad ? 0.0 : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
+    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
     got = feed_avx1(ctx, c, 0, x, &ctx->frame[c]);
+    if (!pad) LSX_DSD_RECORD_PREFIX(feed_avx1, x > 0.0);
     if (!c) produced = got;
     /* Each channel shares stage clocks; no channel-specific phase drift. */
   }
@@ -329,8 +437,9 @@ static int accept_frame_avx2(lsx_dsd_reconstruction *ctx, const sox_sample_t *bi
   int produced = 0;
   for (c = 0; c < ctx->info.channels; ++c) {
     int got;
-    double x = pad ? 0.0 : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
+    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
     got = feed_avx2(ctx, c, 0, x, &ctx->frame[c]);
+    if (!pad) LSX_DSD_RECORD_PREFIX(feed_avx2, x > 0.0);
     if (!c) produced = got;
     /* Each channel shares stage clocks; no channel-specific phase drift. */
   }
@@ -378,8 +487,9 @@ static int accept_frame_avx512(lsx_dsd_reconstruction *ctx, const sox_sample_t *
   int produced = 0;
   for (c = 0; c < ctx->info.channels; ++c) {
     int got;
-    double x = pad ? 0.0 : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
+    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
     got = feed_avx512(ctx, c, 0, x, &ctx->frame[c]);
+    if (!pad) LSX_DSD_RECORD_PREFIX(feed_avx512, x > 0.0);
     if (!c) produced = got;
   }
   if (produced) {
@@ -457,6 +567,14 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
 #endif
   else return SOX_DSD_UNSUPPORTED;
 #undef LSX_DSD_STREAM_FRAMES
+  {
+    size_t i;
+    unsigned c;
+    for (i = suffix_start(ctx, consumed); i < consumed; ++i)
+      for (c = 0; c < ctx->info.channels; ++c)
+        ctx->edge[c] = (ctx->edge[c] << 1) |
+            (bits[i * ctx->info.channels + c] == SOX_SAMPLE_MAX);
+  }
   *input_frames = consumed;
   *output_frames = produced;
   if (consumed < avail) return SOX_DSD_NEED_OUTPUT;
@@ -494,8 +612,10 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
     unsigned c;                                                             \
     int got = 0;                                                            \
     for (c = 0; c < ctx->info.channels; ++c) {                               \
-      double x = lsx_dsd_packed_bit(b,start+consumed,c) ? 1.0 : -1.0;       \
+      unsigned bit = lsx_dsd_packed_bit(b,start+consumed,c);                \
+      double x = bit ? 1.0 : -1.0;                                          \
       int event = FEED(ctx,c,0,x,&ctx->frame[c]);                            \
+      LSX_DSD_RECORD_PREFIX(FEED, bit);                                        \
       if (!c) got = event;                                                  \
     }                                                                       \
     if (got) {                                                              \
@@ -530,6 +650,14 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
 #endif
   else return SOX_DSD_UNSUPPORTED;
 #undef LSX_DSD_STREAM_PACKED
+  {
+    size_t i;
+    unsigned c;
+    for (i = suffix_start(ctx, consumed); i < consumed; ++i)
+      for (c = 0; c < ctx->info.channels; ++c)
+        ctx->edge[c] = (ctx->edge[c] << 1) |
+            lsx_dsd_packed_bit(b, start + i, c);
+  }
   *input_frames = consumed;
   *output_frames = produced;
   return consumed < avail ? SOX_DSD_NEED_OUTPUT : SOX_DSD_NEED_INPUT;
@@ -562,6 +690,10 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
       ctx->error = SOX_DSD_NUMERIC_ERROR;
       return SOX_DSD_NUMERIC_ERROR;
     }
+    unsigned c;
+    for (c = 0; c < ctx->info.channels; ++c)
+      ctx->edge[c] = ctx->real_frames >= LSX_DSD_EDGE_BITS ?
+          idle_cycle(ctx->edge[c]) : 0;
     ctx->wanted = wanted;
     ctx->finish_started = 1;
   }
@@ -596,6 +728,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
   }
   return SOX_DSD_NEED_OUTPUT;
 }
+
+#undef LSX_DSD_RECORD_PREFIX
 
 sox_dsd_status_t lsx_dsd_reconstruction_info_get(
     const lsx_dsd_reconstruction *ctx, lsx_dsd_reconstruction_info *out)
