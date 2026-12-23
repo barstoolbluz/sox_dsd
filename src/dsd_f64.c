@@ -737,6 +737,34 @@ static lsx_dsd_f64_batch_result fast_primary(lsx_dsd_f64_encoder *e,
   }
   return LSX_DSD_BATCH_PROGRESS;
 }
+/* Only call after the team has joined. Isolated for fault qualification;
+ * no production entrypoint or additional runtime control. */
+static lsx_dsd_f64_batch_result fast_settle(lsx_dsd_f64_encoder *e,
+    struct lsx_dsd_f64_fast_batch *b,unsigned keep,size_t at,
+    uint64_t handbacks_before,size_t *frames,sox_dsd_status_t *error,
+    lsx_dsd_f64_batch_result result)
+{
+  e->batch_worker_steps+=b->executed;
+  if (keep>b->executed) {
+    /* Team has joined. No verified checkpoint can repair this history. */
+    *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    fast_batch_destroy(b);e->fast_batch=NULL;
+    *frames=at;return LSX_DSD_BATCH_DSP_ERROR;
+  }
+  if (keep<b->executed) {
+    if (!lsx_pcmdsd_fast_restore(e->channel[1],b->before[keep])) {
+      *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);result=LSX_DSD_BATCH_DSP_ERROR;
+    }
+    /* Restoring exchanges live FIFO storage. Drop scratch now rather than
+     * retaining a potentially enlarged allocation past the explicit cap. */
+    fast_batch_destroy(b);e->fast_batch=NULL;
+  } else if (e->batch_handbacks!=handbacks_before) {
+    /* A resource/worker-environment shortfall is a one-way fallback for
+     * the experimental job, not an adaptive mode tuner. */
+    fast_batch_destroy(b);e->fast_batch=NULL;
+  }
+  *frames=at;return result;
+}
 #endif
 
 #if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
@@ -834,26 +862,7 @@ lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
   if (b->held>e->batch_peak_checkpoint_bytes) e->batch_peak_checkpoint_bytes=b->held;
   if (rejected) {fast_batch_destroy(b);e->fast_batch=NULL;return result;}
   if (admission!=SOX_DSD_OK) {*error=admission;*frames=0;return LSX_DSD_BATCH_DSP_ERROR;}
-  e->batch_worker_steps+=b->executed;
-  if (keep>b->executed) {
-    /* Team has joined. No verified checkpoint can repair this history. */
-    *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-    fast_batch_destroy(b);e->fast_batch=NULL;
-    *frames=at;return LSX_DSD_BATCH_DSP_ERROR;
-  }
-  if (keep<b->executed) {
-    if (!lsx_pcmdsd_fast_restore(e->channel[1],b->before[keep])) {
-      *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);result=LSX_DSD_BATCH_DSP_ERROR;
-    }
-    /* Restoring exchanges live FIFO storage. Drop scratch now rather than
-     * retaining a potentially enlarged allocation past the explicit cap. */
-    fast_batch_destroy(b);e->fast_batch=NULL;
-  } else if (e->batch_handbacks!=handbacks_before) {
-    /* A resource/worker-environment shortfall is a one-way fallback for
-     * the experimental job, not an adaptive mode tuner. */
-    fast_batch_destroy(b);e->fast_batch=NULL;
-  }
-  *frames=at;return result;
+  return fast_settle(e,b,keep,at,handbacks_before,frames,error,result);
 #else
   (void)e;(void)input;(void)frames;(void)generation;(void)offset;(void)publish;(void)opaque;(void)error;
   return LSX_DSD_BATCH_DECLINED;

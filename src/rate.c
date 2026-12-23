@@ -239,7 +239,7 @@ static void stage_rdft(stage_t const *p, unsigned len, int type, double *output)
   else lsx_safe_rdft(len, type, output);
 }
 
-static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
+static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
 {
   sample_t * output, tmp;
   size_t i;
@@ -249,7 +249,8 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
   dft_filter_t const * f = &s->dft_filter[p->dft_filter_num];
   int const overlap = f->num_taps - 1;
 
-  while (p->remL + p->L * num_in >= f->dft_length) {
+  while (blocks && p->remL + p->L * num_in >= f->dft_length) {
+    --blocks;
     div_t divd = div(f->dft_length - overlap - p->remL + p->L - 1, p->L);
     sample_t const * input = lsx_fifo_read_ptr(&p->fifo);
     lsx_fifo_read(&p->fifo, divd.quot, NULL);
@@ -321,6 +322,11 @@ static void dft_stage_fn(stage_t * p, fifo_t * output_fifo)
       lsx_fifo_trim_by(output_fifo, (((1 << m) - 1) * f->dft_length + overlap) >>m);
     }
   }
+}
+
+static void dft_stage_fn(stage_t *p,fifo_t *output_fifo)
+{
+  dft_stage_run(p,output_fifo,SIZE_MAX);
 }
 
 static int dft_stage_init(
@@ -1349,6 +1355,25 @@ sox_dsd_status_t lsx_rate_f64_create_paced(
   return rate_f64_create(cfg, out, 1);
 }
 
+/* Extreme upsampling can turn one upstream DFT block into dozens of
+ * downstream blocks. Run the final DFT on demand, one block at a time.
+ * Ordinary ratios and the unpaced path retain the original scheduler. */
+static int rate_f64_deferred_final(const lsx_rate_f64_t *ctx)
+{
+  return ctx->paced && !ctx->identity &&
+      (uint64_t)ctx->output_hz>UINT64_C(64)*ctx->input_hz &&
+      ctx->rate.stages[ctx->rate.num_stages-1].fn==dft_stage_fn;
+}
+
+static void rate_f64_run(lsx_rate_f64_t *ctx)
+{
+  if (!rate_f64_deferred_final(ctx)) {rate_process(&ctx->rate);return;}
+  for (int i=0;i<ctx->rate.num_stages-1;++i) {
+    stage_t *s=&ctx->rate.stages[i];
+    s->fn(s,&(s+1)->fifo);
+  }
+}
+
 static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
     size_t limit, uint64_t allowed)
 {
@@ -1358,8 +1383,13 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
   if (ctx->identity) return 0;
   /* An unprimed SRC has no final FIFO storage. Avoid the zero-length
    * read: its null source is not a valid memcpy argument even for n=0. */
-  if (!lsx_fifo_occupancy(&ctx->rate.stages[ctx->rate.num_stages].fifo))
-    return 0;
+  if (!lsx_fifo_occupancy(&ctx->rate.stages[ctx->rate.num_stages].fifo)) {
+    if (!rate_f64_deferred_final(ctx)) return 0;
+    stage_t *last=&ctx->rate.stages[ctx->rate.num_stages-1];
+    if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
+    dft_stage_run(last,&(last+1)->fifo,1);
+    if (!lsx_fifo_occupancy(&(last+1)->fifo)) return 0;
+  }
   /* The finite path counts delivered frames in uint64_t.  Do not update
    * the legacy signed samples_out counter: a valid finite count can
    * exceed INT64_MAX, and no finite operation uses that legacy counter.
@@ -1401,12 +1431,15 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
     if (!lsx_dsd_count_convert(ctx->accepted, ctx->input_hz,
                                ctx->output_hz, &allowed))
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
-    produced += lsx_rate_f64_available(ctx, output + produced,
+    size_t got=lsx_rate_f64_available(ctx, output + produced,
                                        cap - produced, allowed);
+    produced += got;
+    if (got && rate_f64_deferred_final(ctx)) continue;
     /* Encoder callers can retain unconsumed input. Do not grow a queue
      * after exhausting their output capacity. Decoder and legacy callers
      * retain the original commitment contract. */
-    if (used == avail || (ctx->paced && produced == cap)) break;
+    if (ctx->paced && produced == cap) break;
+    if (used == avail) break;
     /* A bounded batch limits intermediate queues and keeps calls independent
      * of caller chunk size.  Only committed input contributes to the
      * conservative pre-EOF output-count holdback. */
@@ -1418,7 +1451,7 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
       rate_input(&ctx->rate, input + used, take);
       ctx->accepted += take;
       used += take;
-      rate_process(&ctx->rate);
+      rate_f64_run(ctx);
     }
   }
   *input_frames = used;
@@ -1460,7 +1493,7 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
       double zeros[128] = {0};
       if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
       rate_input(&ctx->rate, zeros, 128);
-      rate_process(&ctx->rate);
+      rate_f64_run(ctx);
     }
   }
   *output_frames = produced;
