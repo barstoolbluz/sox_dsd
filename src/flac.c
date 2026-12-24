@@ -719,13 +719,12 @@ static int stop_write(sox_format_t * const ft)
   priv_t * p = (priv_t *)ft->priv;
   FLAC__StreamEncoderState state = FLAC__stream_encoder_get_state(p->encoder);
   unsigned i;
-
-  FLAC__stream_encoder_finish(p->encoder);
+  FLAC__bool finished = FLAC__stream_encoder_finish(p->encoder);
   FLAC__stream_encoder_delete(p->encoder);
   for (i = 0; i < p->num_metadata; ++i)
     FLAC__metadata_object_delete(p->metadata[i]);
   free(p->decoded_samples);
-  if (state != FLAC__STREAM_ENCODER_OK) {
+  if (state != FLAC__STREAM_ENCODER_OK || !finished) {
     lsx_fail_errno(ft, SOX_EINVAL, "failed to encode to end of stream");
     return SOX_EOF;
   }

@@ -384,8 +384,10 @@ static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available
     #pragma omp single
     {
       if (ok[0] && ok[1]) {
-        cpu_set_t both;CPU_OR(&both,&mask[0],&mask[1]);
-        if (CPU_COUNT(&both)>=2)
+        cpu_set_t overlap;CPU_AND(&overlap,&mask[0],&mask[1]);
+        /* A union of two CPUs does not exclude both lanes sharing one.
+         * The startup mask has one logical CPU per physical core. */
+        if (!CPU_COUNT(&overlap))
           run=lsx_pcmdsd_predictive_save(e->channel[1],&p->before,PREDICTIVE_CHECKPOINT_BUDGET);
       }
     }
@@ -819,7 +821,7 @@ lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
   struct lsx_dsd_f64_fast_batch *b;
   size_t n,at=0,start=0;unsigned keep=0;
   uint64_t handbacks_before;
-  int rejected=0;cpu_set_t masks[2],both;
+  int rejected=0;cpu_set_t masks[2],both,overlap;
   sox_dsd_status_t admission=SOX_DSD_OK;
   lsx_dsd_f64_batch_result result=LSX_DSD_BATCH_DECLINED;
   if (!e || !(b=e->fast_batch) || !input || !frames || !publish || !error ||
@@ -847,7 +849,8 @@ lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
     #pragma omp barrier
     if (!lane && !rejected) {
       CPU_OR(&both,&masks[0],&masks[1]);
-      if (!CPU_EQUAL(&both,&b->allowed)) rejected=1;
+      CPU_AND(&overlap,&masks[0],&masks[1]);
+      if (!CPU_EQUAL(&both,&b->allowed) || CPU_COUNT(&overlap)) rejected=1;
       else admission=encoder_admit(e,input,n,true,generation,offset,&start);
     }
     #pragma omp barrier

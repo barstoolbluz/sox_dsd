@@ -15,6 +15,9 @@
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
  */
 
+#ifndef LSX_FFT4G_H
+#define LSX_FFT4G_H
+
 #define FFT4G_MAX_SIZE (1U << 31)
 
 void lsx_cdft(size_t, int, double *, unsigned *, double *);
@@ -33,9 +36,20 @@ void lsx_ddst_f(size_t, int, float *, unsigned *, float *);
 void lsx_dfct_f(size_t, float *, float *, unsigned *, float *);
 void lsx_dfst_f(size_t, float *, float *, unsigned *, float *);
 
-#define dft_br_len(l) (2 + ((size_t)1 << (int)(log(l / 2 + .5) / log(2.)) / 2))
+/* floor(log2(floor(l/2)+.5)/2) for integer l >= 2.
+ * Group binary digits in pairs; avoid a reaching libm decision.  For
+ * l=0,1 retain the historic three-entry result (truncation toward zero). */
+static inline size_t dft_br_len(size_t l)
+{
+  size_t n = 1;
+  for (l /= 2; l >= 4; l /= 4)
+    n *= 2;
+  return 2 + n;
+}
 #define dft_sc_len(l) ((size_t)l / 2)
 
 /* Over-allocate h by 2 to use these macros */
 #define LSX_PACK(h, n)   h[1] = h[n]
 #define LSX_UNPACK(h, n) h[n] = h[1], h[n + 1] = h[1] = 0;
+
+#endif /* LSX_FFT4G_H */

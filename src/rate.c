@@ -1517,7 +1517,9 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
   if (ctx->error) return ctx->error;
   if (ctx->finishing) return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (!cap) return SOX_DSD_NEED_OUTPUT;
-  if ((!input && avail) || !output) return ctx->error = SOX_DSD_BAD_ARGUMENT;
+  if ((!input && avail) || !output ||
+      avail > SIZE_MAX / sizeof(*input) || cap > SIZE_MAX / sizeof(*output))
+    return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (ctx->accepted > UINT64_MAX - avail)
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   if (ctx->identity) {
@@ -1573,7 +1575,8 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
   if (ctx->error) return ctx->error;
   if (ctx->done) return SOX_DSD_DONE;
   if (!cap) return SOX_DSD_NEED_OUTPUT;
-  if (!output) return ctx->error = SOX_DSD_BAD_ARGUMENT;
+  if (!output || cap > SIZE_MAX / sizeof(*output))
+    return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (ctx->finishing && ctx->final_frames != final_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   ctx->finishing = 1;
