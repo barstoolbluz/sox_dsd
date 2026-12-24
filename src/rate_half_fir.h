@@ -23,7 +23,8 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
 {
   sample_t const * input = stage_read_p(p);
   int i, num_out = (stage_occupancy(p) + 1) / 2;
-  sample_t * output = lsx_fifo_reserve(output_fifo, num_out);
+  sample_t * output = stage_reserve(p,output_fifo,num_out);
+  if (p->failed) return;
 
   for (i = 0; i < num_out; ++i, input += 2) {
     int j = 0;

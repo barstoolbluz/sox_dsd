@@ -1,6 +1,6 @@
 /* Private binary64 interface to rate.c's existing FIR backend (P07).
- * This is not a public SoX effect.  A context owns its own coefficients and
- * FIFO state.  Finite-stream final count is specified by the caller. */
+ * This is not a public SoX effect.  A context owns its FIFO state and may share immutable coefficients within a job;
+ * Finite-stream final count is specified by the caller. */
 #ifndef LSX_RATE_INTERNAL_H
 #define LSX_RATE_INTERNAL_H
 #include "sox_dsd.h"
@@ -17,6 +17,9 @@ sox_dsd_status_t lsx_rate_f64_create(const lsx_rate_f64_config *, lsx_rate_f64_t
 /* Encoder-only opt-in: process may consume zero while filling output.
  * The policy is fixed at creation and preserved by checkpoints. */
 sox_dsd_status_t lsx_rate_f64_create_paced(const lsx_rate_f64_config *, lsx_rate_f64_t **);
+/* Job-owner serialized initialization/destruction; same pristine paced
+ * configuration, independent mutable storage and shared immutable coefs. */
+sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *,lsx_rate_f64_t **);
 sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *, const double *,
     size_t *input_frames, double *, size_t *output_frames);
 sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *, uint64_t final_frames,

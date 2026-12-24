@@ -263,7 +263,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
     uint32_t native_hz, double scale, unsigned channel,
     const sdm_profile_t *control, const double bounds[8],
     const lsx_pcmdsd_profile *profile, unsigned workers, unsigned channels,
-    unsigned paced, lsx_pcmdsd **out)
+    unsigned paced, const lsx_pcmdsd *donor, lsx_pcmdsd **out)
 {
   lsx_pcmdsd *p;
   lsx_rate_f64_config cfg;
@@ -288,6 +288,8 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   }
   if (bounds) for (i=0;i<8;++i)
     if (!isfinite(bounds[i]) || bounds[i]<=0) return SOX_DSD_BAD_ARGUMENT;
+  if (donor && (!paced || donor->profile!=profile || donor->input_hz!=source_hz ||
+      donor->scale!=scale)) return SOX_DSD_BAD_ARGUMENT;
   p=calloc(1,sizeof(*p));
   if (!p) return SOX_DSD_NUMERIC_ERROR;
   p->profile=profile;
@@ -309,11 +311,13 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   cfg.input_hz=source_hz;
   cfg.output_hz=profile->working_hz;
   cfg.rejection_db=180.;cfg.bandwidth_0db_pct=95.;cfg.phase_percent=50;
-  rc=paced?lsx_rate_f64_create_paced(&cfg,&p->source):
+  rc=donor?lsx_rate_f64_clone_pristine(donor->source,&p->source):
+      paced?lsx_rate_f64_create_paced(&cfg,&p->source):
       lsx_rate_f64_create(&cfg,&p->source);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   cfg.input_hz=profile->working_hz;cfg.output_hz=native_hz;
-  rc=paced?lsx_rate_f64_create_paced(&cfg,&p->interpolator):
+  rc=donor?lsx_rate_f64_clone_pristine(donor->interpolator,&p->interpolator):
+      paced?lsx_rate_f64_create_paced(&cfg,&p->interpolator):
       lsx_rate_f64_create(&cfg,&p->interpolator);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   if (profile->sdm1024) {
@@ -392,32 +396,39 @@ sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
   const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(native_hz);
   if (native_hz==11289600u && (control || bounds))
     profile=lsx_pcmdsd_profile_find_id(native_hz,LSX_DSD_V1_DSD256_ID);
-  return create_selected(source_hz,native_hz,scale,channel,control,bounds,profile,0,1,0,out);
+  return create_selected(source_hz,native_hz,scale,channel,control,bounds,profile,0,1,0,NULL,out);
 }
 
 static sox_dsd_status_t create_profile(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
-    unsigned channels,unsigned workers,unsigned paced,lsx_pcmdsd **out)
+    unsigned channels,unsigned workers,unsigned paced,const lsx_pcmdsd *donor,lsx_pcmdsd **out)
 {
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out=NULL;
   if (!lsx_pcmdsd_profile_selectable(profile)) return SOX_DSD_UNSUPPORTED;
   return create_selected(source_hz,profile->native_hz,scale,channel,NULL,
-      profile->bounds,profile,workers,channels,paced,out);
+      profile->bounds,profile,workers,channels,paced,donor,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **out)
 {
-  return create_profile(source_hz,profile,scale,channel,channels,workers,0,out);
+  return create_profile(source_hz,profile,scale,channel,channels,workers,0,NULL,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create_profile_paced(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **out)
 {
-  return create_profile(source_hz,profile,scale,channel,channels,workers,1,out);
+  return create_profile(source_hz,profile,scale,channel,channels,workers,1,NULL,out);
+}
+
+sox_dsd_status_t lsx_pcmdsd_create_profile_paced_sibling(uint32_t source_hz,
+    const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
+    unsigned channels,unsigned workers,const lsx_pcmdsd *donor,lsx_pcmdsd **out)
+{
+  return create_profile(source_hz,profile,scale,channel,channels,workers,1,donor,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t source_hz, uint32_t native_hz,

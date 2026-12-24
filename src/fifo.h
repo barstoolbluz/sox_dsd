@@ -25,6 +25,8 @@ typedef struct {
 
 extern void lsx_fifo_clear(fifo_t * f);
 extern void * lsx_fifo_reserve(fifo_t * f, size_t n);
+/* Checked private caller: failure never loses ownership of live storage. */
+extern int lsx_fifo_reserve_checked(fifo_t *f,size_t n,void **out);
 extern void * lsx_fifo_write(fifo_t * f, size_t n, void const * data);
 extern void lsx_fifo_trim_to(fifo_t * f, size_t n);
 extern void lsx_fifo_trim_by(fifo_t * f, size_t n);

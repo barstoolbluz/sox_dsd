@@ -37,7 +37,8 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
 {
   sample_t const * input = stage_read_p(p);
   int i, num_in = stage_occupancy(p), max_num_out = 1 + num_in*p->out_in_ratio;
-  sample_t * output = lsx_fifo_reserve(output_fifo, max_num_out);
+  sample_t * output = stage_reserve(p,output_fifo,max_num_out);
+  if (p->failed) return;
   div_t divided2;
 #if defined(LSX_RATE_ORDERED_OPT) && LSX_RATE_ORDERED_OPT && \
     !defined(__FAST_MATH__) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0

@@ -117,6 +117,7 @@ typedef struct stage {
 
   /* For a stage with variable (run-time generated) filter coefs: */
   rate_shared_t * shared;
+  unsigned   checked, failed; /* finite stage allocation failure is terminal */
   unsigned   ordered_fft_tier; /* private finite SRC only; immutable */
   int        dft_filter_num; /* Which, if any, of the 2 DFT filters to use */
 
@@ -216,13 +217,22 @@ static size_t rate_exact_count(const stage_t *p,size_t n)
     ((lsx_fifo_occupancy(&(s)->fifo) > (s)->pre_post) \
    ? (lsx_fifo_occupancy(&(s)->fifo) - (s)->pre_post) : 0)
 #endif
-#define stage_read_p(s) ((sample_t *)lsx_fifo_read_ptr(&(s)->fifo) + (s)->pre)
+#define stage_read_p(s) ((s)->fifo.data ? (sample_t *)((s)->fifo.data+(s)->fifo.begin)+(s)->pre : NULL)
+
+static sample_t *stage_reserve(stage_t *s,fifo_t *f,size_t n)
+{
+  void *out;
+  if (!s->checked) return lsx_fifo_reserve(f,n);
+  if (!lsx_fifo_reserve_checked(f,n,&out)) {s->failed=1;return NULL;}
+  return out;
+}
 
 static void cubic_stage_fn(stage_t * p, fifo_t * output_fifo)
 {
   int i, num_in = stage_occupancy(p), max_num_out = 1 + num_in*p->out_in_ratio;
   sample_t const * input = stage_read_p(p);
-  sample_t * output = lsx_fifo_reserve(output_fifo, max_num_out);
+  sample_t * output = stage_reserve(p,output_fifo,max_num_out);
+  if (p->failed) return;
 
   for (i = 0; p->at.parts.integer < num_in; ++i, p->at.all += p->step.all) {
     sample_t const * s = input + p->at.parts.integer;
@@ -257,10 +267,10 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
     --blocks;
     div_t divd = div(f->dft_length - overlap - p->remL + p->L - 1, p->L);
     sample_t const * input = lsx_fifo_read_ptr(&p->fifo);
+    output = stage_reserve(p,output_fifo,f->dft_length);
+    if (p->failed) return;
     lsx_fifo_read(&p->fifo, divd.quot, NULL);
     num_in -= divd.quot;
-
-    output = lsx_fifo_reserve(output_fifo, f->dft_length);
     if (lsx_is_power_of_2(p->L)) { /* F-domain */
       size_t portion = f->dft_length / p->L;
       memcpy(output, input, (unsigned)portion * sizeof(*output));
@@ -837,20 +847,11 @@ static int rate_init(
 
   for (i = 0, s = p->stages; i < p->num_stages; ++i, ++s) {
     lsx_fifo_create(&s->fifo, (int)sizeof(sample_t));
+    s->checked=checked!=0;
     if (checked) {
-      if (s->preload) {
-        size_t bytes,cap=16384; /* same empty FIFO growth as fifo.c */
-        if (s->preload>SIZE_MAX/sizeof(sample_t)) return SOX_ENOMEM;
-        bytes=s->preload*sizeof(sample_t);
-        while (cap<bytes) {
-          if (cap>SIZE_MAX/2) return SOX_ENOMEM;
-          cap*=2;
-        }
-        s->fifo.data=realloc(NULL,cap);
-        if (!s->fifo.data) return SOX_ENOMEM;
-        s->fifo.allocation=cap;s->fifo.end=bytes;
-        memset(s->fifo.data,0,bytes);
-      }
+      void *initial;
+      if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) return SOX_ENOMEM;
+      if (s->preload) memset(initial,0,sizeof(sample_t)*s->preload);
     } else memset(lsx_fifo_reserve(&s->fifo, s->preload), 0, sizeof(sample_t)*s->preload);
     lsx_debug("%5i|%-5i preload=%i remL=%i",
         (int)s->pre, (int)(s->pre_post - s->pre), (int)s->preload, s->remL);
@@ -903,7 +904,7 @@ static void rate_flush(rate_t * p)
   free(buff);
 }
 
-static void rate_close(rate_t * p)
+static void rate_close_owned(rate_t * p,int release_coefs)
 {
   rate_shared_t *shared;
   int i;
@@ -918,12 +919,16 @@ static void rate_close(rate_t * p)
 
   for (i = 0; i <= p->num_stages; ++i)
     lsx_fifo_delete(&p->stages[i].fifo);
-  free(shared->dft_filter[0].coefs);
-  free(shared->dft_filter[1].coefs);
-  free(shared->poly_fir_coefs);
+  if (release_coefs) {
+    free(shared->dft_filter[0].coefs);
+    free(shared->dft_filter[1].coefs);
+    free(shared->poly_fir_coefs);
+  }
   memset(shared, 0, sizeof(*shared));
   free(p->stages);
 }
+
+static void rate_close(rate_t *p) {rate_close_owned(p,1);}
 
 /*------------------------------- SoX Wrapper --------------------------------*/
 
@@ -1279,6 +1284,9 @@ sox_effect_handler_t const * lsx_rate_effect_fn(void)
 struct lsx_rate_f64 {
   rate_t rate;
   rate_shared_t shared;
+  /* Lifetime operations serialized by the job owner; DSP only reads coefs.
+   * Checkpoints borrow the immutable group pointer, never the count. */
+  size_t *shared_refs;
   uint32_t input_hz, output_hz;
   uint64_t accepted, delivered, final_frames;
   /* Scratch identity, not DSP state: only rate_input/rate_process write
@@ -1376,6 +1384,11 @@ static sox_dsd_status_t rate_f64_create(
     lsx_debug("R7 ordered finite FFT tier=%u", tier);
   }
 #endif
+  if (paced && !ctx->identity) {
+    ctx->shared_refs=malloc(sizeof(*ctx->shared_refs));
+    if (!ctx->shared_refs) {rate_close(&ctx->rate);free(ctx);return SOX_DSD_NUMERIC_ERROR;}
+    *ctx->shared_refs=1;
+  }
   *out = ctx;
   return SOX_DSD_OK;
 }
@@ -1392,6 +1405,44 @@ sox_dsd_status_t lsx_rate_f64_create_paced(
   return rate_f64_create(cfg, out, 1);
 }
 
+/* Only the serialized job initializer may clone a pristine paced SRC.
+ * The coefficient allocations are immutable; each sibling owns its stage
+ * metadata and zero-history FIFO allocations. No global coefficient cache. */
+sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
+    lsx_rate_f64_t **out)
+{
+  lsx_rate_f64_t *ctx;
+  if (!out) return SOX_DSD_BAD_ARGUMENT;
+  *out=NULL;
+  if (!donor || !donor->paced || donor->accepted || donor->delivered ||
+      donor->fifo_epoch || donor->finishing || donor->done || donor->error ||
+      (!donor->identity && (!donor->shared_refs || *donor->shared_refs==SIZE_MAX)))
+    return SOX_DSD_BAD_ARGUMENT;
+  ctx=malloc(sizeof(*ctx));
+  if (!ctx) return SOX_DSD_NUMERIC_ERROR;
+  *ctx=*donor;
+  if (!ctx->identity) {
+    size_t count=(size_t)donor->rate.num_stages+1;
+    ctx->rate.stages=calloc(count,sizeof(*ctx->rate.stages));
+    if (!ctx->rate.stages) {free(ctx);return SOX_DSD_NUMERIC_ERROR;}
+    for (size_t i=0;i<count;++i) {
+      stage_t *s=&ctx->rate.stages[i];
+      void *initial;
+      *s=donor->rate.stages[i];
+      s->shared=s->shared?&ctx->shared:NULL;
+      memset(&s->fifo,0,sizeof(s->fifo));
+      lsx_fifo_create(&s->fifo,sizeof(sample_t));
+      if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) {
+        rate_close_owned(&ctx->rate,0);free(ctx);return SOX_DSD_NUMERIC_ERROR;
+      }
+      if (s->preload) memset(initial,0,s->preload*sizeof(sample_t));
+    }
+    ++*ctx->shared_refs;
+  }
+  *out=ctx;
+  return SOX_DSD_OK;
+}
+
 /* Extreme upsampling can turn one upstream DFT block into dozens of
  * downstream blocks. Run the final DFT on demand, one block at a time.
  * Ordinary ratios and the unpaced path retain the original scheduler. */
@@ -1404,11 +1455,23 @@ static int rate_f64_deferred_final(const lsx_rate_f64_t *ctx)
 
 static void rate_f64_run(lsx_rate_f64_t *ctx)
 {
-  if (!rate_f64_deferred_final(ctx)) {rate_process(&ctx->rate);return;}
-  for (int i=0;i<ctx->rate.num_stages-1;++i) {
+  int count=ctx->rate.num_stages-rate_f64_deferred_final(ctx);
+  for (int i=0;i<count;++i) {
     stage_t *s=&ctx->rate.stages[i];
     s->fn(s,&(s+1)->fifo);
+    if (s->failed) {ctx->error=SOX_DSD_NUMERIC_ERROR;return;}
   }
+}
+
+static int rate_f64_input(lsx_rate_f64_t *ctx,const double *in,size_t n)
+{
+  void *out;
+  if (!lsx_fifo_reserve_checked(&ctx->rate.stages[0].fifo,n,&out)) {
+    ctx->error=SOX_DSD_NUMERIC_ERROR;return 0;
+  }
+  if (n) memcpy(out,in,n*sizeof(double));
+  ctx->rate.samples_in+=(int64_t)n;
+  return 1;
 }
 
 static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
@@ -1425,6 +1488,7 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
     stage_t *last=&ctx->rate.stages[ctx->rate.num_stages-1];
     if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
     dft_stage_run(last,&(last+1)->fifo,1);
+    if (last->failed) {ctx->error=SOX_DSD_NUMERIC_ERROR;return 0;}
     if (!lsx_fifo_occupancy(&(last+1)->fifo)) return 0;
   }
   /* The finite path counts delivered frames in uint64_t.  Do not update
@@ -1470,6 +1534,7 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     size_t got=lsx_rate_f64_available(ctx, output + produced,
                                        cap - produced, allowed);
+    if (ctx->error) return ctx->error;
     produced += got;
     if (got && rate_f64_deferred_final(ctx)) continue;
     /* Encoder callers can retain unconsumed input. Do not grow a queue
@@ -1485,10 +1550,11 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
       if (ctx->rate.samples_in > INT64_MAX - (int64_t)take)
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
       if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
-      rate_input(&ctx->rate, input + used, take);
+      if (!rate_f64_input(ctx,input+used,take)) return ctx->error;
       ctx->accepted += take;
       used += take;
       rate_f64_run(ctx);
+      if (ctx->error) return ctx->error;
     }
   }
   *input_frames = used;
@@ -1519,6 +1585,7 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
   while (produced < cap && ctx->delivered < final_frames) {
     size_t got = lsx_rate_f64_available(ctx, output + produced,
                                         cap - produced, final_frames);
+    if (ctx->error) return ctx->error;
     produced += got;
     if (got) continue;
     /* No LPC; append numeric zeros until the backend's centered filters
@@ -1529,8 +1596,9 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
     {
       double zeros[128] = {0};
       if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
-      rate_input(&ctx->rate, zeros, 128);
+      if (!rate_f64_input(ctx,zeros,128)) return ctx->error;
       rate_f64_run(ctx);
+      if (ctx->error) return ctx->error;
     }
   }
   *output_frames = produced;
@@ -1738,6 +1806,10 @@ void lsx_rate_f64_restore(lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint *b)
 void lsx_rate_f64_destroy(lsx_rate_f64_t *ctx)
 {
   if (!ctx) return;
-  if (!ctx->identity) rate_close(&ctx->rate);
+  if (!ctx->identity) {
+    int last=!ctx->shared_refs || --*ctx->shared_refs==0;
+    rate_close_owned(&ctx->rate,last);
+    if (last) free(ctx->shared_refs);
+  }
   free(ctx);
 }

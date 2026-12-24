@@ -106,6 +106,11 @@ sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
 sox_dsd_status_t lsx_pcmdsd_create_profile_paced(uint32_t source_hz,
     const lsx_pcmdsd_profile *,double reference_scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **);
+/* Job-local pristine SRC sharing; controller and mutable DSP state independent. */
+sox_dsd_status_t lsx_pcmdsd_create_profile_paced_sibling(uint32_t source_hz,
+    const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
+    unsigned channels,unsigned workers,const lsx_pcmdsd *donor,lsx_pcmdsd **out);
+
 /* Report the actual speculative-worker shortfall once at route teardown. */
 void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *);
 void lsx_pcmdsd_warn_sdm10(const lsx_pcmdsd *);

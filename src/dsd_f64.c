@@ -261,8 +261,8 @@ sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *e,
   e->bits=malloc((size_t)channels*LSX_DSD_F64_ENCODE_OUTPUT*sizeof(sox_sample_t));
   if (!e->planar || !e->bits) goto failure;
   for (i=0;i<channels;i++) {
-    sox_dsd_status_t rc=lsx_pcmdsd_create_profile_paced(source_hz,profile,
-        reference_scale,(unsigned)i,0,workers,&e->channel[i]);
+    sox_dsd_status_t rc=lsx_pcmdsd_create_profile_paced_sibling(source_hz,profile,
+        reference_scale,(unsigned)i,0,workers,i?e->channel[0]:NULL,&e->channel[i]);
     if (rc!=SOX_DSD_OK) goto failure;
     lsx_pcmdsd_set_gain(e->channel[i],attenuation);
     lsx_pcmdsd_set_clip(e->channel[i],warn_and_clip);

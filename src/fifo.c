@@ -54,6 +54,39 @@ void * lsx_fifo_reserve(fifo_t * f, size_t n)
   }
 }
 
+/* Same successful growth/compaction policy as reserve above. A zero-size
+ * reservation succeeds even with no backing allocation. */
+int lsx_fifo_reserve_checked(fifo_t *f,size_t n,void **out)
+{
+  size_t bytes,cap;
+  char *fresh;
+  *out=NULL;
+  if (!f->item_size || n>SIZE_MAX/f->item_size) return 0;
+  bytes=n*f->item_size;
+  if (f->begin==f->end) lsx_fifo_clear(f);
+  for (;;) {
+    if (bytes>SIZE_MAX-f->end) return 0;
+    if (f->end+bytes<=f->allocation) {
+      *out=f->data?f->data+f->end:NULL;
+      f->end+=bytes;
+      return 1;
+    }
+    if (f->begin>FIFO_MIN) {
+      memmove(f->data,f->data+f->begin,f->end-f->begin);
+      f->end-=f->begin;f->begin=0;
+      continue;
+    }
+    cap=f->allocation?f->allocation:FIFO_MIN;
+    while (cap<f->end+bytes) {
+      if (cap>SIZE_MAX/2) return 0;
+      cap*=2;
+    }
+    fresh=realloc(f->data,cap);
+    if (!fresh) return 0;
+    f->data=fresh;f->allocation=cap;
+  }
+}
+
 void * lsx_fifo_write(fifo_t * f, size_t n, void const * data)
 {
   void * s = lsx_fifo_reserve(f, n);
@@ -81,7 +114,7 @@ size_t lsx_fifo_occupancy(fifo_t * f)
 
 void * lsx_fifo_read(fifo_t * f, size_t n, void * data)
 {
-  char * ret = f->data + f->begin;
+  char * ret = f->data ? f->data + f->begin : NULL;
   n *= f->item_size;
   if (n > (size_t)(f->end - f->begin))
     return NULL;

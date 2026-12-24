@@ -42,7 +42,8 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
   if (p->exact_den) {
     size_t n=stage_occupancy(p),count=rate_exact_count(p,n),pos=0,i=0;
     uint64_t frac=p->exact_phase;
-    sample_t *output=lsx_fifo_reserve(output_fifo,count?count:1);
+    sample_t *output=stage_reserve(p,output_fifo,count?count:1);
+    if (p->failed) return;
     for (;pos<n;++i) {
       sample_t const * in=input+pos;
       uint32_t fraction=rate_exact_fraction(frac,p->exact_den);
@@ -62,7 +63,8 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
     return;
   }
   int i, num_in = stage_occupancy(p), max_num_out = 1 + num_in*p->out_in_ratio;
-  sample_t * output = lsx_fifo_reserve(output_fifo, max_num_out);
+  sample_t * output = stage_reserve(p,output_fifo,max_num_out);
+  if (p->failed) return;
 
 #if defined HI_PREC_CLOCK
   if (p->use_hi_prec_clock) {
