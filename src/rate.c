@@ -64,13 +64,17 @@ typedef double raw_coef_t;
 #define coef(coef_p, interp_order, fir_len, phase_num, coef_interp_num, fir_coef_num) coef_p[(fir_len) * ((interp_order) + 1) * (phase_num) + ((interp_order) + 1) * (fir_coef_num) + (interp_order - coef_interp_num)]
 
 static sample_t * prepare_coefs(raw_coef_t const * coefs, int num_coefs,
-    int num_phases, int interp_order, int multiplier)
+    int num_phases, int interp_order, int multiplier, int checked)
 {
   int i, j, length = num_coefs4 * num_phases;
   sample_t * result;
   double fm1 = coefs[0], f1 = 0, f2 = 0;
 
-  lsx_valloc(result, length * (interp_order + 1));
+  if (checked) {
+    if (length<=0 || (size_t)length>SIZE_MAX/sizeof(*result)/(interp_order+1)) return NULL;
+    result=realloc(NULL,(size_t)length*(interp_order+1)*sizeof(*result));
+    if (!result) return NULL;
+  } else lsx_valloc(result, length * (interp_order + 1));
 
   for (i = num_coefs4 - 1; i >= 0; --i)
     for (j = num_phases - 1; j >= 0; --j) {
@@ -331,14 +335,16 @@ static void dft_stage_fn(stage_t *p,fifo_t *output_fifo)
 
 static int dft_stage_init(
     unsigned instance, double Fp, double Fs, double Fn, double att,
-    double phase, stage_t * stage, int L, int M)
+    double phase, stage_t * stage, int L, int M, int checked)
 {
   dft_filter_t * f = &stage->shared->dft_filter[instance];
 
   if (!f->num_taps) {
     int num_taps = 0, dft_length, i;
     int k = phase == 50 && lsx_is_power_of_2(L) && Fn == L? L << 1 : 4;
-    double * h = lsx_design_lpf(Fp, Fs, Fn, att, &num_taps, -k, -1.);
+    double * h = checked?lsx_design_lpf_checked(Fp,Fs,Fn,att,&num_taps,-k,-1.):
+        lsx_design_lpf(Fp, Fs, Fn, att, &num_taps, -k, -1.);
+    if (!h) return SOX_ENOMEM;
 
     if (phase != 50)
       lsx_fir_to_phase(&h, &num_taps, &f->post_peak, phase);
@@ -348,17 +354,26 @@ static int dft_stage_init(
 
     if (L > dft_length) {
       lsx_fail("invalid DFT parameters");
+      free(h);
       return SOX_EINVAL;
     }
 
-    lsx_vcalloc(f->coefs, dft_length);
+    if (checked) {
+      if (dft_length<=0 || (size_t)dft_length>SIZE_MAX/sizeof(*f->coefs)) {
+        free(h);return SOX_ENOMEM;
+      }
+      f->coefs=calloc((size_t)dft_length,sizeof(*f->coefs));
+      if (!f->coefs) {free(h);return SOX_ENOMEM;}
+    } else lsx_vcalloc(f->coefs, dft_length);
     for (i = 0; i < num_taps; ++i)
       f->coefs[(i + dft_length - num_taps + 1) & (dft_length - 1)]
         = h[i] / dft_length * 2 * L;
     free(h);
     f->num_taps = num_taps;
     f->dft_length = dft_length;
-    lsx_safe_rdft(dft_length, 1, f->coefs);
+    if (checked) {
+      if (!lsx_safe_rdft_checked(dft_length,1,f->coefs)) return SOX_ENOMEM;
+    } else lsx_safe_rdft(dft_length, 1, f->coefs);
     lsx_debug("fir_len=%i dft_length=%i Fp=%g Fs=%g Fn=%g att=%g %i/%i",
         num_taps, dft_length, Fp, Fs, Fn, att, L, M);
   }
@@ -611,7 +626,8 @@ static int rate_init(
   int max_coefs_size,        /* k bytes of coefs to try to keep below.  400   */
   sox_bool noSmallIntOpt,    /* Disable small integer optimizations.  false   */
   sox_bool disable_lpc,     /* Private P07: zero boundary, never LPC.        */
-  sox_bool exact_encoder_clock)
+  sox_bool exact_encoder_clock,
+  int checked)
 {
   double factor = (outrate != 0) ? (double)inrate / (double)outrate : 0;
   double att = (bits + 1) * linear_to_dB(2.), attArb = att;    /* pass + stop */
@@ -688,7 +704,10 @@ static int rate_init(
   p->lpc_count = 0;
   p->samples_out_max = 0;
 
-  lsx_vcalloc(p->stages, p->num_stages + 1);
+  if (checked) {
+    p->stages=calloc((size_t)p->num_stages+1,sizeof(*p->stages));
+    if (!p->stages) return SOX_ENOMEM;
+  } else lsx_vcalloc(p->stages, p->num_stages + 1);
   for (i = 0; i < p->num_stages; ++i)
     p->stages[i].shared = shared;
 
@@ -717,7 +736,7 @@ static int rate_init(
     }
     err = dft_stage_init(0, 1 - tbw0 * tbw_tighten, Fs_a,
         preM ? max(preL, preM) : arbM / arbL,
-        att, phase, &pre_stage, preL, max(preM, 1));
+        att, phase, &pre_stage, preL, max(preM, 1),checked);
     if (err)
       return err;
   }
@@ -767,13 +786,16 @@ static int rate_init(
 
     if (!arb_stage.shared->poly_fir_coefs) {
       int num_taps = num_coefs * phases - 1;
-      raw_coef_t * coefs = lsx_design_lpf(
+      raw_coef_t * coefs = checked?lsx_design_lpf_checked(
+          Fp,Fs,Fn,attArb,&num_taps,phases,f->beta):lsx_design_lpf(
           Fp, Fs, Fn, attArb, &num_taps, phases, f->beta);
+      if (!coefs) return SOX_ENOMEM;
       arb_stage.shared->poly_fir_coefs = prepare_coefs(
-          coefs, num_coefs, phases, order, 1);
+          coefs, num_coefs, phases, order, 1,checked);
       lsx_debug("fir_len=%i phases=%i coef_interp=%i size=%s",
           num_coefs, phases, order, lsx_sigfigs3((double)coefs_size));
       free(coefs);
+      if (!arb_stage.shared->poly_fir_coefs) return SOX_ENOMEM;
     }
     arb_stage.fn = f1->fn;
     arb_stage.pre_post = num_coefs4 - 1;
@@ -808,14 +830,28 @@ static int rate_init(
   if (have_post_stage) {
     err = dft_stage_init(1, 1 - (1 - (1 - tbw0) *
         (upsample? factor * postL / postM : 1)) * tbw_tighten, Fs_a,
-        (double)max(postL, postM), att, phase, &post_stage, postL, postM);
+        (double)max(postL, postM), att, phase, &post_stage, postL, postM,checked);
     if (err)
       return err;
   }
 
   for (i = 0, s = p->stages; i < p->num_stages; ++i, ++s) {
     lsx_fifo_create(&s->fifo, (int)sizeof(sample_t));
-    memset(lsx_fifo_reserve(&s->fifo, s->preload), 0, sizeof(sample_t)*s->preload);
+    if (checked) {
+      if (s->preload) {
+        size_t bytes,cap=16384; /* same empty FIFO growth as fifo.c */
+        if (s->preload>SIZE_MAX/sizeof(sample_t)) return SOX_ENOMEM;
+        bytes=s->preload*sizeof(sample_t);
+        while (cap<bytes) {
+          if (cap>SIZE_MAX/2) return SOX_ENOMEM;
+          cap*=2;
+        }
+        s->fifo.data=realloc(NULL,cap);
+        if (!s->fifo.data) return SOX_ENOMEM;
+        s->fifo.allocation=cap;s->fifo.end=bytes;
+        memset(s->fifo.data,0,bytes);
+      }
+    } else memset(lsx_fifo_reserve(&s->fifo, s->preload), 0, sizeof(sample_t)*s->preload);
     lsx_debug("%5i|%-5i preload=%i remL=%i",
         (int)s->pre, (int)(s->pre_post - s->pre), (int)s->preload, s->remL);
   }
@@ -877,6 +913,7 @@ static void rate_close(rate_t * p)
 
   free(p->lpc_buffer);
 
+  if (!p->stages) return;
   shared = p->stages[0].shared;
 
   for (i = 0; i <= p->num_stages; ++i)
@@ -1016,7 +1053,7 @@ static int start_rate(sox_effect_t * effp)
   err = rate_init(&p->rate, p->shared_ptr, effp->in_signal.rate, out_rate,
       p->bit_depth, p->phase, p->bw_0dB_pc, p->anti_aliasing_pc, p->rolloff,
       !p->given_0dB_pt, p->use_hi_prec_clock, p->coef_interp,
-      p->max_coefs_size, p->noIOpt, sox_false, sox_false);
+      p->max_coefs_size, p->noIOpt, sox_false, sox_false,0);
 
   if (err)
     return err;
@@ -1317,7 +1354,7 @@ static sox_dsd_status_t rate_f64_create(
     bits = cfg->rejection_db / (20. * log10(2.)) - 1.;
     err = rate_init(&ctx->rate, &ctx->shared, cfg->input_hz, cfg->output_hz,
         bits, 50., cfg->bandwidth_0db_pct, 100., rolloff_none,
-        sox_false, sox_false, -1, 400, sox_false, sox_true, paced != 0);
+        sox_false, sox_false, -1, 400, sox_false, sox_true, paced != 0,1);
     if (err || !ctx->rate.num_stages) {
       rate_close(&ctx->rate);
       free(ctx);

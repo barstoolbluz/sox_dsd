@@ -104,6 +104,7 @@ void init_fft_cache(void);
 void clear_fft_cache(void);
 #define lsx_is_power_of_2(x) !(x < 2 || (x & (x - 1)))
 void lsx_safe_rdft(unsigned len, int type, double * d);
+int lsx_safe_rdft_checked(unsigned len,int type,double *d);
 void lsx_safe_rdft_ordered(unsigned len, int type, double *d, unsigned tier);
 void lsx_safe_cdft(unsigned len, int type, double * d);
 void lsx_safe_rdft_f(unsigned len, int type, float * d);
@@ -130,6 +131,8 @@ double * lsx_design_lpf(
     int * num_taps, /* 0: value will be estimated */
     int k,          /* >0: number of phases; <0: num_taps ≡ 1 (mod -k) */
     double beta);   /* <0: value will be estimated */
+double *lsx_design_lpf_checked(double Fp,double Fs,double Fn,double att,
+    int *num_taps,int k,double beta);
 void lsx_fir_to_phase(double * * h, int * len,
     size_t * post_len, double phase0);
 void lsx_plot_fir(double * h, int num_points, sox_rate_t rate, sox_plot_t type, char const * title, double y1, double y2);

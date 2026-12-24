@@ -226,7 +226,7 @@ void clear_fft_cache(void)
   fft_len = 0;
 }
 
-static sox_bool update_fft_cache(size_t len)
+static int update_fft_cache(size_t len, int checked)
 {
   assert(lsx_is_power_of_2(len));
   fft_cache_lock_ready();
@@ -236,10 +236,24 @@ static sox_bool update_fft_cache(size_t len)
     ccrw2_become_writer(fft_cache_ccrw);
     if (len > fft_len) {
       size_t old_n = fft_len;
+      if (checked) {
+        unsigned *br = realloc(lsx_fft_br, dft_br_len(len)*sizeof(*br));
+        double *sc;
+        float *sc_f;
+        if (!br) goto refused;
+        lsx_fft_br=br;
+        sc=realloc(lsx_fft_sc, dft_sc_len(len)*sizeof(*sc));
+        if (!sc) goto refused;
+        lsx_fft_sc=sc;
+        sc_f=realloc(lsx_fft_sc_f, dft_sc_len(len)*sizeof(*sc_f));
+        if (!sc_f) goto refused;
+        lsx_fft_sc_f=sc_f;
+      } else {
+        lsx_revalloc(lsx_fft_br, dft_br_len(len));
+        lsx_revalloc(lsx_fft_sc, dft_sc_len(len));
+        lsx_revalloc(lsx_fft_sc_f, dft_sc_len(len));
+      }
       fft_len = len;
-      lsx_revalloc(lsx_fft_br, dft_br_len(fft_len));
-      lsx_revalloc(lsx_fft_sc, dft_sc_len(fft_len));
-      lsx_revalloc(lsx_fft_sc_f, dft_sc_len(fft_len));
       if (!old_n)
         lsx_fft_br[0] = 0;
       return sox_true;
@@ -248,6 +262,11 @@ static sox_bool update_fft_cache(size_t len)
     ccrw2_become_reader(fft_cache_ccrw);
   }
   return sox_false;
+refused:
+  /* A successful realloc preserves the old table prefix. Keep the old
+   * published length until all three arrays can serve the new transform. */
+  ccrw2_cease_writing(fft_cache_ccrw);
+  return -1;
 }
 
 static void done_with_fft_cache(sox_bool is_writer)
@@ -259,22 +278,33 @@ static void done_with_fft_cache(sox_bool is_writer)
 
 void lsx_safe_rdft(unsigned len, int type, double * d)
 {
-  sox_bool is_writer = update_fft_cache(len);
+  sox_bool is_writer = update_fft_cache(len, 0);
   lsx_rdft(len, type, d, lsx_fft_br, lsx_fft_sc);
   done_with_fft_cache(is_writer);
+}
+
+/* Private finite-SRC startup, where refusal must return to the caller.
+ * All subsequent transforms fit the acquired table length. */
+int lsx_safe_rdft_checked(unsigned len, int type, double *d)
+{
+  int writer=update_fft_cache(len, 1);
+  if (writer<0) return 0;
+  lsx_rdft(len,type,d,lsx_fft_br,lsx_fft_sc);
+  done_with_fft_cache((sox_bool)writer);
+  return 1;
 }
 
 /* Same table/cache protocol as the ordinary transform. */
 void lsx_safe_rdft_ordered(unsigned len, int type, double *d, unsigned tier)
 {
-  sox_bool is_writer = update_fft_cache(len);
+  sox_bool is_writer = update_fft_cache(len, 0);
   lsx_rdft_ordered(len, type, d, lsx_fft_br, lsx_fft_sc, tier);
   done_with_fft_cache(is_writer);
 }
 
 void lsx_safe_cdft(unsigned len, int type, double * d)
 {
-  sox_bool is_writer = update_fft_cache(len);
+  sox_bool is_writer = update_fft_cache(len, 0);
   lsx_cdft(len, type, d, lsx_fft_br, lsx_fft_sc);
   done_with_fft_cache(is_writer);
 }
@@ -282,14 +312,14 @@ void lsx_safe_cdft(unsigned len, int type, double * d)
 #if 0
 void lsx_safe_rdft_f(unsigned len, int type, float * d)
 {
-  sox_bool is_writer = update_fft_cache(len);
+  sox_bool is_writer = update_fft_cache(len, 0);
   lsx_rdft_f(len, type, d, lsx_fft_br, lsx_fft_sc_f);
   done_with_fft_cache(is_writer);
 }
 
 void lsx_safe_cdft_f(unsigned len, int type, float * d)
 {
-  sox_bool is_writer = update_fft_cache(len);
+  sox_bool is_writer = update_fft_cache(len, 0);
   lsx_cdft_f(len, type, d, lsx_fft_br, lsx_fft_sc_f);
   done_with_fft_cache(is_writer);
 }
@@ -423,8 +453,8 @@ void lsx_apply_dolph(double h[], const int N, double att)
   }
 }
 
-double * lsx_make_lpf(int num_taps, double Fc, double beta, double rho,
-    double scale, sox_bool dc_norm)
+static double * make_lpf(int num_taps, double Fc, double beta, double rho,
+    double scale, sox_bool dc_norm, int checked)
 {
   int i, m = num_taps - 1;
   double * h, sum = 0;
@@ -432,7 +462,11 @@ double * lsx_make_lpf(int num_taps, double Fc, double beta, double rho,
   assert(Fc >= 0 && Fc <= 1);
   lsx_debug("make_lpf(n=%i Fc=%.7g beta=%g rho=%g dc-norm=%i scale=%g)", num_taps, Fc, beta, rho, dc_norm, scale);
 
-  lsx_vcalloc(h, num_taps);
+  if (checked) {
+    if (num_taps<=0 || (size_t)num_taps>SIZE_MAX/sizeof(*h)) return NULL;
+    h=calloc((size_t)num_taps,sizeof(*h));
+    if (!h) return NULL;
+  } else lsx_vcalloc(h, num_taps);
 
   for (i = 0; i <= m / 2; ++i) {
     double z = i - .5 * m, x = z * M_PI, y = z * mult1;
@@ -445,6 +479,12 @@ double * lsx_make_lpf(int num_taps, double Fc, double beta, double rho,
   return h;
 }
 
+double * lsx_make_lpf(int num_taps, double Fc, double beta, double rho,
+    double scale, sox_bool dc_norm)
+{
+  return make_lpf(num_taps,Fc,beta,rho,scale,dc_norm,0);
+}
+
 void lsx_kaiser_params(double att, double Fc, double tr_bw, double * beta, int * num_taps)
 {
   *beta = *beta < 0? lsx_kaiser_beta(att, tr_bw * .5 / Fc): *beta;
@@ -453,14 +493,15 @@ void lsx_kaiser_params(double att, double Fc, double tr_bw, double * beta, int *
   *num_taps = !*num_taps? ceil(att/tr_bw + 1) : *num_taps;
 }
 
-double * lsx_design_lpf(
+static double * design_lpf(
     double Fp,      /* End of pass-band */
     double Fs,      /* Start of stop-band */
     double Fn,      /* Nyquist freq; e.g. 0.5, 1, PI */
     double att,     /* Stop-band attenuation in dB */
     int * num_taps, /* 0: value will be estimated */
     int k,          /* >0: number of phases; <0: num_taps ≡ 1 (mod -k) */
-    double beta)    /* <0: value will be estimated */
+    double beta,    /* <0: value will be estimated */
+    int checked)
 {
   int n = *num_taps, phases = max(k, 1), modulo = max(-k, 1);
   double tr_bw, Fc, rho = phases == 1? .5 : att < 120? .63 : .75;
@@ -474,8 +515,19 @@ double * lsx_design_lpf(
   lsx_kaiser_params(att, Fc, tr_bw, &beta, num_taps);
   if (!n)
     *num_taps = phases > 1? *num_taps / phases * phases + phases - 1 : (*num_taps + modulo - 2) / modulo * modulo + 1;
-  return Fn < 0? 0 : lsx_make_lpf(
-      *num_taps, Fc, beta, rho, (double)phases, sox_false);
+  return Fn < 0? 0 : make_lpf(
+      *num_taps, Fc, beta, rho, (double)phases, sox_false,checked);
+}
+
+double *lsx_design_lpf(double Fp,double Fs,double Fn,double att,
+    int *num_taps,int k,double beta)
+{
+  return design_lpf(Fp,Fs,Fn,att,num_taps,k,beta,0);
+}
+double *lsx_design_lpf_checked(double Fp,double Fs,double Fn,double att,
+    int *num_taps,int k,double beta)
+{
+  return design_lpf(Fp,Fs,Fn,att,num_taps,k,beta,1);
 }
 
 static double safe_log(double x)
