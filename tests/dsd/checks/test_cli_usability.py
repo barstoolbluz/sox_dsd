@@ -247,7 +247,15 @@ def main():
             # Global selection, effect-local -p and exact profile pins must
             # reach the same FIR; an incompatible explicit selection fails.
             for mult in (64, 128):
-                src=d/f'dsd{mult}.dsf'
+                # The shared 'distinct' fixture repeats every 7 bits, so it has
+                # no content below fs/7 except DC, which both profiles pass
+                # identically; its decodes differed only by the former
+                # zero-extension edge transients. Random bits have content in
+                # the band where the profiles differ.
+                src=d/f'dsd{mult}-random.dsf'
+                if not src.exists():
+                    src.write_bytes(fixtures.make_dsf(
+                        fixtures.bits(16384, 2, 'random'), rate=44100*mult))
                 opts=('-R','-D')
                 global_pcm=d/f'explicit-global-wide-{mult}.wav'
                 local_pcm=d/f'explicit-local-wide-{mult}.wav'

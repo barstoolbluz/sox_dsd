@@ -113,10 +113,12 @@ static double *stream(unsigned native,unsigned pcm,unsigned channels,
  * empty prefix would (no continuation, nothing held to replay). */
 static void end_hold(lsx_dsd_reconstruction *f)
 {
-  if (f->lut && f->lut->holding) {
+  if (f->holding) {
     const uint64_t n=f->real_frames;
     f->real_frames=0;
-    lut_start(f);
+    if (f->lut) lut_start(f);
+    else start_edges(f,select_feed(f));
+    f->replaying=0;
     f->real_frames=n;
   }
 }
@@ -179,9 +181,9 @@ static void errors_and_boundaries(const char *tier)
   {
     sox_dsd_decoder_t *d=create(2822400,705600,1,0,tier);
     size_t in=1,cap=1;
-    ++serial;d->queue[0]=.25;d->qlen=1;
+    ++serial;d->queue[0]=.25;d->qlen[0]=1;
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NEED_INPUT);
-    REQUIRE(in==1 && cap==0 && d->qlen==1 && d->native_frames==1);
+    REQUIRE(in==1 && cap==0 && d->qlen[0]==1 && d->native_frames==1);
     observe(d,SOX_DSD_NEED_INPUT,in,cap,out);
     in=8;cap=1;
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NEED_OUTPUT);

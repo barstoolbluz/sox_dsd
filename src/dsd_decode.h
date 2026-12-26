@@ -24,8 +24,11 @@ typedef struct {
  * On entry frame counts are capacities; on return actual counts.
  * NEED_OUTPUT never consumes input if output capacity was zero.
  * BAD_ARGUMENT and NUMERIC_ERROR latch until destroy; repeated finish after
- * DONE returns DONE with zero frames. At a verified periodic balanced idle
- * endpoint (64 native decisions), extend its phase; otherwise use zeros.
+ * DONE returns DONE with zero frames. Beyond each end the stream is
+ * continued: by its balanced idle cycle, in phase, if that cycle covers the
+ * whole filter support; else by linear prediction from the nearest 50 ms of
+ * decisions (dsd_edge.h); else by numeric zero. The first 50 ms are held
+ * until the start continuation is known.
  */
 sox_dsd_status_t lsx_dsd_reconstruction_create(
     uint32_t native_hz, lsx_dsd_decode profile, unsigned channels,
@@ -50,5 +53,13 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
 sox_dsd_status_t lsx_dsd_reconstruction_info_get(
     const lsx_dsd_reconstruction *, lsx_dsd_reconstruction_info *);
 void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *);
+/* Optional, before the first input: emit pre_frames extra samples before the
+ * first centered sample and post_frames after the last one (only for a
+ * nonempty stream), from the same edge continuations that fill the filter
+ * support (idle cycle, linear prediction or numeric zero, per channel). The
+ * extra samples are centered at native times -pre_frames * D .. -D and
+ * ceil(N/D) * D .. (ceil(N/D) + post_frames - 1) * D. Default 0 and 0. */
+sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
+    lsx_dsd_reconstruction *, uint64_t pre_frames, uint64_t post_frames);
 
 #endif

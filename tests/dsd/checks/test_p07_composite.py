@@ -5,6 +5,15 @@ The intermediate FIR is rebuilt as direct equivalent polynomial convolution
 from actual shipped decoder coefficient *values*, not production ring/filter state.
 The final SRC uses independently designed 180dB Kaiser-windowed-sinc FIR.
 No LSB proof is transferred from the FIR stage to the final SRC.
+
+The input is a square wave of period 1024 native bits and the stream holds a
+whole number of periods, so its true continuation is the same square wave.
+Since 1.1.4 the decoder continues the stream at both edges instead of
+extending it with zeros; the reference is therefore built from the periodic
+extension of the input (EXT bits on each side), which checks the edge
+continuation against the true one. 1.1.3, with zero extension, missed this
+reference by about -6 dBFS at the edges; 1.1.4 meets it within about
+-114 dBFS.
 """
 from __future__ import annotations
 
@@ -31,6 +40,7 @@ except ImportError as error:
     raise SystemExit(2) from None
 
 N=262144
+EXT=147*1024  # whole periods on each side; EXT/D is a multiple of every output ratio's 147
 CASES=(('master64',48000),('master128',96000),('master256',192000),
        ('wide64',48000),('wide128',96000),('wide256',192000),
        ('master64',88200),('wide128',176400))
@@ -48,18 +58,21 @@ def effective_filter(banks,names):
 def reference(profile,meta,rate,banks):
     h=effective_filter(banks,meta['stage_banks'])
     G,D=meta['delay_native_frames'],meta['factor']
-    x=np.where((np.arange(N)//512)&1,-1.,1.)
+    n=np.arange(-EXT,N+EXT)
+    x=np.where((n//512)&1,-1.,1.)
     signal=fftconvolve(x,h)
-    mid=signal[G+np.arange((N+D-1)//D)*D]
+    before=EXT//D
+    mid=signal[EXT+G+np.arange(-before,(N+D-1)//D+before)*D]
     if rate==meta['intermediate_hz']:
-        return mid
+        return mid[before:]
     up=rate//math.gcd(rate,meta['intermediate_hz'])
     down=meta['intermediate_hz']//math.gcd(rate,meta['intermediate_hz'])
+    assert before*up%down==0
     high=max(up,down)
     taps=401*high+1
     if taps%2==0:taps+=1
     fir=firwin(taps,0.975/high,window=('kaiser',18.9))
-    return resample_poly(mid,up,down,window=fir)
+    return resample_poly(mid,up,down,window=fir)[before*up//down:]
 
 
 def main():
@@ -92,18 +105,20 @@ def main():
                  interior_abs_max=float(interior.max(initial=0)),
                  rms=float(np.sqrt(np.mean(err*err))),
                  interior_rms=float(np.sqrt(np.mean(interior*interior))),
-                 comparator='independent finite equivalent FIR convolution of current shipped coefficients; separate windowed-sinc SRC')
-        # A separate composite tolerance (two independently designed
-        # finite-window SRCs differ at the boundaries). Compare *all*
-        # endpoints and report them; do not apply the P06 FIR LSB envelope.
-        if row['interior_abs_max'] > 2.e-9 or row['max_abs'] > .0085:
+                 comparator='independent equivalent FIR convolution of current shipped coefficients over the '
+                            'periodic extension of the input; separate windowed-sinc SRC')
+        # A separate composite tolerance; do not apply the P06 FIR LSB
+        # envelope. Endpoints: 1e-5, the edge continuation against the true
+        # one (worst measured about 2e-6 at the DSD64 start).
+        if row['interior_abs_max'] > 2.e-9 or row['max_abs'] > 1.e-5:
             raise AssertionError(f'finite composite reference tolerance exceeded: {row}')
         rows.append(row)
         print(f'{key} -> {output}: max={row["max_abs"]:.6g}, '
               f'interior={row["interior_abs_max"]:.6g}',flush=True)
     result=dict(schema='sox.dsd.p07.independent-finite-composite.v1',
-                description='End-to-end samples and count at original native clock, including boundaries',
-                interior_tolerance_abs=2.e-9,full_endpoint_tolerance_abs=.0085,
+                description='End-to-end samples and count at original native clock, including boundaries '
+                            '(reference: periodic extension of the input, its true continuation)',
+                interior_tolerance_abs=2.e-9,full_endpoint_tolerance_abs=1.e-5,
                 cases=rows)
     a.results.mkdir(parents=True,exist_ok=True)
     path=a.results/'composite-reference.json'

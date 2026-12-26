@@ -147,8 +147,15 @@ def native_oracle(p17_unit, native, meta, banks):
     assert got.size == (N + D - 1) // D
     taps, bound = composed_taps(banks, meta['stage_banks'])
     assert taps.size == 2 * G + 1
-    indices = sorted({0, 1, 2, 3, got.size // 2, got.size - 4,
-                      got.size - 3, got.size - 2, got.size - 1})
+    # Since 1.1.4 the decoder continues the stream beyond both edges (idle
+    # cycle or linear prediction) instead of numeric zero, so outputs whose
+    # window reaches outside [0, N) no longer follow this zero-extended
+    # operator. Check the first four, middle and last four outputs whose
+    # window lies inside the stream.
+    first, last = -(-G // D), (N - 1 - G) // D
+    assert first + 3 < got.size // 2 < last - 3
+    indices = sorted({first, first + 1, first + 2, first + 3, got.size // 2,
+                      last - 3, last - 2, last - 1, last})
     errors = []
     tap_idx = np.arange(taps.size, dtype=np.int64)
     for n in indices:

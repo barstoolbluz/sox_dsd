@@ -701,12 +701,18 @@ def main():
                             summary=result['stdout'].strip())
             return gate
         runner.add('P16_native_packed_reader_contract', 'unit',p16_executable([],180))
+        # Since 1.1.4 every decode pays a fixed cost for its edge prediction;
+        # this matrix runs hundreds of short decodes: 90 s on an AVX-512
+        # host, 331 s on the same host with the scalar predictor (as on
+        # ARM). The limit leaves room for slower hosts.
         runner.add('P16_binary64_packed_versus_expanded_FIR_ISA_matrix',
-                   'unit',p16_executable(['matrix'],180))
+                   'unit',p16_executable(['matrix'],1800))
 
     if args.phase in ('P17','P18'):
         for label,mode,timeout in [('highrate_registry_delay_and_capabilities','unit',120),
-                                    ('highrate_packed_expanded_isa_matrix','matrix',900),
+                                    # edge prediction at DSD512/1024: 487 s with AVX-512 in 1.1.4,
+                                    # 1803 s with the scalar predictor (as on ARM) on the same host
+                                    ('highrate_packed_expanded_isa_matrix','matrix',7200),
                                     ('unqualified_exact_rate_sdm_candidates','encode',180)]:
             def gate(name=mode, limit=timeout):
                 command=[str(args.p17_unit),name]

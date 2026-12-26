@@ -201,8 +201,19 @@ def finite_cases(banks,manifest,unit=FIR):
             assert result.size==expected*channels
             assert np.all(np.isfinite(result))
             output=result.reshape((expected,channels))
-            indices=sorted({0,1,2,3,4,expected//2,max(0,expected-5),
-                            max(0,expected-3),expected-1})
+            # Since 1.1.4 the decoder continues the stream beyond both edges
+            # (idle cycle or linear prediction, values within +/-64) instead
+            # of numeric zero. Outputs whose window reaches outside [0, N)
+            # must be finite and within 64 times the filter's L1 norm; the
+            # zero-extension oracle applies to the first, middle and last
+            # outputs whose window lies inside the stream.
+            first,last=-(-G//D),(N-1-G)//D
+            assert 0<=first<=last<expected,(key,first,last,expected)
+            edge=np.r_[output[:first],output[last+1:]]
+            edge_limit=64.0*float(np.sum(np.abs(coeff),dtype=np.longdouble))
+            assert np.all(np.abs(edge)<=edge_limit),(key,'edge output beyond the continuation bound')
+            indices=sorted({first,first+1,first+2,first+3,first+4,(first+last)//2,
+                            max(first,last-4),max(first,last-2),last}&set(range(first,last+1)))
             worst=0.;checked=0
             time_indices=np.arange(len(coeff),dtype=np.int64)
             for n in indices:
@@ -217,12 +228,15 @@ def finite_cases(banks,manifest,unit=FIR):
                     checked+=1
             cases.append(dict(profile=key,channels=channels,native_frames=N,
                 expected_output_frames=expected,output_sha256=sha(cp.stdout),
-                checked_fir_samples=checked,independent_fir_roundoff_bound=bound,
+                checked_fir_samples=checked,edge_outputs_bounded=int(edge.size),
+                independent_fir_roundoff_bound=bound,
                 max_absolute_fir_error=worst,status='PASS' if worst<=bound else 'FAIL'))
     return dict(schema='P17/independent-finite-fir/1',
       status='PASS' if all(x['status']=='PASS' for x in cases) else 'FAIL',
       qualified=False,source_bits='independent fixed-seed PCG64; binary64 production exporter has no reference coefficients',
-      method='expanded coefficient polynomial + zero-extension + longdouble scalar inner product at beginnings/middle/EOF; P15 section 8.6 bound',
+      method='expanded coefficient polynomial + longdouble scalar inner product at the first, middle and last outputs '
+             'whose window lies inside the stream; P15 section 8.6 bound; edge outputs (continuation since 1.1.4) '
+             'finite and within 64 x L1',
       cases=cases)
 
 def sdm_cases(duration=4096,unit=FIR,host_tiers=None):

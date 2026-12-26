@@ -421,7 +421,11 @@ static void policy(void)
   REQUIRE(lsx_dsd_kernel_select_sdm_rate_features("lut", all, 2822400, &k) == -1 && !k);
   REQUIRE(LSX_DSD_LUT_TAPS == 393 && LSX_DSD_LUT_FOLDED_STAGES == 3);
   /* Every profile's folded stages emit at native phase 4, which the single
-   * generated table set serves; the P06 per-context memory bound holds. */
+   * generated table set serves. Memory: the P06 per-context bound plus the
+   * edge continuation, as in test_decode.c (per channel a bit-history ring
+   * of at most 262144 decisions and the end continuation, per context the
+   * prediction work buffer), plus the lut's own per-channel start
+   * continuation (the warm-up support, at most 9088 doubles). */
   {
     unsigned p, ch;
     for (r = 0; r < 5; ++r) for (p = 0; p < 2; ++p) for (ch = 1; ch <= 64; ch = ch * 2 + 1) {
@@ -429,7 +433,8 @@ static void policy(void)
       REQUIRE(lsx_dsd_reconstruction_create_kernel(natives[r], (lsx_dsd_decode)p, ch, "lut", &ctx) == SOX_DSD_OK);
       REQUIRE((ctx->info.delay_native_frames & 7u) == LSX_DSD_LUT_PHASE);
       REQUIRE(ctx->info.allocated_bytes > 0 &&
-              ctx->info.allocated_bytes < 65536 + (size_t)ch * 8192);
+              ctx->info.allocated_bytes < 65536 + (size_t)ch * 8192 +
+              3u * 1048576u + (size_t)ch * (131072u + 9088u * sizeof(double)));
       lsx_dsd_reconstruction_destroy(ctx);
     }
   }
@@ -450,7 +455,10 @@ static void allocation_failures(void)
   REQUIRE(lsx_dsd_reconstruction_create_kernel(2822400, LSX_DSD_PROFILE_MASTERING, 6, "lut", &ctx) == SOX_DSD_OK);
   total = fault_calls;
   lsx_dsd_reconstruction_destroy(ctx);
-  REQUIRE(total == 4);   /* context, frame scratch, lut state and its arena */
+  /* context, frame scratch, the edge continuation storage (history ring,
+   * its linear copy, accumulators, end continuation, start continuation,
+   * prediction work), lut state, its arena and its start continuation */
+  REQUIRE(total == 11);
   for (f = 1; f <= total; ++f) {
     fault_at = f; fault_calls = 0; ctx = (lsx_dsd_reconstruction *)1;
     REQUIRE(lsx_dsd_reconstruction_create_kernel(2822400, LSX_DSD_PROFILE_MASTERING, 6, "lut", &ctx) == SOX_DSD_NUMERIC_ERROR);

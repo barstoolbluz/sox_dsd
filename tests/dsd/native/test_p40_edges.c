@@ -134,10 +134,13 @@ static void test(uint32_t rate,int profile,const char *kernel,size_t n,unsigned 
 /* Independent reference stream: materialize pre/post idle bits as actual
  * samples, then crop at exact intermediate indices. The compared window
  * lies outside the extended stream's own boundary support. This is NOT
- * a comparison to a masked/zeroed output and includes real nonzero PCM. */
+ * a comparison to a masked/zeroed output and includes real nonzero PCM.
+ * An idle edge must cover the whole filter support (the warm-up length,
+ * at most 9088 decisions), so the stream starts and ends with that many
+ * idle decisions around 12001 signal decisions. */
 static void extension_oracle(uint32_t rate,int profile,const char *kernel)
 {
-  const size_t n=12001;
+  const size_t idle=9088,n=12001+2*idle;
   lsx_dsd_reconstruction_info m,t;
   sox_sample_t *v=malloc(n*sizeof(*v)),*e;
   double *a,*b;
@@ -147,8 +150,8 @@ static void extension_oracle(uint32_t rate,int profile,const char *kernel)
   CHECK(v);
   for(size_t i=0;i<n;i++){
     unsigned q;
-    if(i<64)q=bit(i,0x4b);
-    else if(n-i<=64)q=bit(i,0x69);
+    if(i<idle)q=bit(i,0x4b);
+    else if(n-i<=idle)q=bit(i,0x69);
     else{
       int x=(int)(i%1531)-765;
       err+=x;q=err>=0;err-=q?1024:-1024;

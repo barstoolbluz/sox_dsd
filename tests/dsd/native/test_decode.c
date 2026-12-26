@@ -2,6 +2,7 @@
  * All audio input is canonical +/-SOX_SAMPLE_MAX, not boolean 0/1 samples. */
 #include "dsd_decode.h"
 #include "dsd_coeffs.h"
+#include "dsd_edge.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,7 +74,11 @@ static double *exercise(const struct profile *p, unsigned channels, size_t n,
              | (meta.phases[3]<<3) | (meta.phases[4]<<4) |
                ((meta.stages==6 ? meta.phases[5] : 0)<<5)));
   CHECK(meta.channels == channels && meta.native_hz == p->rate);
-  CHECK(meta.allocated_bytes > 0 && meta.allocated_bytes < 65536 + (size_t)channels*8192);
+  /* Cascade rings, plus the edge continuation: per channel a bit-history
+   * ring (at most 262144 decisions) and tail, per context the prediction
+   * work buffer (history + about 16400 + continuation doubles). */
+  CHECK(meta.allocated_bytes > 0 && meta.allocated_bytes <
+        65536 + (size_t)channels*8192 + 3u*1048576u + (size_t)channels*131072u);
   output_limit=n/D+(n%D!=0);
   result=calloc((output_limit+1)*(size_t)channels,sizeof(double));
   CHECK(result != NULL);
@@ -224,6 +229,91 @@ static void vectors(void)
         }
 }
 
+/* Since 1.1.4 the decoder continues each channel beyond both edges. For
+ * these streams (shorter than the 50 ms history, no idle cycle) the
+ * continuation is the backward and forward linear prediction from all
+ * decisions, or numeric zero if no prediction is available, exactly as
+ * start_head and the finish path compute it: the same function, history
+ * and lengths (warm-up support 2G rounded up to D before the start, G+3D+64
+ * after the end). --edge-vectors prints each decode with the part of the
+ * continuation its filter windows reach (G values before the first native
+ * frame, nearest first; G+D after the last), so that test_decode.py can
+ * evaluate the exact finite operator over the extended input. Idle-cycle
+ * edges are covered by test_p40_edges. */
+static int idle_run(const unsigned char *b) /* 64 decisions: one byte, 4 ones, eight times */
+{
+  unsigned ones = 0, i;
+  for (i = 0; i + 8 < 64; i++) if (b[i] != b[i + 8]) return 0;
+  for (i = 0; i < 8; i++) ones += b[i];
+  return ones == 4;
+}
+
+static void print_values(const double *v, size_t n)
+{
+  printf("[");
+  for (size_t i = 0; i < n; i++) printf("%s\"%a\"", i ? "," : "", v[i]);
+  printf("]");
+}
+
+static void edge_case(const struct profile *p, unsigned channels, size_t n, int pattern)
+{
+  lsx_dsd_reconstruction *ctx = NULL;
+  lsx_dsd_reconstruction_info meta;
+  size_t output, G, D, warm, tail, hist;
+  double *values, *start, *end, *work;
+  uint64_t *words;
+  unsigned char *bits;
+  CHECK(lsx_dsd_reconstruction_create(p->rate,p->profile,channels,&ctx)==SOX_DSD_OK);
+  CHECK(lsx_dsd_reconstruction_info_get(ctx,&meta)==SOX_DSD_OK);
+  lsx_dsd_reconstruction_destroy(ctx);
+  G = (size_t)meta.delay_native_frames; D = meta.factor;
+  warm = (2 * G + D - 1) / D * D;
+  tail = G + 3 * D + 64;
+  hist = (p->rate / 20u + 63u) / 64u * 64u;
+  if (hist > LSX_DSD_EDGE_MAX_HISTORY) hist = LSX_DSD_EDGE_MAX_HISTORY;
+  CHECK(n <= hist);
+  values = exercise(p,channels,n,pattern,1,&output);
+  start = calloc(warm, sizeof(double)); end = calloc(tail, sizeof(double));
+  work = malloc(lsx_dsd_edge_work_doubles(n, warm > tail ? warm : tail) * sizeof(double));
+  words = calloc(n / 64 + 2, sizeof(uint64_t)); bits = malloc(n + 1);
+  CHECK(start && end && work && words && bits);
+  printf("{\"profile\":\"%s\",\"channels\":%u,\"length\":%zu,\"pattern\":%d,\"values\":",
+         p->name,channels,n,pattern);
+  print_values(values, output * channels);
+  for (int side = 0; side < 2; side++) {
+    printf(side ? ",\"end\":[" : ",\"start\":[");
+    for (unsigned c = 0; c < channels; c++) {
+      memset(words, 0, (n / 64 + 2) * sizeof(uint64_t));
+      for (size_t i = 0; i < n; i++) {
+        bits[i] = (unsigned char)native_bit(i,c,pattern,n);
+        if (bits[i]) words[i >> 6] |= UINT64_C(1) << (i & 63u);
+      }
+      if (n >= 64) CHECK(!idle_run(bits) && !idle_run(bits + n - 64));
+      if (!side) {
+        if (!n || !lsx_dsd_edge_predict_bits(words,n,LSX_DSD_EDGE_START,start,warm,work))
+          memset(start, 0, warm * sizeof(double));
+      } else if (!n || !lsx_dsd_edge_predict_bits(words,n,LSX_DSD_EDGE_END,end,tail,work))
+        memset(end, 0, tail * sizeof(double));
+      printf(c ? "," : "");
+      if (side) print_values(end, G + D); else print_values(start, G);
+    }
+    printf("]");
+  }
+  printf("}\n");
+  free(values); free(start); free(end); free(work); free(words); free(bits);
+}
+
+static void edge_vectors(void)
+{
+  static size_t const lengths[] = {63, 64, 129, 511, 5099};
+  for (size_t p = 0; p < sizeof(profiles) / sizeof(profiles[0]); p++) {
+    for (size_t k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++)
+      for (int pattern = 0; pattern < 4; pattern++)
+        edge_case(&profiles[p], 1, lengths[k], pattern);
+    edge_case(&profiles[p], 6, 5099, 0);
+  }
+}
+
 /* Deterministic development microbenchmarks; not a 5% release gate. */
 static void benchmark(const char *profile, unsigned channels, size_t frames)
 {
@@ -295,7 +385,8 @@ int main(int argc, char **argv)
   if (argc==5 && !strcmp(argv[1],"--bench")) benchmark(argv[2],(unsigned)strtoul(argv[3],NULL,10),(size_t)strtoull(argv[4],NULL,10));
   else if (argc==3 && !strcmp(argv[1],"--bench-kernels")) benchmark_kernels((size_t)strtoull(argv[2],NULL,10));
   else if (argc==2 && !strcmp(argv[1],"--vectors")) vectors();
+  else if (argc==2 && !strcmp(argv[1],"--edge-vectors")) edge_vectors();
   else if (argc==1 || (argc==2 && !strcmp(argv[1],"--unit"))) unit();
-  else {fprintf(stderr,"usage: %s [--unit|--vectors]\n",argv[0]);return 2;}
+  else {fprintf(stderr,"usage: %s [--unit|--vectors|--edge-vectors]\n",argv[0]);return 2;}
   return 0;
 }
