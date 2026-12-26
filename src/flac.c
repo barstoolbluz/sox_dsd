@@ -478,7 +478,9 @@ fail:
 static int stop_read(sox_format_t * const ft)
 {
   priv_t * p = (priv_t *)ft->priv;
-  int result = SOX_SUCCESS;
+  /* An admitted read/seek transaction can fail before native finish is
+   * called. Cleanup must not convert that existing error into success. */
+  int result = ft->sox_errno ? SOX_EOF : SOX_SUCCESS;
 #if defined(STATIC_FLAC) || !defined(HAVE_LIBLTDL)
   if (p->native_terminal < 0) result = SOX_EOF;
   if (!p->native_finish_called)
