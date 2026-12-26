@@ -36,7 +36,7 @@ def main():
             for profile in ('mastering', 'wideband'):
                 versions = []
                 for b in (a.old, a.candidate):
-                    human = 'conservative' if profile == 'mastering' else profile
+                    human = profile  # Current registry no longer accepts the historical conservative alias.
                     expected = f'decode.{profile}.dsd{rate//44100}'
                     args = ['-D', str(src), '-r', str(OUTPUT), '-e',
                             'signed-integer', '-b', '32']
