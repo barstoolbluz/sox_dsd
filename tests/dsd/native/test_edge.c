@@ -1,9 +1,10 @@
 /* Edge-continuation predictor: the AVX2 kernels (dsd_kernels_avx2.c:
- * autocorrelation, Levinson sum and update, extrapolation) must give results
- * bit-identical to the scalar code. Each prediction is run
- * twice, once with SOX_DSD_KERNEL_FIR=scalar (scalar code) and once with the
- * automatic selection (AVX2 where built and supported), and the outputs are
- * compared byte for byte. Covers both predictors, both sides, history and
+ * autocorrelation, Levinson sum and update, extrapolation) and the AVX-512F
+ * extrapolation (dsd_kernels_avx512.c) must give results bit-identical to
+ * the scalar code. Each prediction is run three times: SOX_DSD_KERNEL_FIR=
+ * scalar (scalar code), =avx2 (AVX2 kernels where built and supported) and
+ * the automatic selection (AVX-512F extrapolation too where available); the
+ * outputs are compared byte for byte. Covers both predictors, both sides, history and
  * order lengths that are not multiples of 4, 16 or 256, and several patterns. */
 #define _POSIX_C_SOURCE 200112L
 #include "soxconfig.h"
@@ -27,20 +28,25 @@ static uint64_t next(void)
   return rng;
 }
 
-static int run_bits(const uint64_t *w, size_t n, lsx_dsd_edge_side side,
-                    double *out, size_t nout, double *work, int scalar)
+/* mode 0: scalar, 1: capped at AVX2, 2: automatic selection */
+static void select_mode(int mode)
 {
-  if (scalar) setenv("SOX_DSD_KERNEL_FIR", "scalar", 1);
-  else unsetenv("SOX_DSD_KERNEL_FIR");
+  if (mode == 2) unsetenv("SOX_DSD_KERNEL_FIR");
+  else setenv("SOX_DSD_KERNEL_FIR", mode ? "avx2" : "scalar", 1);
+}
+
+static int run_bits(const uint64_t *w, size_t n, lsx_dsd_edge_side side,
+                    double *out, size_t nout, double *work, int mode)
+{
+  select_mode(mode);
   memset(out, 0, nout * sizeof(*out));
   return lsx_dsd_edge_predict_bits(w, n, side, out, nout, work);
 }
 
 static int run_f64(const double *x, size_t n, size_t stride, lsx_dsd_edge_side side,
-                   double *out, size_t nout, double *work, int scalar)
+                   double *out, size_t nout, double *work, int mode)
 {
-  if (scalar) setenv("SOX_DSD_KERNEL_FIR", "scalar", 1);
-  else unsetenv("SOX_DSD_KERNEL_FIR");
+  select_mode(mode);
   memset(out, 0, nout * sizeof(*out));
   return lsx_dsd_edge_predict_f64(x, n, stride, side, out, nout, work);
 }
@@ -54,6 +60,7 @@ int main(void)
   uint64_t *w = calloc(maxn / 64 + 1, sizeof(*w));
   double *x = malloc(2 * 19201 * sizeof(*x));
   double *a = malloc(maxout * sizeof(*a)), *b = malloc(maxout * sizeof(*b));
+  int mode;
   double *work = malloc(lsx_dsd_edge_work_doubles(maxn, maxout) * sizeof(double));
   unsigned pattern, side, ni, oi;
   unsigned long identical = 0;
@@ -62,7 +69,11 @@ int main(void)
 #if defined(HAVE_DSD_AVX2) && defined(__x86_64__)
   {
     const unsigned need = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2;
-    simd = (lsx_dsd_features_host() & need) == need;
+    const unsigned host = lsx_dsd_features_host();
+    simd = (host & need) == need;
+#if defined(HAVE_DSD_AVX512)
+    if (simd && (host & LSX_DSD_CPU_AVX512F)) simd = 2;
+#endif
   }
 #endif
   CHECK(w && x && a && b && work);
@@ -83,10 +94,12 @@ int main(void)
           const size_t n = nbits[ni], nout = nouts[oi];
           int ra, rb;
           if (n > 20000 && nout > 4512) continue; /* keep the run short */
-          ra = run_bits(w, n, (lsx_dsd_edge_side)side, a, nout, work, 1);
-          rb = run_bits(w, n, (lsx_dsd_edge_side)side, b, nout, work, 0);
-          CHECK(ra == rb);
-          CHECK(memcmp(a, b, nout * sizeof(*a)) == 0);
+          ra = run_bits(w, n, (lsx_dsd_edge_side)side, a, nout, work, 0);
+          for (mode = 1; mode <= 2; ++mode) {
+            rb = run_bits(w, n, (lsx_dsd_edge_side)side, b, nout, work, mode);
+            CHECK(ra == rb);
+            CHECK(memcmp(a, b, nout * sizeof(*a)) == 0);
+          }
           ++identical;
         }
   }
@@ -99,16 +112,19 @@ int main(void)
         size_t stride;
         for (stride = 1; stride <= 2; ++stride) {
           const size_t n = npcm[ni], nout = 4411;
-          const int ra = run_f64(x, n, stride, (lsx_dsd_edge_side)side, a, nout, work, 1);
-          const int rb = run_f64(x, n, stride, (lsx_dsd_edge_side)side, b, nout, work, 0);
-          CHECK(ra == rb);
-          CHECK(memcmp(a, b, nout * sizeof(*a)) == 0);
+          const int ra = run_f64(x, n, stride, (lsx_dsd_edge_side)side, a, nout, work, 0);
+          for (mode = 1; mode <= 2; ++mode) {
+            const int rb = run_f64(x, n, stride, (lsx_dsd_edge_side)side, b, nout, work, mode);
+            CHECK(ra == rb);
+            CHECK(memcmp(a, b, nout * sizeof(*a)) == 0);
+          }
           ++identical;
         }
       }
   }
   printf("edge predictor: %lu cases bit-identical, scalar vs %s (%lu checks) PASS\n",
-         identical, simd ? "AVX2" : "automatic selection (AVX2 not available: scalar both times)", tests);
+         identical, simd == 2 ? "AVX2 and AVX2 + AVX-512F" : simd ? "AVX2 (AVX-512F not available)"
+                    : "automatic selection (AVX2 not available: scalar each time)", tests);
   free(w); free(x); free(a); free(b); free(work);
   return 0;
 }

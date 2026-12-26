@@ -396,13 +396,15 @@ unsigned lsx_dsd_edge_lev_update_avx2(double *ch, double *cl, unsigned i,
   return j;
 }
 
-double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m)
+/* One extrapolated value from the state of its sixteen partial sums after
+ * the groups before g0 (a_q lane l is s[4 q + l]): the groups g0 .. end,
+ * then the combination and the remainder, as dot16() in dsd_edge.c. */
+static inline double edge_dot_finish(const double *x, const double *r, unsigned m,
+                                     unsigned g0, __m256d a0, __m256d a1,
+                                     __m256d a2, __m256d a3)
 {
-  /* a_q lane l is the scalar partial sum s[4 q + l]. */
-  __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
-  __m256d a2 = _mm256_setzero_pd(), a3 = _mm256_setzero_pd();
   double t[4];
-  unsigned k = 0;
+  unsigned k = 16u * g0;
   for (; k + 15 < m; k += 16) {
     a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(x + k), _mm256_loadu_pd(r + k)));
     a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(x + k + 4), _mm256_loadu_pd(r + k + 4)));
@@ -413,6 +415,58 @@ double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m)
   for (; k < m; ++k) t[0] += x[k] * r[k];
   return -((t[0] + t[1]) + (t[2] + t[3]));
 }
+
+#define EDGE_ACCEPT(v, at) do { \
+    const double v_ = (v); \
+    if (!(v_ <= bound && v_ >= -bound)) return (at); \
+    y[m + (at)] = v_; out[at] = v_; e += v_ * v_; \
+  } while (0)
+
+size_t lsx_dsd_edge_extrapolate_avx2(const double *r, unsigned m, double *y,
+                                     double *out, size_t nout, double bound,
+                                     double *energy)
+{
+  /* Three values at a time: in the groups of 16 that hold only known samples
+   * for all three (16 g + 16 <= m - 2), each coefficient load serves the
+   * three windows y + i, y + i + 1, y + i + 2. The later groups need the
+   * values just computed and run per value, in order. Each value's partial
+   * sums see the same products in the same order as a single dot product. */
+  const unsigned gk = m >= 2 ? (m - 2) / 16 : 0;
+  const __m256d z = _mm256_setzero_pd();
+  double e = *energy;
+  size_t i = 0;
+  for (; i + 3 <= nout; i += 3) {
+    const double *x0 = y + i, *x1 = x0 + 1, *x2 = x0 + 2;
+    __m256d a00 = z, a01 = z, a02 = z, a03 = z, a10 = z, a11 = z, a12 = z, a13 = z;
+    __m256d a20 = z, a21 = z, a22 = z, a23 = z, v;
+    unsigned k;
+    for (k = 0; k < 16u * gk; k += 16) {
+      v = _mm256_loadu_pd(r + k);
+      a00 = _mm256_add_pd(a00, _mm256_mul_pd(_mm256_loadu_pd(x0 + k), v));
+      a10 = _mm256_add_pd(a10, _mm256_mul_pd(_mm256_loadu_pd(x1 + k), v));
+      a20 = _mm256_add_pd(a20, _mm256_mul_pd(_mm256_loadu_pd(x2 + k), v));
+      v = _mm256_loadu_pd(r + k + 4);
+      a01 = _mm256_add_pd(a01, _mm256_mul_pd(_mm256_loadu_pd(x0 + k + 4), v));
+      a11 = _mm256_add_pd(a11, _mm256_mul_pd(_mm256_loadu_pd(x1 + k + 4), v));
+      a21 = _mm256_add_pd(a21, _mm256_mul_pd(_mm256_loadu_pd(x2 + k + 4), v));
+      v = _mm256_loadu_pd(r + k + 8);
+      a02 = _mm256_add_pd(a02, _mm256_mul_pd(_mm256_loadu_pd(x0 + k + 8), v));
+      a12 = _mm256_add_pd(a12, _mm256_mul_pd(_mm256_loadu_pd(x1 + k + 8), v));
+      a22 = _mm256_add_pd(a22, _mm256_mul_pd(_mm256_loadu_pd(x2 + k + 8), v));
+      v = _mm256_loadu_pd(r + k + 12);
+      a03 = _mm256_add_pd(a03, _mm256_mul_pd(_mm256_loadu_pd(x0 + k + 12), v));
+      a13 = _mm256_add_pd(a13, _mm256_mul_pd(_mm256_loadu_pd(x1 + k + 12), v));
+      a23 = _mm256_add_pd(a23, _mm256_mul_pd(_mm256_loadu_pd(x2 + k + 12), v));
+    }
+    EDGE_ACCEPT(edge_dot_finish(x0, r, m, gk, a00, a01, a02, a03), i);
+    EDGE_ACCEPT(edge_dot_finish(x1, r, m, gk, a10, a11, a12, a13), i + 1);
+    EDGE_ACCEPT(edge_dot_finish(x2, r, m, gk, a20, a21, a22, a23), i + 2);
+  }
+  for (; i < nout; ++i) EDGE_ACCEPT(edge_dot_finish(y + i, r, m, 0, z, z, z, z), i);
+  *energy = e;
+  return nout;
+}
+#undef EDGE_ACCEPT
 
 const lsx_dsd_kernel lsx_dsd_kernel_avx2 = {
   "avx2", LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2,

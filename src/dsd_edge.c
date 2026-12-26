@@ -29,21 +29,29 @@
 #endif
 
 /* The autocorrelation, the two O(m^2) loops of the Levinson recursion and
- * the extrapolation dot product run in the isolated AVX2 tier when it is
- * built and the host supports it; the kernels give bit-identical results
- * (dsd_kernels.h). Forcing a lower FIR tier (SOX_DSD_KERNEL_FIR) selects the
- * scalar code here as well; "lut", the automatic tier at DSD64 and DSD128,
- * keeps the vector code. */
-static int use_avx2(void)
+ * the extrapolation run in the isolated AVX2 tier when it is built and the
+ * host supports it, and the extrapolation in the AVX-512F tier when that is
+ * available too; the kernels give bit-identical results (dsd_kernels.h).
+ * SOX_DSD_KERNEL_FIR (else its alias LSX_DSD_FIR_KERNEL) caps the level:
+ * unset, "auto", "avx512" or "lut" (the automatic tier at DSD64 and DSD128)
+ * allow all, "avx2" stops at AVX2, any other value selects the scalar code.
+ * Returns 0 (scalar), 1 (AVX2) or 2 (AVX2 and AVX-512F). */
+static int simd_level(void)
 {
 #if defined(HAVE_DSD_AVX2) && defined(__x86_64__) && FLT_EVAL_METHOD == 0
   const unsigned need = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2;
   const char *forced = getenv("SOX_DSD_KERNEL_FIR");
+  const unsigned host = lsx_dsd_features_host();
+  int cap = 2;
   if (!forced) forced = getenv("LSX_DSD_FIR_KERNEL"); /* the dispatcher's alias */
-  if (forced && *forced && strcmp(forced, "auto") && strcmp(forced, "avx2") &&
-      strcmp(forced, "avx512") && strcmp(forced, "lut"))
-    return 0;
-  return (lsx_dsd_features_host() & need) == need;
+  if (forced && *forced && strcmp(forced, "auto") && strcmp(forced, "avx512") &&
+      strcmp(forced, "lut"))
+    cap = strcmp(forced, "avx2") ? 0 : 1;
+  if (!cap || (host & need) != need) return 0;
+#if defined(HAVE_DSD_AVX512)
+  if (cap == 2 && (host & LSX_DSD_CPU_AVX512F)) return 2;
+#endif
+  return 1;
 #else
   return 0;
 #endif
@@ -307,15 +315,25 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
 {
   double energy = 0;
   size_t i;
-  for (i = 0; i < nout; ++i) {
-    double sum;
 #if defined(HAVE_DSD_AVX2)
-    if (simd) sum = lsx_dsd_edge_dot_avx2(y + i, lpc, m);
+  /* The same values, three (AVX2) or twelve (AVX-512F) at a time where the
+   * history allows (the kernels share the coefficient loads between the
+   * windows). */
+  if (simd) {
+    size_t done;
+#if defined(HAVE_DSD_AVX512)
+    if (simd == 2) done = lsx_dsd_edge_extrapolate_avx512(lpc, m, y, out, nout, bound, &energy);
     else
-#else
-    (void)simd;
 #endif
-    sum = dot16(y + i, lpc, m);
+    done = lsx_dsd_edge_extrapolate_avx2(lpc, m, y, out, nout, bound, &energy);
+    if (done < nout) return 0;
+    return !nout || energy <= LSX_DSD_EDGE_ENERGY * hist_ms * (double)nout;
+  }
+#else
+  (void)simd;
+#endif
+  for (i = 0; i < nout; ++i) {
+    const double sum = dot16(y + i, lpc, m);
     if (!(sum <= bound && sum >= -bound)) return 0;
     y[m + i] = sum;
     out[i] = sum;
@@ -340,7 +358,7 @@ static int predict(size_t n, unsigned m, const double *seed, double *out,
   double *ch = al + LSX_DSD_EDGE_ORDER + 1, *cl = ch + LSX_DSD_EDGE_ORDER;
   double *lpc = cl + LSX_DSD_EDGE_ORDER, *ext = lpc + LSX_DSD_EDGE_ORDER;
   size_t r;
-  const int simd = use_avx2();
+  const int simd = simd_level();
   autocorr(y, n, m, aut, autl, simd);
   if (!(aut[0] > 0)) return 0; /* digital silence: numeric zero is exact */
   for (r = 0; r < nridges; ++r) {
