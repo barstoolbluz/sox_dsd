@@ -995,6 +995,21 @@ AC_SUBST(REPLACE)
 
 AM_CONDITIONAL(STATIC_LIBSOX_ONLY, test "$enable_shared" = "no" && test "$enable_static" = "yes")
 
+dnl With a static libsox only, src/optional-fmts.am links the libraries of the
+dnl formats built into libsox into sox, not into libsox_ng.la. The programs in
+dnl test/ that link libsox_ng.la need them too (on macOS always: CoreAudio).
+LIBSOX_FMT_LIBS=
+for fmt in alsa:ALSA amrnb:AMRNB amrwb:AMRWB ao:AO coreaudio:COREAUDIO flac:FLAC \
+    gsm:GSM lpc10:LPC10 mp3:MP3 opus:OPUS oss:OSS pulseaudio:PULSEAUDIO \
+    waveaudio:WAVEAUDIO sndio:SNDIO sunaudio:SUN_AUDIO oggvorbis:OGG_VORBIS \
+    wavpack:WAVPACK sndfile:SNDFILE; do
+  eval "fmt_using=\$using_`echo $fmt | sed 's/:.*//'`"
+  if test "$fmt_using" = yes; then
+    eval "LIBSOX_FMT_LIBS=\"\$LIBSOX_FMT_LIBS \$`echo $fmt | sed 's/.*://'`_LIBS\""
+  fi
+done
+AC_SUBST(LIBSOX_FMT_LIBS)
+
 dnl Generate output files.
 AC_CONFIG_FILES(Makefile src/Makefile libdolbyb/Makefile libebur128/Makefile libgsm/Makefile lpc10/Makefile test/Makefile sox_ng.pc)
 AC_OUTPUT
