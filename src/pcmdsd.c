@@ -1287,9 +1287,18 @@ static int effect_start(sox_effect_t *e,int candidate)
   if (candidate && !profile->sdm12 && !profile->sdm7 && !profile->sdm256_r5 && !profile->sdm1024)
     rc=lsx_pcmdsd_candidate_create(source,profile->native_hz,scale,(unsigned)e->flow,
         NULL,profile->bounds,&p->encoder);
-  else
+  else {
+    /* The effects scheduler starts flows in order, before any processing.
+     * Share only the immutable banks; each flow owns its history and FIFO. */
+    const lsx_pcmdsd *donor=NULL;
+    if (!candidate && e->flow) {
+      const lsx_pcmdsd_private *first=(e-e->flow)->priv;
+      donor=first->encoder;
+    }
     rc=create_profile(source,profile,scale,(unsigned)e->flow,(unsigned)e->flows,
-        profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,candidate?PCMDSD_UNPACED:PCMDSD_LEGACY_EFFECT,NULL,&p->encoder);
+        profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,
+        candidate?PCMDSD_UNPACED:PCMDSD_LEGACY_EFFECT,donor,&p->encoder);
+  }
   if (rc!=SOX_DSD_OK) {
     lsx_fail("pcmdsd: %s unqualified or unavailable (status %d); no output master produced",
         profile->id,(int)rc);
@@ -1451,8 +1460,11 @@ static int start_headroom_replay(sox_effect_t *e)
     sox_dsd_status_t rc;
     if (!lsx_dsd_integer_rate(f->in_signal.rate,&source)) return LSX_EFF_FATAL;
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
+    /* Flow zero has already created the pristine replay banks. The
+     * remaining scan contexts retain their old banks until destroyed. */
     rc=create_profile(source,profile,p->resolved_reference,(unsigned)f->flow,
-        (unsigned)f->flows,profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,PCMDSD_LEGACY_EFFECT,NULL,&fresh);
+        (unsigned)f->flows,profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,
+        PCMDSD_LEGACY_EFFECT,i?((lsx_pcmdsd_private *)first->priv)->encoder:NULL,&fresh);
     if (rc!=SOX_DSD_OK) {
       lsx_fail("pcmdsd: cannot start headroom replay (status %d)",(int)rc);
       return LSX_EFF_FATAL;
