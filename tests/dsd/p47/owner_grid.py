@@ -18,6 +18,7 @@ import numpy as np
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 from test_edge_extended import read_bits, write_dsf, write_dff
 from test_owner_edge import raw64
+from test_short_rate import inspect_wav
 
 ROUTES=(('legacy',False),('mastering',True),('wideband',True))
 ALL=ROUTES+(('mastering',False),('wideband',False))
@@ -144,7 +145,14 @@ def main():
             src=t/f'sil-{rate}.dsf';run(a.old,sw,'-r',rate,src);hash_fixture(src)
             for r in ROUTES:
                 for label,exe in [('old',a.old),('new',a.sox)]:
-                    x=dec(exe,src,r,12000);note('V8',label,rate,r,db(x[:48]),db(x[-48:]))
+                    if r[0]=='legacy':
+                        # Original V8 requests output rate without an explicit rate effect.
+                        wav.unlink(missing_ok=True)
+                        run(exe,'-D',src,'-r',48000,*F64,wav)
+                        x=np.frombuffer(inspect_wav(wav,2,12000),dtype='<f8').reshape(-1,2)
+                    else:
+                        x=dec(exe,src,r,12000)
+                    note('V8',label,rate,r,db(x[:48]),db(x[-48:]))
         # V10 exact idle prefix length and low-sine encode as documented.
         src=t/'lowsine64.dsf';run(a.old,a.inputs/'lowsine.wav','-r',hz,src)
         lo=read_bits(src,hz);left=bytes([0x69])*(hz//80)+lo[0][:hz//16]
