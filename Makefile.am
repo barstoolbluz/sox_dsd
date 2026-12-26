@@ -247,6 +247,12 @@ check-dsd-cli: all
 	$(MAKE) check-dsd-sdm12
 	$(MAKE) check-dsd-sdm10
 
+# Exact owner synthetic silence fixtures, supplied by the verified owner return.
+.PHONY: check-dsd-owner-edge
+check-dsd-owner-edge: all
+	@test -n "$(DSD_OWNER_EDGE_INPUTS)" || { echo "Set DSD_OWNER_EDGE_INPUTS to the verified owner-return inputs directory"; exit 2; }
+	python3 "$(abs_srcdir)/tests/dsd/test_owner_edge.py" --sox "$(abs_builddir)/src/sox" --inputs "$(DSD_OWNER_EDGE_INPUTS)"
+
 # 2.0.0 certified resonators: exact certificate replay, independent bit-exact
 # oracle and CLI provenance at DSD64/128. No music files needed.
 .PHONY: check-dsd-resonator
@@ -608,7 +614,7 @@ EXTRA_DIST += tests/dsd/bench_hotfix_dff.py \
 EXTRA_DIST += src/dsd_packed.h src/dsd_packed.c
 EXTRA_DIST += src/dsd_coeffs.h src/dsd_decode.h src/dsd_kernels.h \
   tests/dsd/generate_coeffs.py tests/dsd/certify_filters.py \
-  tests/dsd/test_decode.c tests/dsd/test_decode.py tests/dsd/test_edge.c \
+  tests/dsd/test_decode.c tests/dsd/test_decode.py tests/dsd/test_edge.c tests/dsd/test_owner_edge.py \
   tests/dsd/bench_decode.py tests/dsd/test_decode_faults.c tests/dsd/reference/p06_coefficients.json \
   docs/dsd/handoffs/P06.md
 EXTRA_DIST += docs/dsd/briefs/P07.md
