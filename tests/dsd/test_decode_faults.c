@@ -5,24 +5,57 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-static unsigned calls, fail_at;
+static unsigned calls, fail_at, track;
+static size_t requested;
+static void *live[32];
+static size_t live_count;
+static unsigned unknown_frees;
 static void *fault_calloc(size_t n,size_t sz)
 {
+  void *p;
   if (++calls == fail_at) return NULL;
-  return calloc(n,sz);
+  p = calloc(n,sz);
+  if (p) {
+    if (live_count == sizeof(live)/sizeof(live[0])) abort();
+    live[live_count++] = p;
+    if (track) requested += n * sz;
+  }
+  return p;
+}
+static void fault_free(void *p)
+{
+  if (p) {
+    size_t i;
+    for (i=0;i<live_count && live[i]!=p;i++) {}
+    if (i==live_count) { ++unknown_frees; return; }
+    live[i]=live[--live_count];
+  }
+  free(p);
 }
 #define calloc fault_calloc
+#define free fault_free
 #include "../../src/dsd_decode.c"
+#undef free
 #undef calloc
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr,"P06 allocation test line %d: %s\n",__LINE__,#x); return 1; \
   } ++checks; } while (0)
-int main(void)
+int main(int argc, char **argv)
 {
+  unsigned high_memory = argc==2 && !strcmp(argv[1],"--high-memory");
+  if (argc!=1 && !high_memory) return 2;
   unsigned checks=0, creation_calls;
   lsx_dsd_reconstruction *ctx=NULL;
+  /* The reconstruction is the front end of the 64-channel public API.
+   * Invalid channel counts must fail before any heap request. */
+  calls=0;fail_at=1;
+  CHECK(lsx_dsd_reconstruction_create(45158400,LSX_DSD_PROFILE_WIDEBAND,65,&ctx)==SOX_DSD_BAD_ARGUMENT);
+  CHECK(ctx==NULL && calls==0);
+  CHECK(lsx_dsd_reconstruction_create(45158400,LSX_DSD_PROFILE_WIDEBAND,UINT32_MAX,&ctx)==SOX_DSD_BAD_ARGUMENT);
+  CHECK(ctx==NULL && calls==0);
   /* Measure the complete successful allocation sequence before injecting. */
   calls=0;fail_at=0;
   CHECK(lsx_dsd_reconstruction_create(11289600,LSX_DSD_PROFILE_MASTERING,6,&ctx)==SOX_DSD_OK);
@@ -34,6 +67,7 @@ int main(void)
     CHECK(lsx_dsd_reconstruction_create(11289600,LSX_DSD_PROFILE_MASTERING,6,&ctx)
           ==SOX_DSD_NUMERIC_ERROR);
     CHECK(ctx==NULL);
+    CHECK(live_count==0 && unknown_frees==0);
     CHECK(calls>=f && calls<=creation_calls);
     /* Sanitizers detect leaked partial allocations after every injected failure. */
   }
@@ -48,6 +82,7 @@ int main(void)
    * usable context and its accounting unchanged on refusal. */
   for (unsigned f=1;f<=4;f++) {
     lsx_dsd_reconstruction_info before, after;
+    size_t live_before=live_count;
     CHECK(lsx_dsd_reconstruction_info_get(ctx,&before)==SOX_DSD_OK);
     calls=0;fail_at=f;
     CHECK(lsx_dsd_reconstruction_set_edge_frames(ctx,2,3)==SOX_DSD_NUMERIC_ERROR);
@@ -55,6 +90,7 @@ int main(void)
     CHECK(lsx_dsd_reconstruction_info_get(ctx,&after)==SOX_DSD_OK);
     CHECK(before.allocated_bytes==after.allocated_bytes);
     CHECK(ctx->pre_frames==0 && ctx->post_frames==0);
+    CHECK(live_count==live_before && unknown_frees==0);
   }
   calls=0;fail_at=0;
   CHECK(lsx_dsd_reconstruction_set_edge_frames(ctx,2,3)==SOX_DSD_OK);
@@ -69,6 +105,49 @@ int main(void)
     CHECK(count==0);
   }
   lsx_dsd_reconstruction_destroy(ctx);
+  CHECK(live_count==0 && unknown_frees==0);
+  /* Compare the exact checked arithmetic with an independent 64-bit sum
+   * on both sides of the 32-bit aggregate boundary. Individual arrays fit
+   * there, but their aggregate need not. */
+  for (uint64_t length=4000000; length<=4200000; length+=200000) {
+    const uint64_t exact = (2u*64u*length + 2u*length +
+        262144u + 4u*(2048u+1u) + 4u*2048u) * 8u;
+    size_t sum=0;
+    CHECK(edge_array_bytes(64,262144,length,length,length,UINT32_MAX,&sum)
+          ==(exact<=UINT32_MAX));
+    if (exact<=UINT32_MAX) CHECK(sum==exact);
+  }
+  /* Actual allocations for the high-rate wideband 44.1-kHz profile.
+   * This measures requested storage, not resident pages or total job RSS. */
+  for (unsigned ch=1;ch<=(high_memory?64u:2u);ch*=2) {
+    lsx_dsd_reconstruction_info before,after;
+    size_t base, transition;
+    uint64_t P=12800; /* 400 * 1411200 / 44100, already a whole ratio step */
+    calls=0;fail_at=0;requested=0;track=1;ctx=NULL;
+    CHECK(lsx_dsd_reconstruction_create(45158400,LSX_DSD_PROFILE_WIDEBAND,ch,&ctx)==SOX_DSD_OK);
+    CHECK(lsx_dsd_reconstruction_info_get(ctx,&before)==SOX_DSD_OK);
+    CHECK(before.allocated_bytes==requested);
+    base=requested;
+    CHECK(lsx_dsd_reconstruction_set_edge_frames(ctx,P,P)==SOX_DSD_OK);
+    transition=requested;
+    CHECK(lsx_dsd_reconstruction_info_get(ctx,&after)==SOX_DSD_OK);
+    CHECK(after.allocated_bytes<=transition);
+    CHECK(after.allocated_bytes==
+        sizeof(*ctx)+ch*sizeof(uint64_t)+
+        ch*ctx->info.stages*sizeof(stage_state)+ch*sizeof(double)+
+        (ch+1u)*ctx->hist_words*sizeof(uint64_t)+ch*sizeof(uint64_t)+
+        ch*(ctx->pre_len+ctx->tail_len)*sizeof(double)+
+        (ctx->warm_len+ctx->pre_len)*sizeof(double)+
+        lsx_dsd_edge_work_doubles(ctx->hist_bits,
+            (ctx->tail_len>ctx->warm_len+ctx->pre_len?ctx->tail_len:ctx->warm_len+ctx->pre_len))*sizeof(double)+
+        (LSX_DSD_ALIGN-1)+
+        ch*(ctx->info.stages-1u)*ring_stride(hb.taps)*sizeof(double)+
+        ch*ring_stride(wide.taps)*sizeof(double));
+    printf("DSD1024 wideband 44100 ch=%u base=%zu replacement=%zu peak=%zu steady=%zu\n",
+        ch,base,transition-base,transition,after.allocated_bytes);
+    track=0;lsx_dsd_reconstruction_destroy(ctx);
+    CHECK(live_count==0 && unknown_frees==0);
+  }
   printf("P06 allocation cleanup/alignment PASS (%u assertions; 10 create and 4 edge replacement failures)\n",checks);
   return 0;
 }

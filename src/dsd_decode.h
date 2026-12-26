@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define LSX_DSD_RECONSTRUCTION_MAX_CHANNELS 64u
+
 typedef struct lsx_dsd_reconstruction lsx_dsd_reconstruction;
 
 typedef struct {
@@ -25,7 +27,9 @@ typedef struct {
  * NEED_OUTPUT never consumes input if output capacity was zero.
  * BAD_ARGUMENT and NUMERIC_ERROR latch until destroy; repeated finish after
  * DONE returns DONE with zero frames. At a verified periodic balanced idle
- * endpoint (64 native decisions), extend its phase; otherwise use zeros.
+ * endpoint (64 native decisions), extend its phase; otherwise use linear
+ * prediction where available, or numeric zero. Channels: 1..64 (the public
+ * decoder admission domain).
  */
 sox_dsd_status_t lsx_dsd_reconstruction_create(
     uint32_t native_hz, lsx_dsd_decode profile, unsigned channels,

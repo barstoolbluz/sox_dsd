@@ -980,6 +980,7 @@ static int start_rate(sox_effect_t * effp)
   double out_rate = p->out_rate != 0 ? p->out_rate : effp->out_signal.rate;
   int err;
 
+  p->drain_started = sox_false;
   if (effp->in_signal.rate == out_rate)
     return SOX_EFF_NULL;
 

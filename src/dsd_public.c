@@ -29,7 +29,6 @@
 #include <string.h>
 
 #define DSD_QUEUE 64
-#define DSD_MAX_CHANNELS 64
 struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
@@ -120,7 +119,7 @@ sox_dsd_status_t sox_dsd_decoder_create(
   memcpy(&resolved,options,options->size < sizeof(resolved) ?
       options->size : sizeof(resolved));
   resolved.size = sizeof(resolved);
-  if (!resolved.channels || resolved.channels > DSD_MAX_CHANNELS ||
+  if (!resolved.channels || resolved.channels > LSX_DSD_RECONSTRUCTION_MAX_CHANNELS ||
       !lsx_dsd_pcm_rate_supported(resolved.output_hz) ||
       (resolved.profile != SOX_DSD_DECODE_MASTERING &&
        resolved.profile != SOX_DSD_DECODE_WIDEBAND) ||

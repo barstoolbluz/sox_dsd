@@ -103,6 +103,34 @@ static double *allocate_aligned(size_t bytes, void **raw)
   return (double *)aligned;
 }
 
+/* Accumulate requested bytes without overflowing any individual allocation
+ * or their sum. The limit is SIZE_MAX in production; the same arithmetic
+ * can be tested against a smaller address-space extent on a 64-bit host. */
+static int add_array_bytes(size_t *total, uint64_t count, size_t lanes,
+                           size_t width, size_t limit)
+{
+  size_t bytes;
+  if (!lanes || !width || *total > limit ||
+      count > (limit - *total) / width / lanes) return 0;
+  bytes = (size_t)count * lanes * width;
+  *total += bytes;
+  return 1;
+}
+
+static int edge_array_bytes(unsigned channels, uint64_t hist_bits,
+    uint64_t pre, uint64_t tail, uint64_t head, size_t limit, size_t *total)
+{
+  uint64_t nout = tail > head ? tail : head;
+  size_t work_base;
+  if (hist_bits > LSX_DSD_EDGE_MAX_HISTORY) return 0;
+  work_base = lsx_dsd_edge_work_doubles((size_t)hist_bits, 0);
+  return add_array_bytes(total, pre, channels, sizeof(double), limit) &&
+      add_array_bytes(total, tail, channels, sizeof(double), limit) &&
+      add_array_bytes(total, head, 1, sizeof(double), limit) &&
+      add_array_bytes(total, work_base, 1, sizeof(double), limit) &&
+      add_array_bytes(total, nout, 1, sizeof(double), limit);
+}
+
 sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     uint32_t rate, lsx_dsd_decode profile, unsigned channels,
     const char *kernel_fir, lsx_dsd_reconstruction **out)
@@ -110,13 +138,14 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
   lsx_dsd_reconstruction *ctx;
   const bank *last;
   const lsx_dsd_frontend_profile *desc;
-  size_t elements = 0, offset = 0, c, ctx_bytes, stage_bytes, frame_bytes, history_bytes;
+  size_t elements = 0, offset = 0, c, ctx_bytes, stage_bytes, frame_bytes, history_bytes, total;
   uint64_t G = 0;
   unsigned depth, j;
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out = NULL;
   desc = lsx_dsd_frontend_profile_find(rate,profile);
-  if (!channels) return SOX_DSD_BAD_ARGUMENT;
+  if (!channels || channels > LSX_DSD_RECONSTRUCTION_MAX_CHANNELS)
+    return SOX_DSD_BAD_ARGUMENT;
   if (!desc) return SOX_DSD_UNSUPPORTED;
   depth = desc->stages;
   if (depth < 1 || depth > LSX_DSD_MAX_STAGES ||
@@ -182,8 +211,12 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     const uint64_t support = 2 * G, D = ctx->info.factor;
     ctx->warm_len = (support / D + (support % D != 0)) * D;
   }
-  if (ctx->hist_words > SIZE_MAX / sizeof(uint64_t) / (channels + 1u) ||
-      ctx->tail_len > SIZE_MAX / sizeof(double) / channels) goto invalid_size;
+  total = ctx_bytes + stage_bytes + frame_bytes + history_bytes;
+  if (!add_array_bytes(&total, ctx->hist_words, (size_t)channels + 1u,
+          sizeof(uint64_t), SIZE_MAX) ||
+      !add_array_bytes(&total, channels, 1, sizeof(uint64_t), SIZE_MAX) ||
+      !edge_array_bytes(channels, ctx->hist_bits, 0, ctx->tail_len,
+          ctx->warm_len, SIZE_MAX, &total)) goto invalid_size;
   ctx->hist = calloc((size_t)channels * ctx->hist_words, sizeof(uint64_t));
   ctx->lin = calloc(ctx->hist_words, sizeof(uint64_t));
   ctx->acc = calloc(channels, sizeof(uint64_t));
@@ -208,13 +241,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
       offset += ring_stride(b->taps);
     }
   }
-  ctx->info.allocated_bytes = ctx_bytes + stage_bytes + frame_bytes + history_bytes +
-      ((size_t)channels + 1u) * ctx->hist_words * sizeof(uint64_t) +
-      (size_t)channels * sizeof(uint64_t) +
-      ((size_t)channels * (size_t)ctx->tail_len + (size_t)ctx->warm_len +
-       lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits,
-           (size_t)(ctx->tail_len > ctx->warm_len ? ctx->tail_len : ctx->warm_len))) *
-      sizeof(double);
+  ctx->info.allocated_bytes = total;
   *out = ctx;
   return SOX_DSD_OK;
 unsupported_kernel:
@@ -242,7 +269,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   const uint64_t base_tail = ctx ? ctx->info.delay_native_frames + 3u * D + 64u : 0;
   uint64_t pre_len, tail_len, head_len, nout;
   double *pre = NULL, *tail = NULL, *head = NULL, *work = NULL;
-  size_t old_bytes, new_bytes;
+  size_t old_bytes = 0, new_bytes = 0, peak;
   const unsigned ch = ctx ? ctx->info.channels : 0;
   if (!ctx) return SOX_DSD_BAD_ARGUMENT;
   if (ctx->error) return ctx->error;
@@ -253,10 +280,16 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   tail_len = base_tail + post_frames * D;
   head_len = ctx->warm_len + pre_len;
   nout = tail_len > head_len ? tail_len : head_len;
-  if (pre_len > SIZE_MAX / sizeof(double) / (ch + 1u) ||
-      tail_len > SIZE_MAX / sizeof(double) / ch ||
-      nout > SIZE_MAX / sizeof(double) - lsx_dsd_edge_work_doubles(ctx->hist_bits, 0))
+  /* Replacement storage coexists with the old arrays until every new
+   * allocation succeeds. Check both the replacement sum and peak sum. */
+  if (!edge_array_bytes(ch, ctx->hist_bits, ctx->pre_len, ctx->tail_len,
+          ctx->warm_len + ctx->pre_len, SIZE_MAX, &old_bytes) ||
+      old_bytes > ctx->info.allocated_bytes ||
+      !edge_array_bytes(ch, ctx->hist_bits, pre_len, tail_len, head_len,
+          SIZE_MAX, &new_bytes) ||
+      new_bytes > SIZE_MAX - ctx->info.allocated_bytes)
     return SOX_DSD_BAD_ARGUMENT;
+  peak = ctx->info.allocated_bytes + new_bytes;
   if (pre_len) pre = calloc((size_t)ch * (size_t)pre_len, sizeof(double));
   tail = calloc((size_t)ch * (size_t)tail_len, sizeof(double));
   head = calloc((size_t)head_len, sizeof(double));
@@ -266,13 +299,6 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
     free(pre); free(tail); free(head); free(work);
     return SOX_DSD_NUMERIC_ERROR;
   }
-  old_bytes = ((size_t)ch * (size_t)(ctx->pre_len + ctx->tail_len) +
-      (size_t)(ctx->warm_len + ctx->pre_len) +
-      lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits, (size_t)(ctx->tail_len >
-          ctx->warm_len + ctx->pre_len ? ctx->tail_len : ctx->warm_len + ctx->pre_len))) *
-      sizeof(double);
-  new_bytes = ((size_t)ch * (size_t)(pre_len + tail_len) + (size_t)head_len +
-      lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits, (size_t)nout)) * sizeof(double);
   free(ctx->pre); free(ctx->tail); free(ctx->head); free(ctx->work);
   ctx->pre = pre;
   ctx->tail = tail;
@@ -282,7 +308,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   ctx->post_frames = post_frames;
   ctx->pre_len = pre_len;
   ctx->tail_len = tail_len;
-  ctx->info.allocated_bytes = ctx->info.allocated_bytes - old_bytes + new_bytes;
+  ctx->info.allocated_bytes = peak - old_bytes;
   return SOX_DSD_OK;
 }
 
