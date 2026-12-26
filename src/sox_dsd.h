@@ -117,7 +117,8 @@ typedef struct sox_dsd_decode_options {
    * non-NULL override has precedence over environment variables. Call
    * sox_dsd_decode_options_init_extended() to initialize and activate it;
    * the original initializer deliberately uses the shorter P07 record size
-   * to preserve ABI safety for already compiled callers. */
+   * to preserve ABI safety for already compiled callers. A size that
+   * includes only part of kernel_fir is invalid. */
   const char *kernel_fir;
 } sox_dsd_decode_options_t;
 typedef struct sox_dsd_report {

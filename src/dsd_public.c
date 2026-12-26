@@ -114,6 +114,9 @@ sox_dsd_status_t sox_dsd_decoder_create(
   /* Version 1 accepts its original record prefix without reading beyond the
    * caller's advertised size. New fields default to NULL/automatic. */
   if (!options || options->size < offsetof(sox_dsd_decode_options_t,kernel_fir) ||
+      (options->size > offsetof(sox_dsd_decode_options_t,kernel_fir) &&
+       options->size < offsetof(sox_dsd_decode_options_t,kernel_fir) +
+           sizeof(options->kernel_fir)) ||
       options->version != 1) return SOX_DSD_BAD_ARGUMENT;
   sox_dsd_decode_options_init_extended(&resolved);
   memcpy(&resolved,options,options->size < sizeof(resolved) ?

@@ -254,13 +254,43 @@ static void public_extents(unsigned mode)
   sox_dsd_decoder_destroy(ctx);
 }
 
+static void option_extents(void)
+{
+  sox_dsd_decode_options_t opt;
+  const size_t prefix=offsetof(sox_dsd_decode_options_t,kernel_fir);
+  const size_t end=prefix+sizeof(opt.kernel_fir);
+  sox_dsd_decode_options_init_extended(&opt);
+  opt.native_hz=2822400; opt.output_hz=88200; opt.channels=1;
+  /* Zero pointer representation from initialization: the parent accepts
+   * this incomplete extension, without needing to dereference a torn pointer. */
+  for (size_t n=prefix+1;n<end;++n) {
+    sox_dsd_decoder_t *ctx=NULL;
+    opt.size=n;
+    CHECK(sox_dsd_decoder_create(&opt,&ctx)==SOX_DSD_BAD_ARGUMENT && !ctx);
+  }
+  /* Both published shapes and a complete future extension remain accepted.
+   * Future extension storage is real, not a fabricated extent. */
+  {
+    struct { sox_dsd_decode_options_t base; uint64_t future; } bigger;
+    sox_dsd_decoder_t *ctx=NULL;
+    bigger.base=opt; bigger.future=0;
+    for (unsigned i=0;i<3;++i) {
+      bigger.base.size=i==0?prefix:i==1?sizeof(opt):sizeof(bigger);
+      CHECK(sox_dsd_decoder_create(&bigger.base,&ctx)==SOX_DSD_OK && ctx);
+      sox_dsd_decoder_destroy(ctx);ctx=NULL;
+    }
+  }
+}
+
 int main(void)
 {
   const char *which=getenv("DSD_PUBLIC_BOUNDS_CASE");
   if (which) {
-    public_extents((unsigned)atoi(which));
+    if (atoi(which)==4) option_extents();
+    else public_extents((unsigned)atoi(which));
     return 0;
   }
+  option_extents();
   for (unsigned mode=0;mode<4;++mode) public_extents(mode);
   count_tests();identity_src();public_tests();api_overrange();
   printf("P07 %lu assertions, 0 failures\n",checks);
