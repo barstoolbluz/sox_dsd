@@ -3420,6 +3420,12 @@ static void preflight_dsd(void)
     if (active->output_bits) ofile->encoding.bits_per_sample=active->output_bits;
     ofile->encoding.encoding=active->output_encoding;
   }
+  /* The SDM1024 retest status is visible even without a report. With an
+   * active report, publication records and emits the same warning once. */
+  if (!dsd_report_active && active->encoder_id &&
+      !strcmp(active->encoder_id,"encode.sdm1024.v1.dsd1024"))
+    lsx_warn("encoder %s: stability not yet retested with the 1.1.2 front end",
+        active->encoder_id);
   /* Transfer the executable plan, not a second independently guessed graph.
    * Keep the source format's native signal/encoding untouched. */
   if (precision_requested==LSX_PRECISION_64 &&
@@ -3988,7 +3994,8 @@ static int dsd_report_publish(char const *status)
       if (rp && rp->encoder_id && rp->native_output_hz>=11289600 &&
           (!strcmp(rp->encoder_id,"encode.mastering.v1.dsd256") ||
            !strcmp(rp->encoder_id,"encode.mastering.v2.dsd512") ||
-           !strcmp(rp->encoder_id,"encode.mastering.v2.dsd1024")))
+           !strcmp(rp->encoder_id,"encode.mastering.v2.dsd1024") ||
+           !strcmp(rp->encoder_id,"encode.sdm1024.v1.dsd1024")))
         lsx_warn("encoder %s: stability not yet retested with the 1.1.2 front end",
             rp->encoder_id);
     }
