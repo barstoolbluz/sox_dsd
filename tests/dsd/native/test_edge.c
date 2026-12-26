@@ -1,10 +1,11 @@
 /* Edge-continuation predictor: the AVX2 kernels (dsd_kernels_avx2.c:
- * autocorrelation, Levinson sum and update, extrapolation) and the AVX-512F
- * extrapolation (dsd_kernels_avx512.c) must give results bit-identical to
- * the scalar code. Each prediction is run three times: SOX_DSD_KERNEL_FIR=
- * scalar (scalar code), =avx2 (AVX2 kernels where built and supported) and
- * the automatic selection (AVX-512F extrapolation too where available); the
- * outputs are compared byte for byte. Covers both predictors, both sides, history and
+ * autocorrelation, Levinson sum and update, extrapolation), the AVX-512F
+ * extrapolation (dsd_kernels_avx512.c) and the aarch64 Advanced SIMD kernels
+ * (dsd_edge_neon.c) must give results bit-identical to the scalar code. Each
+ * prediction is run three times: SOX_DSD_KERNEL_FIR=scalar (scalar code),
+ * =avx2 (AVX2 kernels where built and supported; Advanced SIMD on aarch64)
+ * and the automatic selection (AVX-512F extrapolation too where available);
+ * the outputs are compared byte for byte. Covers both predictors, both sides, history and
  * order lengths that are not multiples of 4, 16 or 256, and several patterns. */
 #define _POSIX_C_SOURCE 200112L
 #include "soxconfig.h"
@@ -28,7 +29,7 @@ static uint64_t next(void)
   return rng;
 }
 
-/* mode 0: scalar, 1: capped at AVX2, 2: automatic selection */
+/* mode 0: scalar, 1: capped at AVX2 (aarch64: Advanced SIMD), 2: automatic selection */
 static void select_mode(int mode)
 {
   if (mode == 2) unsetenv("SOX_DSD_KERNEL_FIR");
@@ -77,6 +78,8 @@ int main(void)
       simd = 2;
 #endif
   }
+#elif defined(HAVE_DSD_EDGE_NEON)
+  simd = 3;
 #endif
   CHECK(w && x && a && b && work);
   for (pattern = 0; pattern < 3; ++pattern) {
@@ -125,7 +128,8 @@ int main(void)
       }
   }
   printf("edge predictor: %lu cases bit-identical, scalar vs %s (%lu checks) PASS\n",
-         identical, simd == 2 ? "AVX2 and AVX2 + AVX-512F" : simd ? "AVX2 (AVX-512F not available)"
+         identical, simd == 3 ? "Advanced SIMD (NEON)"
+                    : simd == 2 ? "AVX2 and AVX2 + AVX-512F" : simd ? "AVX2 (AVX-512F not available)"
                     : "automatic selection (AVX2 not available: scalar each time)", tests);
   free(w); free(x); free(a); free(b); free(work);
   return 0;

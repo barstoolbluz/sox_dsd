@@ -28,25 +28,48 @@
 #error "the edge continuation requires strict IEEE-754 arithmetic"
 #endif
 
+/* The vector kernels of this build: AVX2 (x86-64, chosen at run time) or
+ * Advanced SIMD (aarch64, part of the base architecture). */
+#if defined(HAVE_DSD_AVX2)
+# define EDGE_VECTOR 1
+# define edge_autocorr_v lsx_dsd_edge_autocorr_avx2
+# define edge_lev_dot_v lsx_dsd_edge_lev_dot_avx2
+# define edge_lev_update_v lsx_dsd_edge_lev_update_avx2
+# define edge_extrapolate_v lsx_dsd_edge_extrapolate_avx2
+#elif defined(HAVE_DSD_EDGE_NEON)
+# define EDGE_VECTOR 1
+# define edge_autocorr_v lsx_dsd_edge_autocorr_neon
+# define edge_lev_dot_v lsx_dsd_edge_lev_dot_neon
+# define edge_lev_update_v lsx_dsd_edge_lev_update_neon
+# define edge_extrapolate_v lsx_dsd_edge_extrapolate_neon
+#endif
+
 /* The autocorrelation, the two O(m^2) loops of the Levinson recursion and
- * the extrapolation run in the isolated AVX2 tier when it is built and the
- * host supports it, and the extrapolation in the AVX-512F tier when that is
- * available too; the kernels give bit-identical results (dsd_kernels.h).
+ * the extrapolation run in vector kernels: on x86-64 in the isolated AVX2
+ * tier when it is built and the host supports it, and the extrapolation in
+ * the AVX-512F tier when that is available too; on aarch64 in Advanced SIMD
+ * (NEON). The kernels give bit-identical results (dsd_kernels.h).
  * SOX_DSD_KERNEL_FIR (else its alias LSX_DSD_FIR_KERNEL) caps the level:
  * unset, "auto", "avx512" or "lut" (the automatic tier at DSD64 and DSD128)
- * allow all, "avx2" stops at AVX2, any other value selects the scalar code.
- * Returns 0 (scalar), 1 (AVX2) or 2 (AVX2 and AVX-512F). */
+ * allow all, "avx2" stops at AVX2 (on aarch64: Advanced SIMD), any other
+ * value selects the scalar code. Returns 0 (scalar), 1 (AVX2 or Advanced
+ * SIMD) or 2 (AVX2 and AVX-512F). */
 static int simd_level(void)
 {
-#if defined(HAVE_DSD_AVX2) && defined(__x86_64__) && FLT_EVAL_METHOD == 0
-  const unsigned need = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2;
+#if (defined(HAVE_DSD_AVX2) && defined(__x86_64__) && FLT_EVAL_METHOD == 0) || \
+    defined(HAVE_DSD_EDGE_NEON)
   const char *forced = getenv("SOX_DSD_KERNEL_FIR");
-  const unsigned host = lsx_dsd_features_host();
   int cap = 2;
   if (!forced) forced = getenv("LSX_DSD_FIR_KERNEL"); /* the dispatcher's alias */
   if (forced && *forced && strcmp(forced, "auto") && strcmp(forced, "avx512") &&
       strcmp(forced, "lut"))
     cap = strcmp(forced, "avx2") ? 0 : 1;
+#if defined(HAVE_DSD_EDGE_NEON)
+  return cap ? 1 : 0;
+#else
+  {
+  const unsigned need = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2;
+  const unsigned host = lsx_dsd_features_host();
   if (!cap || (host & need) != need) return 0;
 #if defined(HAVE_DSD_AVX512)
   if (cap == 2 && (host & (LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) ==
@@ -54,6 +77,8 @@ static int simd_level(void)
     return 2; /* the AVX-512 tier needs VL too (dsd_kernels.h) */
 #endif
   return 1;
+  }
+#endif
 #else
   return 0;
 #endif
@@ -161,8 +186,8 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
   for (k = 0; k <= m; ++k) {
     dd acc = {0.0, 0.0};
     size_t i = k;
-#if defined(HAVE_DSD_AVX2)
-    if (simd) break; /* the lag-grouped AVX2 loop below */
+#if defined(EDGE_VECTOR)
+    if (simd) break; /* the lag-grouped vector loop below */
 #else
     (void)simd;
 #endif
@@ -181,11 +206,11 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
     aut[k] = acc.hi;
     autl[k] = acc.lo;
   }
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
   /* Same block sums and the same per-lag accumulation order (b ascending),
    * computed for 16 lags per pass (8 or 4 in parallel) so that the data is
    * reused from cache. */
-  if (simd) lsx_dsd_edge_autocorr_avx2(y, n, m, aut, autl);
+  if (simd) edge_autocorr_v(y, n, m, aut, autl);
 #endif
 }
 
@@ -193,17 +218,17 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
  * p[j mod 8] over whole groups of 8; then q[l] = p[l] + p[l + 4], the
  * remaining terms added to q[0] in order, and (q0 + q1) + (q2 + q3). The
  * eight independent chains keep the sum from being bound by the latency of
- * one double-double addition. The AVX2 kernel (dsd_kernels.h) computes the
- * groups with the same operations in the same order. */
+ * one double-double addition. The vector kernels (dsd_kernels.h) compute
+ * the groups with the same operations in the same order. */
 static dd lev_dot(const double *ch, const double *cl, const double *ah,
                   const double *al, unsigned i, int simd)
 {
   dd q[4];
   unsigned j = 0, l;
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
   if (simd) {
     double qh[4], ql[4];
-    j = lsx_dsd_edge_lev_dot_avx2(ch, cl, ah, al, i, qh, ql);
+    j = edge_lev_dot_v(ch, cl, ah, al, i, qh, ql);
     for (l = 0; l < 4; ++l) { q[l].hi = qh[l]; q[l].lo = ql[l]; }
   } else
 #else
@@ -262,10 +287,10 @@ static void levinson(const double *aut, const double *autl, double *ah, double *
     if (!(r.hi < 1.0 && r.hi > -1.0)) break;
     ch[i] = r.hi; cl[i] = r.lo;
     /* c[j] += r c[i-1-j] and c[i-1-j] += r c[j] (old values), j < i / 2:
-     * independent per j, so the AVX2 kernel gives the same values. */
+     * independent per j, so the vector kernel gives the same values. */
     j = 0;
-#if defined(HAVE_DSD_AVX2)
-    if (simd) j = lsx_dsd_edge_lev_update_avx2(ch, cl, i, r.hi, r.lo);
+#if defined(EDGE_VECTOR)
+    if (simd) j = edge_lev_update_v(ch, cl, i, r.hi, r.lo);
 #endif
     for (; j < i / 2; ++j) {
       const dd lo = {ch[j], cl[j]}, hi = {ch[i - 1 - j], cl[i - 1 - j]};
@@ -298,7 +323,7 @@ static void levinson(const double *aut, const double *autl, double *ah, double *
  * arithmetic is sufficient. Each value is the dot product of the window
  * y[i .. i + m) with the reversed coefficients, in sixteen interleaved
  * partial sums (k mod 16) and a fixed combination order: deterministic, and
- * not bound by add latency (the AVX2 kernel in dsd_kernels.h gives
+ * not bound by add latency (the vector kernels in dsd_kernels.h give
  * the same bytes). */
 static double dot16(const double *x, const double *r, unsigned m)
 {
@@ -317,17 +342,17 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
 {
   double energy = 0;
   size_t i;
-#if defined(HAVE_DSD_AVX2)
-  /* The same values, three (AVX2) or twelve (AVX-512F) at a time where the
-   * history allows (the kernels share the coefficient loads between the
-   * windows). */
+#if defined(EDGE_VECTOR)
+  /* The same values, three (AVX2, Advanced SIMD) or twelve (AVX-512F) at a
+   * time where the history allows (the kernels share the coefficient loads
+   * between the windows). */
   if (simd) {
     size_t done;
 #if defined(HAVE_DSD_AVX512)
     if (simd == 2) done = lsx_dsd_edge_extrapolate_avx512(lpc, m, y, out, nout, bound, &energy);
     else
 #endif
-    done = lsx_dsd_edge_extrapolate_avx2(lpc, m, y, out, nout, bound, &energy);
+    done = edge_extrapolate_v(lpc, m, y, out, nout, bound, &energy);
     if (done < nout) return 0;
     return !nout || energy <= LSX_DSD_EDGE_ENERGY * hist_ms * (double)nout;
   }

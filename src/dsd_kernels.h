@@ -171,4 +171,22 @@ size_t lsx_dsd_edge_extrapolate_avx512(const double *r, unsigned m, double *y,
                                        double *energy);
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#define HAVE_DSD_EDGE_NEON 1
+/* Edge prediction (dsd_edge.c) on aarch64 Advanced SIMD (dsd_edge_neon.c):
+ * the contracts of the AVX2 edge kernels above, two lanes per vector,
+ * bit-identical to the scalar code. lev_update processes
+ * j < 2 floor(floor(i/2) / 2) and returns that bound. */
+void lsx_dsd_edge_autocorr_neon(const double *y, size_t n, unsigned m,
+                                double *aut, double *autl);
+unsigned lsx_dsd_edge_lev_dot_neon(const double *ch, const double *cl,
+                                   const double *ah, const double *al, unsigned i,
+                                   double *qh, double *ql);
+unsigned lsx_dsd_edge_lev_update_neon(double *ch, double *cl, unsigned i,
+                                      double rh, double rl);
+size_t lsx_dsd_edge_extrapolate_neon(const double *r, unsigned m, double *y,
+                                     double *out, size_t nout, double bound,
+                                     double *energy);
+#endif
+
 #endif
