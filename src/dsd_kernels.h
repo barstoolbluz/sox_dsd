@@ -123,11 +123,13 @@ double lsx_dsd_fir_avx2_direct(const double *, size_t, const double *, int);
  * then q[l] = p[l] + p[l + 4] in qh, ql; returns 8 floor(i/8).
  * lev_update: c[j] += r c[i-1-j], c[i-1-j] += r c[j] (old values) for
  * j < 4 floor(floor(i/2) / 4); returns that bound.
- * dot: the extrapolation dot product of x[k] * r[k], k < m, in sixteen
- * partial sums s[k mod 16] over whole groups of 16; then
- * t[l] = (s[l] + s[l + 4]) + (s[l + 8] + s[l + 12]), the remaining
- * products added to t[0] in order, and the result -((t0 + t1) + (t2 + t3)).
- * The four vector accumulators hold s[0..3], s[4..7], s[8..11], s[12..15]. */
+ * extrapolate: for i = 0 .. nout - 1, the value v = the dot product of
+ * y[i + k] * r[k], k < m, in sixteen partial sums s[k mod 16] over whole
+ * groups of 16; then t[l] = (s[l] + s[l + 4]) + (s[l + 8] + s[l + 12]), the
+ * remaining products added to t[0] in order, and v = -((t0 + t1) + (t2 + t3)).
+ * A value outside [-bound, bound] (or NaN) stops the loop and returns its
+ * index (*energy is then not written). Otherwise y[m + i] = out[i] = v;
+ * returns nout with *energy += the v * v of all values, in order. */
 void lsx_dsd_edge_autocorr_avx2(const double *y, size_t n, unsigned m,
                                 double *aut, double *autl);
 unsigned lsx_dsd_edge_lev_dot_avx2(const double *ch, const double *cl,
@@ -135,12 +137,19 @@ unsigned lsx_dsd_edge_lev_dot_avx2(const double *ch, const double *cl,
                                    double *qh, double *ql);
 unsigned lsx_dsd_edge_lev_update_avx2(double *ch, double *cl, unsigned i,
                                       double rh, double rl);
-double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m);
+size_t lsx_dsd_edge_extrapolate_avx2(const double *r, unsigned m, double *y,
+                                     double *out, size_t nout, double bound,
+                                     double *energy);
 #endif
 
 #if defined(HAVE_DSD_AVX512)
 extern const lsx_dsd_kernel lsx_dsd_kernel_avx512;
 double lsx_dsd_fir_avx512_direct(const double *, size_t, const double *, int);
+/* Edge prediction (dsd_edge.c): lsx_dsd_edge_extrapolate_avx2's contract,
+ * bit-identical, twelve values at a time with 512-bit vectors (AVX-512F). */
+size_t lsx_dsd_edge_extrapolate_avx512(const double *r, unsigned m, double *y,
+                                       double *out, size_t nout, double bound,
+                                       double *energy);
 #endif
 
 #endif
