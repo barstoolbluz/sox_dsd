@@ -323,18 +323,21 @@ static int start_read(sox_format_t * const ft)
       decoder_metadata_callback,
       decoder_error_callback,
       ft) != FLAC__STREAM_DECODER_INIT_STATUS_OK){
-    lsx_fail_errno(ft, SOX_EHDR, "cannot initialize decoder");
-    return SOX_EOF;
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "cannot initialize decoder");
+    goto fail;
   }
 
   if (!FLAC__stream_decoder_process_until_end_of_metadata(p->decoder)) {
-    lsx_fail_errno(ft, SOX_EHDR, "error whilst decoding metadata");
-    return SOX_EOF;
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "error whilst decoding metadata");
+    goto fail;
   }
 
   if (FLAC__stream_decoder_get_state(p->decoder) > FLAC__STREAM_DECODER_END_OF_STREAM) {
-    lsx_fail_errno(ft, SOX_EHDR, "error during metadata decoding");
-    return SOX_EOF;
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "error during metadata decoding");
+    goto fail;
   }
 
   ft->encoding.encoding = SOX_ENCODING_FLAC;
@@ -349,6 +352,10 @@ static int start_read(sox_format_t * const ft)
   }
 
   return SOX_SUCCESS;
+fail:
+  FLAC__stream_decoder_delete(p->decoder);
+  p->decoder = NULL;
+  return SOX_EOF;
 }
 
 
@@ -632,12 +639,12 @@ static int start_write(sox_format_t * const ft)
     p->metadata[p->num_metadata] = FLAC__metadata_object_new(FLAC__METADATA_TYPE_SEEKTABLE);
     if (p->metadata[p->num_metadata] == NULL) {
       lsx_fail_errno(ft, SOX_ENOMEM, "error creating the encoder seek table template");
-      return SOX_EOF;
+      goto fail;
     }
     {
       if (!FLAC__metadata_object_seektable_template_append_spaced_points_by_samples(p->metadata[p->num_metadata], (unsigned)(10 * ft->signal.rate + .5), (FLAC__uint64)(ft->signal.length/ft->signal.channels))) {
         lsx_fail_errno(ft, SOX_ENOMEM, "error creating the encoder seek table points");
-        return SOX_EOF;
+        goto fail;
       }
     }
     p->metadata[p->num_metadata]->is_last = sox_false; /* the encoder will set this for us */
@@ -670,10 +677,23 @@ static int start_write(sox_format_t * const ft)
       flac_stream_encoder_seek_callback, flac_stream_encoder_tell_callback, flac_stream_encoder_metadata_callback, ft);
 
   if (status != FLAC__STREAM_ENCODER_INIT_STATUS_OK) {
-    lsx_fail_errno(ft, SOX_EINVAL, "%s", FLAC__StreamEncoderStateString[status]);
-    return SOX_EOF;
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EINVAL, "%s", FLAC__StreamEncoderInitStatusString[status]);
+    goto fail;
   }
   return SOX_SUCCESS;
+fail:
+  /* The open error path frees priv without calling stop_write.  Include
+   * a seek table whose construction failed before num_metadata advanced. */
+  FLAC__stream_encoder_delete(p->encoder);
+  p->encoder = NULL;
+  for (unsigned i = 0; i < array_length(p->metadata); ++i)
+    if (p->metadata[i]) {
+      FLAC__metadata_object_delete(p->metadata[i]);
+      p->metadata[i] = NULL;
+    }
+  p->num_metadata = 0;
+  return SOX_EOF;
 }
 
 
