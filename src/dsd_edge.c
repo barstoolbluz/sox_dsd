@@ -17,12 +17,36 @@
 # pragma GCC optimize ("fp-contract=off")
 #endif
 
+#include "soxconfig.h"
 #include "dsd_edge.h"
+#include "dsd_kernels.h"
+#include <float.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__FAST_MATH__)
 #error "the edge continuation requires strict IEEE-754 arithmetic"
 #endif
+
+/* The two inner loops (autocorrelation blocks, extrapolation dot product)
+ * run in the isolated AVX2 tier when it is built and the host supports it;
+ * the kernels give bit-identical results (dsd_kernels.h). Forcing a lower
+ * FIR tier (SOX_DSD_KERNEL_FIR) selects the scalar code here as well; "lut",
+ * the automatic tier at DSD64 and DSD128, keeps the vector code. */
+static int use_avx2(void)
+{
+#if defined(HAVE_DSD_AVX2) && defined(__x86_64__) && FLT_EVAL_METHOD == 0
+  const unsigned need = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2;
+  const char *forced = getenv("SOX_DSD_KERNEL_FIR");
+  if (!forced) forced = getenv("LSX_DSD_FIR_KERNEL"); /* the dispatcher's alias */
+  if (forced && *forced && strcmp(forced, "auto") && strcmp(forced, "avx2") &&
+      strcmp(forced, "avx512") && strcmp(forced, "lut"))
+    return 0;
+  return (lsx_dsd_features_host() & need) == need;
+#else
+  return 0;
+#endif
+}
 
 /* ---- double-double arithmetic (Dekker / Knuth; exact without FMA) ---- */
 typedef struct { double hi, lo; } dd;
@@ -119,12 +143,18 @@ static double taper(size_t i, size_t n)
  * combined in a fixed order; the block sums are accumulated exactly enough
  * (double-double) that the total error stays near the block level. */
 #define LSX_DSD_EDGE_BLOCK 256u
-static void autocorr(const double *y, size_t n, unsigned m, double *aut, double *autl)
+static void autocorr(const double *y, size_t n, unsigned m, double *aut, double *autl,
+                     int simd)
 {
   unsigned k;
   for (k = 0; k <= m; ++k) {
     dd acc = {0.0, 0.0};
     size_t i = k;
+#if defined(HAVE_DSD_AVX2)
+    if (simd) break; /* the lag-grouped AVX2 loop below */
+#else
+    (void)simd;
+#endif
     while (i < n) {
       const size_t end = n - i > LSX_DSD_EDGE_BLOCK ? i + LSX_DSD_EDGE_BLOCK : n;
       double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
@@ -140,6 +170,28 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
     aut[k] = acc.hi;
     autl[k] = acc.lo;
   }
+#if defined(HAVE_DSD_AVX2)
+  /* Same block sums and the same per-lag accumulation order (b ascending),
+   * computed for 16 lags per pass so that the data is reused from cache. */
+  if (simd) {
+    double pairs[2 * 16];
+    dd acc[16];
+    unsigned k0, l;
+    for (k0 = 0; k0 <= m; k0 += 16) {
+      const unsigned nl = m + 1 - k0 < 16 ? m + 1 - k0 : 16;
+      const size_t nb = n > k0 ? (n - k0 + LSX_DSD_EDGE_BLOCK - 1) / LSX_DSD_EDGE_BLOCK : 0;
+      size_t b;
+      for (l = 0; l < nl; ++l) acc[l].hi = acc[l].lo = 0.0;
+      for (b = 0; b < nb; ++b) {
+        lsx_dsd_edge_blocks_avx2(y, n, k0, nl, b, pairs);
+        for (l = 0; l < nl; ++l)
+          if (k0 + l + LSX_DSD_EDGE_BLOCK * b < n)
+            acc[l] = dd_add(acc[l], two_sum(pairs[2 * l], pairs[2 * l + 1]));
+      }
+      for (l = 0; l < nl; ++l) { aut[k0 + l] = acc[l].hi; autl[k0 + l] = acc[l].lo; }
+    }
+  }
+#endif
 }
 
 /* Levinson-Durbin in double-double with a white floor of ridge * aut[0].
@@ -187,7 +239,7 @@ static void levinson(const double *aut, const double *autl, dd *a, dd *c,
  * arithmetic is sufficient. Four interleaved partial sums (j mod 4) in a
  * fixed combination order: deterministic, and not bound by add latency. */
 static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
-                       size_t nout, double hist_ms, double bound)
+                       size_t nout, double hist_ms, double bound, int simd)
 {
   double energy = 0;
   size_t i;
@@ -195,6 +247,14 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
     const double *h = y + m + i - 1; /* h[-j] = y[m + i - j - 1] */
     double s0 = 0, s1 = 0, s2 = 0, s3 = 0, sum;
     unsigned j = 0;
+#if defined(HAVE_DSD_AVX2)
+    if (simd) {
+      sum = lsx_dsd_edge_dot_avx2(h, lpc, m);
+      goto check;
+    }
+#else
+    (void)simd;
+#endif
     for (; j + 3 < m; j += 4) {
       s0 += h[-(ptrdiff_t)j] * lpc[j];
       s1 += h[-(ptrdiff_t)j - 1] * lpc[j + 1];
@@ -203,6 +263,9 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
     }
     for (; j < m; ++j) s0 += h[-(ptrdiff_t)j] * lpc[j];
     sum = -((s0 + s1) + (s2 + s3));
+#if defined(HAVE_DSD_AVX2)
+check:
+#endif
     if (!(sum <= bound && sum >= -bound)) return 0;
     y[m + i] = sum;
     out[i] = sum;
@@ -226,12 +289,13 @@ static int predict(size_t n, unsigned m, const double *seed, double *out,
   dd *a = (dd *)(autl + LSX_DSD_EDGE_ORDER + 1), *c = a + LSX_DSD_EDGE_ORDER + 1;
   double *lpc = (double *)(c + LSX_DSD_EDGE_ORDER), *ext = lpc + LSX_DSD_EDGE_ORDER;
   size_t r;
-  autocorr(y, n, m, aut, autl);
+  const int simd = use_avx2();
+  autocorr(y, n, m, aut, autl, simd);
   if (!(aut[0] > 0)) return 0; /* digital silence: numeric zero is exact */
   for (r = 0; r < nridges; ++r) {
     levinson(aut, autl, a, c, lpc, m, ridges[r]);
     memcpy(ext, seed, m * sizeof(*ext));
-    if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound)) return 1;
+    if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound, simd)) return 1;
   }
   return 0;
 }

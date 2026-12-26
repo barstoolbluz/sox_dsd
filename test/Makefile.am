@@ -92,6 +92,12 @@ dsd_test_lut_SOURCES = ../tests/dsd/native/test_lut.c
 dsd_test_lut_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_lut_LDADD = $(top_builddir)/src/libsox_ng.la
 
+# Edge predictor: its AVX2 inner loops are bit-identical to the scalar code.
+EXTRA_PROGRAMS += dsd_test_edge
+dsd_test_edge_SOURCES = ../tests/dsd/native/test_edge.c
+dsd_test_edge_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_edge_LDADD = $(top_builddir)/src/libsox_ng.la
+
 # Edge continuation: idle-cycle contract of the private front end (every FIR
 # tier) and of the public decoder; receipts compare two builds.
 EXTRA_PROGRAMS += dsd_test_p40_edges
