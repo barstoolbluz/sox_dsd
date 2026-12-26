@@ -140,8 +140,6 @@ sox_dsd_status_t sox_dsd_decoder_create(
   ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->cfg = resolved;
-  ctx->native_limit = UINT64_MAX - profile->delay_native_frames -
-      resolved.native_hz / profile->intermediate_hz;
   ctx->intermediate_hz = profile->intermediate_hz;
   ctx->pass_hz = lsx_dsd_effective_bandwidth(profile->pass_hz,
       profile->intermediate_hz, resolved.output_hz);
@@ -188,6 +186,7 @@ sox_dsd_status_t sox_dsd_decoder_create(
     ctx->trim_frames = P / step * (rc.output_hz / a);
     for (c = 0; c < resolved.channels; ++c) ctx->trim[c] = ctx->trim_frames;
   }
+  ctx->native_limit = lsx_dsd_reconstruction_real_frame_limit(ctx->front);
   ctx->qcap = DSD_QUEUE;
   ctx->queue = calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
   ctx->tmp = calloc(ctx->qcap, sizeof(double));

@@ -777,7 +777,7 @@ static edge_feed select_feed(const lsx_dsd_reconstruction *ctx)
 /* Include every continued native decision in the stage-0 clock bound.
  * The leading and trailing frame counts were bounded by set_edge_frames;
  * D and the filter support come from the finite profile table. */
-static uint64_t real_frame_limit(const lsx_dsd_reconstruction *ctx)
+uint64_t lsx_dsd_reconstruction_real_frame_limit(const lsx_dsd_reconstruction *ctx)
 {
   return UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor -
       ctx->pre_len - ctx->post_frames * ctx->info.factor;
@@ -810,8 +810,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
     return ctx->error;
   }
   /* Reserve integer headroom for the longest finite tail, even for unknown EOF. */
-  if (ctx->real_frames > real_frame_limit(ctx) ||
-      avail > real_frame_limit(ctx) - ctx->real_frames ||
+  if (ctx->real_frames > lsx_dsd_reconstruction_real_frame_limit(ctx) ||
+      avail > lsx_dsd_reconstruction_real_frame_limit(ctx) - ctx->real_frames ||
       !frame_extent_valid(ctx, avail, sizeof(*bits)) ||
       !frame_extent_valid(ctx, limit, sizeof(*pcm))) {
     ctx->error = SOX_DSD_NUMERIC_ERROR;
@@ -926,8 +926,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
       b->channels != ctx->info.channels || start > b->frames ||
       avail > b->frames - start)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
-  if (ctx->real_frames > real_frame_limit(ctx) ||
-      avail > real_frame_limit(ctx) - ctx->real_frames ||
+  if (ctx->real_frames > lsx_dsd_reconstruction_real_frame_limit(ctx) ||
+      avail > lsx_dsd_reconstruction_real_frame_limit(ctx) - ctx->real_frames ||
       !frame_extent_valid(ctx, limit, sizeof(*pcm)))
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   size_t from;
@@ -1031,7 +1031,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
   }
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
   if (!frame_extent_valid(ctx, capacity, sizeof(*pcm)) ||
-      ctx->real_frames > real_frame_limit(ctx))
+      ctx->real_frames > lsx_dsd_reconstruction_real_frame_limit(ctx))
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   if (!ctx->finish_started) {
     const uint64_t D = ctx->info.factor;

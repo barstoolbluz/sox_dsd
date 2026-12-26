@@ -54,6 +54,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
 sox_dsd_status_t lsx_dsd_reconstruction_info_get(
     const lsx_dsd_reconstruction *, lsx_dsd_reconstruction_info *);
 void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *);
+/* Native clock capacity after reserving both requested continuations.
+ * Query after any successful edge-frame setup, before processing input. */
+uint64_t lsx_dsd_reconstruction_real_frame_limit(const lsx_dsd_reconstruction *);
 /* Optional, before the first input: emit pre_frames extra samples before the
  * first centered sample and post_frames after the last one (only for a
  * nonempty stream), from the same edge continuations that fill the filter

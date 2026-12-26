@@ -39,6 +39,8 @@ static void fault_free(void *p)
 #include "../../src/dsd_decode.c"
 #undef free
 #undef calloc
+/* Include the public adapter too for simulated clock-boundary testing. */
+#include "../../src/dsd_public.c"
 
 #define CHECK(x) do { if (!(x)) { \
     fprintf(stderr,"P06 allocation test line %d: %s\n",__LINE__,#x); return 1; \
@@ -50,6 +52,45 @@ int main(int argc, char **argv)
   unsigned checks=0, creation_calls;
   const char *bounds_case=getenv("DSD_BOUNDS_CASE");
   lsx_dsd_reconstruction *ctx=NULL;
+  /* Simulate the native count one frame below the real front-end limit.
+   * A two-frame offer must preserve the last valid prefix, then latch the
+   * same error as the private path. No giant stream or buffer is needed. */
+  for (unsigned mode=0; mode<2; ++mode) {
+    sox_dsd_decode_options_t opt;
+    sox_dsd_decoder_t *pub=NULL;
+    sox_sample_t input[4]={SOX_SAMPLE_MAX,-SOX_SAMPLE_MAX,
+                          -SOX_SAMPLE_MAX,SOX_SAMPLE_MAX};
+    double output[2]={1,2};
+    size_t in=2, out=1;
+    uint64_t limit;
+    sox_dsd_status_t st;
+    sox_dsd_packed_block_t b;
+    uint8_t packed[2]={0x69,0x96};
+    const char *which=getenv("DSD_PUBLIC_CLOCK_CASE");
+    if (which && atoi(which)!=(int)mode) continue;
+    sox_dsd_decode_options_init(&opt);
+    opt.native_hz=2822400; opt.output_hz=48000; opt.channels=2;
+    CHECK(sox_dsd_decoder_create(&opt,&pub)==SOX_DSD_OK);
+    limit=lsx_dsd_reconstruction_real_frame_limit(pub->front);
+    pub->native_frames=pub->front->real_frames=limit-1;
+    pub->front->holding=0;
+    if (mode) {
+      sox_dsd_packed_block_init(&b);
+      b.data=packed;b.bytes=2;b.frames=8;b.channels=2;b.byte_stride=2;
+      b.channel_stride=1;b.bit_order=SOX_DSD_PACKED_MSB;b.last_valid_bits=8;
+      CHECK(lsx_dsd_packed_validate(&b));
+      st=sox_dsd_decoder_process_packed(pub,&b,0,&in,output,&out);
+    } else st=sox_dsd_decoder_process(pub,input,&in,output,&out);
+    CHECK(st==SOX_DSD_NUMERIC_ERROR && !in && !out);
+    CHECK(pub->native_frames==limit && pub->front->real_frames==limit);
+    CHECK(pub->native_limit==limit);
+    CHECK(output[0]==1 && output[1]==2);
+    out=1;
+    CHECK(sox_dsd_decoder_finish(pub,output,&out)==SOX_DSD_NUMERIC_ERROR && !out);
+    sox_dsd_decoder_destroy(pub);
+    CHECK(live_count==0 && unknown_frees==0);
+  }
+  if (getenv("DSD_PUBLIC_CLOCK_CASE")) return 0;
   /* The reconstruction is the front end of the 64-channel public API.
    * Invalid channel counts must fail before any heap request. */
   calls=0;fail_at=1;
