@@ -1520,7 +1520,19 @@ The low-level
 selects the older SDM-8 effect, distinct from the v3 composite.
 SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
 interpolation overs clipped at +/\-0.5 by default. The v3 DSD64/128 profiles also use unity gain and a +/\-0.5 ceiling.
-Both precision routes accept these selectors; binary64 encoding remains
+Both precision routes accept these selectors, except that
+.B sdm1024
+and its exact ID
+.B \%encode.sdm1024.v1.dsd1024
+require
+.BR "\-\-precision 64" ,
+and
+.B \-\-precision 64
+refuses the exact IDs
+.B \%encode.mastering.v1.dsd256
+and
+.BR \%encode.mastering.v2.dsd1024 ;
+binary64 encoding remains
 available at DSD64/128/256/512/1024 (R5 only at DSD256; v2 at DSD512; SDM1024
 only at DSD1024).
 .B \-\-dsd\-clip error
@@ -1716,6 +1728,20 @@ Reproducible FIR/SDM kernel tier selection is available through
 and
 .B SOX_DSD_KERNEL_SDM
 (scalar, sse2, avx1, avx2, avx512, subject to CPU/build support).
+.B SOX_DSD_KERNEL_SDM
+applies only to encoders that run the generic SDM modulator: the default
+encoder at DSD512 and, without
+.BR "\-\-precision 64" ,
+at DSD1024, and explicit selectors without a dedicated modulator, such as
+.BR \%encode.mastering.v1.dsd256 .
+The switched resonator (default at DSD64 and DSD128), R5 (default at DSD256)
+and SDM1024 (binary64 DSD1024) do not use it.
+Every
+.B pcmdsd
+encode step still refuses an unknown or unavailable value before processing;
+the low-level
+.B sdm
+effect ignores it.
 .PP
 For explicit graph effects
 .BR dsdpcm ,

@@ -251,11 +251,29 @@ static void override(const char *name,const char *value)
 #endif
 }
 
+/* Profiles with a dedicated modulator (switched resonator, R5, SDM-7/10/12,
+ * SDM-1024) do not run the SDM kernel tiers; SOX_DSD_KERNEL_SDM selects the
+ * tier of the legacy SDM only. */
+static int legacy_sdm(const lsx_pcmdsd_profile *p)
+{
+  return p && !p->resonator && !p->sdm12 && !p->sdm10 && !p->sdm7 &&
+         !p->sdm256_r5 && !p->sdm1024;
+}
+
+static int tier_name(const char *name)
+{
+  static const char *names[]={"scalar","sse2","avx1","avx2","avx512"};
+  unsigned i;
+  for (i=0;i<sizeof(names)/sizeof(*names);++i)
+    if (!strcmp(name,names[i])) return 1;
+  return 0;
+}
+
 static void test_real_context_selection(void)
 {
   static const unsigned rates[]={2822400u,5644800u,11289600u,
                                   22579200u,45158400u};
-  unsigned i;
+  unsigned i,legacy=0,dedicated=0;
   lsx_pcmdsd *p=NULL,*forced=NULL;
   const lsx_dsd_kernel *expected=NULL;
   override("SOX_DSD_KERNEL_SDM",NULL);
@@ -266,6 +284,24 @@ static void test_real_context_selection(void)
     VERIFY(lsx_dsd_kernel_select_sdm_rate(NULL,rates[i],&expected)==0);
     VERIFY(lsx_pcmdsd_candidate_create(88200,rates[i],.5,0,NULL,
              profile->bounds,&p)==SOX_DSD_OK && p);
+    if (!legacy_sdm(profile)) {
+      /* Dedicated modulator: it names its own backend, never an SDM kernel
+       * tier, and the SDM tier override leaves it unchanged. */
+      const char *name=lsx_pcmdsd_kernel_name(p);
+      VERIFY(name && !tier_name(name));
+      VERIFY(!profile->resonator || !strcmp(name,"resonator"));
+      VERIFY(!profile->sdm256_r5 || !strncmp(name,"sdm256-r5-",10));
+      override("SOX_DSD_KERNEL_SDM","scalar");
+      VERIFY(lsx_pcmdsd_candidate_create(88200,rates[i],.5,0,NULL,
+               profile->bounds,&forced)==SOX_DSD_OK && forced);
+      VERIFY(!strcmp(lsx_pcmdsd_kernel_name(forced),name));
+      lsx_pcmdsd_destroy(forced);forced=NULL;
+      override("SOX_DSD_KERNEL_SDM",NULL);
+      lsx_pcmdsd_destroy(p);p=NULL;
+      ++dedicated;
+      continue;
+    }
+    ++legacy;
     VERIFY(!strcmp(lsx_pcmdsd_kernel_name(p),expected->name));
     /* The named override must remain authoritative on an AUTO context. */
     override("LSX_DSD_SDM_KERNEL","invalid-old-hook");
@@ -282,7 +318,9 @@ static void test_real_context_selection(void)
     override("LSX_DSD_SDM_KERNEL",NULL);
     lsx_pcmdsd_destroy(p);p=NULL;
   }
-  puts("PASS real PCM-to-DSD contexts: 5 rates, forced precedence, snapshots");
+  VERIFY(legacy>=1); /* the legacy-SDM checks must not all be skipped */
+  printf("PASS real PCM-to-DSD contexts: %u legacy-SDM rates (forced precedence, snapshots), "
+         "%u dedicated-modulator rates\n",legacy,dedicated);
 }
 
 int main(void)

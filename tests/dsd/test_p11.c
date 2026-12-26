@@ -133,6 +133,15 @@ static void set_override(const char *name,const char *value)
 #endif
 }
 
+/* Profiles with a dedicated modulator (switched resonator, R5, SDM-7/10/12,
+ * SDM-1024) do not run the SDM kernel tiers; SOX_DSD_KERNEL_SDM selects the
+ * tier of the legacy SDM only. */
+static int legacy_sdm(const lsx_pcmdsd_profile *p)
+{
+  return p && !p->resonator && !p->sdm12 && !p->sdm10 && !p->sdm7 &&
+         !p->sdm256_r5 && !p->sdm1024;
+}
+
 static void test_context_overrides(void)
 {
   static const char *tiers[]={"scalar","sse2","avx1","avx2"};
@@ -142,10 +151,17 @@ static void test_context_overrides(void)
   sox_dsd_decoder_t *dec=NULL;
   sox_dsd_decode_options_t opt;
   const lsx_dsd_kernel *kernel=NULL;
-  /* 2.0.0: DSD64/128 encode with the scalar resonator, so SDM tier forcing
-   * is exercised at DSD256, the lowest clock still on the legacy SDM. */
-  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(11289600);
-  CHECK(profile!=NULL,"P10 profile available for P11 context tests");
+  /* 2.0.0: DSD64/128 encode with the scalar resonator, and (AM7) DSD256 with
+   * the R5 modulator. SDM tier forcing is exercised at the lowest clock whose
+   * default profile still runs the legacy SDM (DSD512 when this was written). */
+  static const uint32_t clocks[]={2822400u,5644800u,11289600u,22579200u,45158400u};
+  const lsx_pcmdsd_profile *profile=NULL;
+  uint32_t sdm_hz=0;
+  for(i=0;i<sizeof(clocks)/sizeof(*clocks) && !sdm_hz;++i)
+    if(legacy_sdm(lsx_pcmdsd_profile_find(clocks[i]))) {
+      sdm_hz=clocks[i];profile=lsx_pcmdsd_profile_find(sdm_hz);
+    }
+  CHECK(profile!=NULL,"a default encoder profile on the legacy SDM for P11 context tests");
   set_override("LSX_DSD_FIR_KERNEL","avx2");
   set_override("LSX_DSD_SDM_KERNEL","avx2");
   for(i=0;i<sizeof(tiers)/sizeof(*tiers);++i) {
@@ -158,7 +174,7 @@ static void test_context_overrides(void)
               &fir_second)==SOX_DSD_OK,"documented FIR force creates context");
     CHECK(!strcmp(lsx_dsd_reconstruction_kernel_name(fir_second),tier),
           "documented FIR force selects requested implementation");
-    CHECK(lsx_pcmdsd_candidate_create(88200,11289600,.5,0,NULL,
+    CHECK(lsx_pcmdsd_candidate_create(88200,sdm_hz,.5,0,NULL,
               profile->bounds,&sdm_second)==SOX_DSD_OK,
           "documented SDM force creates candidate context");
     CHECK(!strcmp(lsx_pcmdsd_kernel_name(sdm_second),tier),
@@ -180,7 +196,7 @@ static void test_context_overrides(void)
             &fir_second)==SOX_DSD_UNSUPPORTED && !fir_second,
         "unknown documented FIR override fails at creation");
   set_override("SOX_DSD_KERNEL_SDM","unknown-p11-sdm");
-  CHECK(lsx_pcmdsd_candidate_create(88200,11289600,.5,0,NULL,
+  CHECK(lsx_pcmdsd_candidate_create(88200,sdm_hz,.5,0,NULL,
             profile->bounds,&sdm_second)==SOX_DSD_BAD_ARGUMENT && !sdm_second,
         "unknown documented SDM override fails at creation");
   set_override("SOX_DSD_KERNEL_FIR","avx2-fma");
@@ -188,7 +204,7 @@ static void test_context_overrides(void)
             &fir_second)==SOX_DSD_UNSUPPORTED && !fir_second,
         "unsupported documented FIR override fails without substitution");
   set_override("SOX_DSD_KERNEL_SDM","avx2-fma");
-  CHECK(lsx_pcmdsd_candidate_create(88200,11289600,.5,0,NULL,
+  CHECK(lsx_pcmdsd_candidate_create(88200,sdm_hz,.5,0,NULL,
             profile->bounds,&sdm_second)==SOX_DSD_UNSUPPORTED && !sdm_second,
         "unsupported documented SDM override fails without substitution");
   CHECK(!strcmp(lsx_dsd_reconstruction_kernel_name(fir_first),"scalar") &&
@@ -251,7 +267,7 @@ static void test_context_overrides(void)
             &fir_second)==SOX_DSD_OK &&
         !strcmp(lsx_dsd_reconstruction_kernel_name(fir_second),"scalar"),
         "legacy FIR alias remains a fallback");
-  CHECK(lsx_pcmdsd_candidate_create(88200,11289600,.5,0,NULL,
+  CHECK(lsx_pcmdsd_candidate_create(88200,sdm_hz,.5,0,NULL,
             profile->bounds,&sdm_second)==SOX_DSD_OK &&
         !strcmp(lsx_pcmdsd_kernel_name(sdm_second),"scalar"),
         "legacy SDM alias remains a fallback");
