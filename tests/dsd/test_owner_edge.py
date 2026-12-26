@@ -8,8 +8,10 @@ import subprocess
 import tempfile
 
 
-def raw64(exe, src, dst, path, precision, rate=48000):
+def raw64(exe, src, dst, path, precision, rate=48000, buffer=None):
     command = [exe, "-D"]
+    if buffer is not None:
+        command += ["--buffer", str(buffer)]
     if precision:
         command += ["--precision", "64"]
     if path != "legacy":
@@ -23,17 +25,21 @@ def raw64(exe, src, dst, path, precision, rate=48000):
     subprocess.run(command, check=True, timeout=60, capture_output=True)
     wav = dst.read_bytes()
     assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE"
+    assert struct.unpack_from("<I", wav, 4)[0] == len(wav) - 8
     pos = 12
-    data = None
+    data, fact = None, None
     while pos + 8 <= len(wav):
         tag, size = struct.unpack_from("<4sI", wav, pos)
         pos += 8
         assert pos + size <= len(wav)
+        if tag == b"fact":
+            assert size >= 4
+            fact = struct.unpack_from("<I", wav, pos)[0]
         if tag == b"data":
+            assert size == len(wav) - pos
             data = wav[pos:pos + size]
-            break
         pos += size + (size & 1)
-    assert data is not None
+    assert pos == len(wav) and data is not None and fact == len(data) // 16
     if len(data) % 16:
         raise AssertionError("unaligned stereo output")
     return tuple(v[0] for v in struct.iter_unpack("<d", data))
