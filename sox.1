@@ -1521,7 +1521,8 @@ selects the older SDM-8 effect, distinct from the v3 composite.
 SDM-12 uses unity SACD gain (PCM full scale maps to native 0.5), with
 interpolation overs clipped at +/\-0.5 by default. The v3 DSD64/128 profiles also use unity gain and a +/\-0.5 ceiling.
 Both precision routes accept these selectors; binary64 encoding remains
-available at DSD64/128/256/1024 (R5 only at DSD256; SDM1024 only at DSD1024).
+available at DSD64/128/256/512/1024 (R5 only at DSD256; v2 at DSD512; SDM1024
+only at DSD1024).
 .B \-\-dsd\-clip error
 refuses overs; headroom controls apply before modulation. The explicit
 .B pcmdsd \-\-reference auto|pcm|dsd
@@ -1584,8 +1585,9 @@ refuses WAV and FLAC fed by a pipe or named FIFO, and WAV with an unknown
 sample length even from a regular file.  Standard input redirected from
 a seekable regular WAV or FLAC file is eligible; a regular FLAC source
 may omit its declared sample count.  Binary64 encoding supports DSD64,
-DSD128 and the R5 DSD256 default, but not DSD512 or DSD1024. Binary64
-transcoding from DSD64 or DSD128 to a supported encoder can read DSF or uncompressed DSDIFF from a pipe; this does not
+DSD128, the R5 DSD256 default, the v2 DSD512 profile and the SDM1024
+DSD1024 profile. Binary64
+transcoding from any DSD64 to DSD1024 source to a supported encoder can read DSF or uncompressed DSDIFF from a pipe; this does not
 relax the separate WAV/FLAC source restrictions.  Ineligible binary64
 graphs and sources fail instead of silently falling back to integer PCM.
 .TP
@@ -1616,7 +1618,7 @@ file is removed.  The ordinary integer-PCM graph boundary retains the
 standard SoX saturation behavior.  In warning mode, the certified DSD64 and
 DSD128 mastering modulators, the DSD256 R5 default and the DSD64 SDM-12 profile use unity gain (0 dB default headroom) and a
 0.5 native input warning/clip ceiling, reflecting the owner-approved
-certified input envelope or owner qualification.  DSD512, DSD1024 and DSD256 v1 replay retain the default
+certified input envelope or owner qualification.  DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain the default
 0.9 linear gain (a 0.91515 dB cut) and the 0.45 warning/clip ceiling.
 Native clipped samples are counted and warned about.  In
 .B error

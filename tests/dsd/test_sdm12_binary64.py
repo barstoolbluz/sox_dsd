@@ -49,11 +49,13 @@ def main():
             assert p['policy']['sdm12_workers_requested']==3, p
         for selector,rate in [('sdm12','dsd128'),('sdm8','dsd256'),('legacy','dsd64'),('experimental','dsd64')]:
             plan(selector,rate,ok=False)
-        # DSD512 native64 refusal remains in force. Plan may be printed
-        # even on refusal, so test the actual command and output absence.
-        for rate in ('dsd512',):
-            run(src,'-r',rate,d/'refused.dsf',ok=False)
-            assert not (d/'refused.dsf').exists()
+        # Owner 2026-12-24: the binary64 encoder gate no longer omits DSD512;
+        # the default DSD512 modulator now runs on the native binary64 route.
+        p512=plan(None,'dsd512')
+        assert p512['encoder']['id']=='encode.mastering.v2.dsd512' and \
+            p512['precision']['actual_route']=='native-binary64-encode', p512
+        run(src,'-r','dsd512',d/'dsd512.dsf')
+        assert (d/'dsd512.dsf').stat().st_size > 0
         run('--encode','encode.mastering.v1.dsd256',src,'-r','dsd256',d/'refused.dsf',ok=False)
         assert not (d/'refused.dsf').exists()
         r5=plan('mastering','dsd256')

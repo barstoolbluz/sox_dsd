@@ -9,9 +9,13 @@ The exact v1 selector remains replayable with legacy precision, 0.9 default gain
 
 R5 uses unity SACD gain, warn clipping at +/-0.5 and strict admission at exactly
 +/-0.5. Fixed headroom overrides default gain; auto headroom measures the
-interpolated peak and targets 0.5. DSD512/1024 level policy remains unchanged;
-those rates still cannot use the binary64 composite encoder. Binary64 decoding
-remains limited to DSD64/128. `sdm8` still selects the v3 DSD64/128 profiles.
+interpolated peak and targets 0.5. The DSD512 and legacy-precision DSD1024
+level policy remains unchanged. When R5 was integrated, this note also said that
+DSD512/1024 could not use the binary64 composite encoder and that binary64
+decoding was limited to DSD64/128. Current state: binary64 DSD1024 encoding uses
+SDM1024 only; the binary64 gate change of 2026-12-24 added binary64 encoding at
+DSD512 (v2 only) and binary64 decoding at DSD256, DSD512 and DSD1024. `sdm8`
+still selects the v3 DSD64/128 profiles.
 
 The original `fixed-gain.c` and leader JSON are retained without edits in
 `src/sdm256/`. Two namespaced objects compile with strict binary64 semantics.

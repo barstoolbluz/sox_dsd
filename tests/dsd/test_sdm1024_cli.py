@@ -126,7 +126,10 @@ def main():
         _,r,b=run('--precision','64','--headroom','3');check(r);assert b!=ref
         assert all(abs(row['headroom_applied_db']-3)<1e-10 for row in r['processing']['encoder'])
         for flags in [('--encode','sdm1024'),('--precision','32','--encode','sdm1024'),('--precision','64','--encode','encode.mastering.v2.dsd1024'),('--precision','64','--encode','sdm1024-clipped-cubic')]:run(*flags,ok=False)
-        run('--precision','64',rate='dsd512',ok=False);run('--precision','64','--encode','sdm1024',rate='dsd256',ok=False)
+        # Owner 2026-12-24: binary64 DSD512 encoding runs (CLANS-7 v2); SDM-8 stays DSD1024-only.
+        _,r512,_=run('--precision','64',rate='dsd512')
+        assert all(row['profile_id']=='encode.mastering.v2.dsd512' for row in r512['processing']['encoder']),r512
+        run('--precision','64','--encode','sdm1024',rate='dsd256',ok=False)
         run('--precision','64',backend='invalid',ok=False)
         # Legacy routes must stay byte-identical to their pre-integration baseline.
         for precision in ((),('--precision','32')):

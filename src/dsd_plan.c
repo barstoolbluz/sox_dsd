@@ -13,6 +13,15 @@
 #include <math.h>
 #include <stdarg.h>
 
+/* Binary64 DSD decode is available at every native rate that has a
+ * reconstruction front end (DSD64..DSD1024). The former DSD64/DSD128-only
+ * limit dated from before the DSD256/512/1024 encoders were rebuilt. */
+static int f64_decode_rate(double rate)
+{
+  return rate > 0. && rate <= 4294967295. && (double)(uint32_t)rate == rate &&
+      lsx_dsd_frontend_profile_find((uint32_t)rate, LSX_DSD_PROFILE_MASTERING) != NULL;
+}
+
 static int fail(char *dst, size_t n, char const *fmt, ...)
 {
   va_list ap;
@@ -1161,8 +1170,8 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
     why="binary64 supports at most one decoder and one composite encoder";
   else if ((p->input_decode_count || p->graph_decode_count) &&
       spec->inputs[0].encoding==SOX_ENCODING_DSD &&
-      p->inputs[0].native_rate!=2822400. && p->inputs[0].native_rate!=5644800.)
-    why="binary64 DSD decoder qualified only at DSD64 and DSD128";
+      !f64_decode_rate(p->inputs[0].native_rate))
+    why="binary64 DSD decoder has no reconstruction front end at this rate";
   else if (spec->inputs[0].encoding!=SOX_ENCODING_DSD &&
       !spec->inputs[0].pcm64_reader_eligible)
     why=spec->inputs[0].pcm64_source_kind?spec->inputs[0].pcm64_source_kind:
@@ -1182,8 +1191,8 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
     why="binary64 graph cannot terminate in DoP transport";
   else if (p->encode_count && p->native_output_hz!=2822400u &&
       p->native_output_hz!=5644800u && p->native_output_hz!=11289600u &&
-      p->native_output_hz!=45158400u)
-    why="binary64 composite encoder is available only at DSD64, DSD128, DSD256 and DSD1024 SDM-8";
+      p->native_output_hz!=22579200u && p->native_output_hz!=45158400u)
+    why="binary64 composite encoder is available only at DSD64, DSD128, DSD256, DSD512 and DSD1024 SDM-8";
   else if (p->encode_count && p->native_output_hz==45158400u &&
       !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
     why="binary64 DSD1024 requires an SDM-8 controller; the legacy profile is available at precision 32";
@@ -1267,8 +1276,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         spec->inputs[0].encoding==SOX_ENCODING_DSD &&
         (p->input_decode_count+p->graph_decode_count)==1 &&
         !p->encode_count &&
-        (p->inputs[0].native_rate==2822400. ||
-         p->inputs[0].native_rate==5644800.);
+        f64_decode_rate(p->inputs[0].native_rate);
     int pcm_to_dsd=spec->input_count==1 &&
         spec->inputs[0].encoding!=SOX_ENCODING_DSD &&
         !p->input_decode_count && !p->graph_decode_count &&
@@ -1281,8 +1289,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         (p->input_decode_count+p->graph_decode_count)==1 &&
         p->encode_count==1 && p->output_domain==LSX_DSD_NATIVE &&
         spec->output_native64_dsd_capable &&
-        (p->inputs[0].native_rate==2822400. ||
-         p->inputs[0].native_rate==5644800.) &&
+        f64_decode_rate(p->inputs[0].native_rate) &&
         p->decoder_id && strcmp(p->decoder_id,"decode.legacy.generic") &&
         p->encoder_id &&
         lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));

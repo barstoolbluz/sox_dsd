@@ -124,7 +124,8 @@ double lsx_pcmdsd_profile_clip_ceiling(const lsx_pcmdsd_profile *profile)
 
 int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *p)
 {return lsx_pcmdsd_profile_selectable(p) &&
-    (p->native_hz==2822400u || p->native_hz==5644800u || p->sdm256_r5 || p->sdm1024);}
+    (p->native_hz==2822400u || p->native_hz==5644800u || p->sdm256_r5 || p->sdm1024 ||
+     (p->native_hz==22579200u && !strcmp(p->id,LSX_DSD_V2_DSD512_ID)));}
 
 struct lsx_pcmdsd {
   const lsx_pcmdsd_profile *profile;

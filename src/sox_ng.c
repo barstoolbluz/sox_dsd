@@ -4091,7 +4091,7 @@ static int dsd_run_native_pcm(void)
     info.size=sizeof(info);info.version=1;
     if (sox_dsd_get_stream_info(source,&info)!=SOX_DSD_OK ||
         !lsx_dsd_integer_rate(source->signal.rate,&native_hz) ||
-        (native_hz!=2822400 && native_hz!=5644800) ||
+        !lsx_dsd_frontend_profile_find(native_hz,LSX_DSD_PROFILE_MASTERING) ||
         info.native_hz!=native_hz || info.channels!=source->signal.channels ||
         !lsx_dsd_integer_rate(plan->output_rate,&input_format.rate_hz)) {
       lsx_fail("native PCM64: actual native DSD handler, clock or metadata is unsupported");
@@ -5326,7 +5326,7 @@ static int dsd_run_native_transcode(void)
       sox_dsd_get_stream_info(source,&info)!=SOX_DSD_OK ||
       !lsx_dsd_integer_rate(source->signal.rate,&in_hz) ||
       info.native_hz!=in_hz || info.channels!=source->signal.channels ||
-      (in_hz!=2822400u && in_hz!=5644800u) ||
+      !lsx_dsd_frontend_profile_find(in_hz,LSX_DSD_PROFILE_MASTERING) ||
       !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(out_hz,plan->encoder_id)) ||
       !source->signal.channels || source->signal.channels>64 ||
       plan->input_count!=1 ||

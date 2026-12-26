@@ -3722,7 +3722,9 @@ native DSD bit clock.  The default,
 .BR mastering ,
 uses the certified mastering v3 switched-resonator encoder at DSD64 and
 DSD128, the owner-qualified mastering v4 R5 encoder at DSD256,
-and the available mastering v2 CLANS-7 encoder at DSD512 and DSD1024.
+and the available mastering v2 CLANS-7 encoder at DSD512 and DSD1024; with
+.BR "\-\-precision 64" ,
+DSD1024 uses the SDM1024 (SDM-8) profile instead.
 The DSD512/1024 modulators and the DSD256 v1 replay profile remain usable, but the stability evidence
 for their former front end has not yet been retested with the 1.1.2 front
 end. Their encoder availability flag is not a 1.1.2 stability certificate.
@@ -3758,7 +3760,8 @@ selects the development-selectable R13 SDM-7 at DSD64 only with unity
 SACD gain, a 0.5 ceiling and fatal kernel errors.
 Unsupported combinations fail. The retired legacy and experimental
 composite selectors are not accepted; use low-level sdm or dither.
-Both precision modes select the same profile at supported rates.
+Both precision modes select the same profile at supported rates, except
+DSD1024, where binary64 selects the SDM1024 profile.
 SDM-12 uses unity SACD gain and a 0.5 ceiling.
 .B --sdm12-workers
 requests 0 to 3 workers per channel (default 3); a shortfall warns once

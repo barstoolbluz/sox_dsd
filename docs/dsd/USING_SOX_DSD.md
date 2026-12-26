@@ -233,8 +233,8 @@ sox --encode encode.mastering.v3.dsd128 source.wav -r dsd128 output.dsf
 
 For encoding, `--encode default` and `--encode mastering` select the certified mastering-v3
 switched-resonator modulator for DSD64/128, mastering-v4 R5 for DSD256 and
-mastering-v2 CLANS-7 for DSD512/1024 in legacy precision. With `--precision 64`,
-DSD1024 selects the development SDM-8 `sdm1024` instead. The DSD256 R5 profile is qualified
+mastering-v2 CLANS-7 for DSD512 (both precisions) and DSD1024 in legacy precision.
+With `--precision 64`, DSD1024 selects the development SDM-8 `sdm1024` instead. The DSD256 R5 profile is qualified
 by owner decision at both precisions. `--encode encode.mastering.v1.dsd256`
 retains the old profile for exact-ID replay at default precision only
 (`qualified: false`); it retains the old gain, guards and warning. The
@@ -266,8 +266,10 @@ This development candidate is pending production qualification. It uses
 unity SACD gain and rejects interpolated native amplitudes above 0.5,
 including in warn mode; it never silently clips or recovers a failed state.
 Explicit fixed or measured headroom remains available. Auto and 32-bit PCM
-precision retain the incumbent profile. DSD512 binary64 encoding remains
-unavailable on this baseline. See [qualification](SDM1024_INTEGRATION.md).
+precision retain the incumbent profile. With `--precision 64`, DSD512 encodes
+with mastering-v2 CLANS-7 on the native binary64 route (owner directive,
+2026-12-24); its stability with the 1.1.2 front end has not yet been retested.
+See [qualification](SDM1024_INTEGRATION.md).
 
 ### Explicit SDM-10 DSD64 encoder
 
@@ -318,7 +320,9 @@ without boosting. Strict clipping and state/search errors fail the job.
 The default DSD64/128/256 profiles also use unity gain and a 0.5 ceiling;
 DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain 0.9 gain and a 0.45 ceiling in warn mode.
 Both precision modes support SDM-12. Native binary64 encoding is available
-at DSD64/128/256/1024 (R5 only at DSD256, SDM-8 only at DSD1024); binary64 decoding remains limited to DSD64/128.
+at DSD64/128/256/512/1024 (R5 only at DSD256, CLANS-7 v2 at DSD512, SDM-8 only at DSD1024);
+binary64 decoding and transcoding are available at every rate with a reconstruction
+front end, DSD64 to DSD1024 (owner directive, 2026-12-24).
 `pcmdsd --reference auto|pcm|dsd` sets the native amplitude per PCM unit:
 `auto` uses the planned reference (0.5 for PCM-origin input), `pcm` forces
 0.5, and `dsd` forces 1.0. SDM-12 retains its ±0.5 envelope in all cases.

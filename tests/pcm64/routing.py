@@ -260,10 +260,13 @@ def main():
             dsf_at_rate(dsd,dsd128,2822400,5644800)
             dsf_at_rate(high_fixture/'p18-22579200-dsf-1-2-17.dsf',
                         dsd256,22579200,11289600)
+            # Owner 2026-12-24: the DSD64/128-only binary64 decoder gate was a
+            # stale limit (rebuilt DSD256/512/1024 delivered); every rate with a
+            # reconstruction front end now takes the native binary64 route.
             rate_cases=[('64',dsd,True),('128',dsd128,True),
-                        ('256',dsd256,False),
-                        ('512',high_fixture/'p18-22579200-dsf-1-2-17.dsf',False),
-                        ('1024',high_fixture/'p18-45158400-dsf-1-1-1.dsf',False)]
+                        ('256',dsd256,True),
+                        ('512',high_fixture/'p18-22579200-dsf-1-2-17.dsf',True),
+                        ('1024',high_fixture/'p18-45158400-dsf-1-1-1.dsf',True)]
             for label,src,eligible in rate_cases:
                 p=plan('dsd-input-clock-'+label,
                        ['--precision','64','-D',src,'-b','24',output],
@@ -275,7 +278,7 @@ def main():
                     check(not p['precision']['refused'] and
                           p['precision']['actual_route']=='native-binary64-pcm' and
                           p['precision']['binary64_pcm_processing'] is True,
-                          'qualified DSD64/128 must acquire Phase05B runner: '+label)
+                          'qualified DSD decoder must acquire Phase05B runner: '+label)
                 elif eligible:
                     # The decoder remains a qualified graph shape, but this
                     # build explicitly lacks native F64 arithmetic.  Verify
