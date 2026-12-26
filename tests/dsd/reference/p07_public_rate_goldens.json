@@ -1,14 +1,16 @@
 {
   "schema": "sox.dsd.p07.public-rate-golden.v1",
   "basis": "P06-hotfix compiled binary; identical source WAV and flags for P06-hotfix and P07",
+  "rebaseline_1_1_4": "SoX DSD 1.1.4 extends the public rate effect at both ends with the windowed double-double predictor. The output changes only near the start and the end (at most 17.5 ms from the end for 88200 to 44100 Hz, otherwise at most 6.2 ms) by at most 48866 LSB (-92.9 dBFS); the number of samples is unchanged. sox_dsd_1_1_3_sha256 keeps the earlier hash.",
   "cases": [
     {
       "name": "88to48",
       "input": "pcm_sine_88200.wav",
       "output_hz": 48000,
       "public_rate_options": [],
-      "control_sha256": "b9ff944a2f5d082133cfc78c575daaf0525b7de91a805a9ec611c037c2db69f1",
-      "candidate_sha256": "b9ff944a2f5d082133cfc78c575daaf0525b7de91a805a9ec611c037c2db69f1",
+      "control_sha256": "1c29701ff76cc04b81a097a42840cf592641888392661598207637998a0196cf",
+      "candidate_sha256": "1c29701ff76cc04b81a097a42840cf592641888392661598207637998a0196cf",
+      "sox_dsd_1_1_3_sha256": "b9ff944a2f5d082133cfc78c575daaf0525b7de91a805a9ec611c037c2db69f1",
       "pcm_bytes": 8916,
       "equivalent": true
     },
@@ -17,8 +19,9 @@
       "input": "pcm_sine_88200.wav",
       "output_hz": 44100,
       "public_rate_options": [],
-      "control_sha256": "b432014186f416d3a0ff3d0178dd3e50cb67f2f827deeb2df688f93ecb24fbd7",
-      "candidate_sha256": "b432014186f416d3a0ff3d0178dd3e50cb67f2f827deeb2df688f93ecb24fbd7",
+      "control_sha256": "f2457e1ccde7dfbf96b9d8c980906cd7034cdd88256e954cfed92f482adbda44",
+      "candidate_sha256": "f2457e1ccde7dfbf96b9d8c980906cd7034cdd88256e954cfed92f482adbda44",
+      "sox_dsd_1_1_3_sha256": "b432014186f416d3a0ff3d0178dd3e50cb67f2f827deeb2df688f93ecb24fbd7",
       "pcm_bytes": 8192,
       "equivalent": true
     },
@@ -27,8 +30,9 @@
       "input": "pcm_sine_88200.wav",
       "output_hz": 192000,
       "public_rate_options": [],
-      "control_sha256": "0a333caa4dfec1904f0a905f67e72ad2f3f390a512e177c659eb23fcb7899626",
-      "candidate_sha256": "0a333caa4dfec1904f0a905f67e72ad2f3f390a512e177c659eb23fcb7899626",
+      "control_sha256": "18933914bf7ce8fe8309d4f8348576e1dbe736784a4070d4a6c5760c86eace9a",
+      "candidate_sha256": "18933914bf7ce8fe8309d4f8348576e1dbe736784a4070d4a6c5760c86eace9a",
+      "sox_dsd_1_1_3_sha256": "0a333caa4dfec1904f0a905f67e72ad2f3f390a512e177c659eb23fcb7899626",
       "pcm_bytes": 35664,
       "equivalent": true
     },
@@ -37,8 +41,9 @@
       "input": "pcm_sine_352800.wav",
       "output_hz": 96000,
       "public_rate_options": [],
-      "control_sha256": "be1d4592271d79c2313a19d0cfd46f6fa85aa8cfc2ca4397780944962e2a3fd2",
-      "candidate_sha256": "be1d4592271d79c2313a19d0cfd46f6fa85aa8cfc2ca4397780944962e2a3fd2",
+      "control_sha256": "e86025eca61aa63ab9aa4f2625c10f80172e3685f3acd3d7278dda419551772b",
+      "candidate_sha256": "e86025eca61aa63ab9aa4f2625c10f80172e3685f3acd3d7278dda419551772b",
+      "sox_dsd_1_1_3_sha256": "be1d4592271d79c2313a19d0cfd46f6fa85aa8cfc2ca4397780944962e2a3fd2",
       "pcm_bytes": 4460,
       "equivalent": true
     },
@@ -47,8 +52,9 @@
       "input": "pcm_sine_352800.wav",
       "output_hz": 705600,
       "public_rate_options": [],
-      "control_sha256": "1d1f3040ed9b003d66c9e4b5cc35628bec8bcb74cf0e1bdab203d0537f26d2b4",
-      "candidate_sha256": "1d1f3040ed9b003d66c9e4b5cc35628bec8bcb74cf0e1bdab203d0537f26d2b4",
+      "control_sha256": "e57d57c33a15e43abec4cfac2a1f675a42af196d8fab4c1c8f4e3a1a505f6e38",
+      "candidate_sha256": "e57d57c33a15e43abec4cfac2a1f675a42af196d8fab4c1c8f4e3a1a505f6e38",
+      "sox_dsd_1_1_3_sha256": "1d1f3040ed9b003d66c9e4b5cc35628bec8bcb74cf0e1bdab203d0537f26d2b4",
       "pcm_bytes": 32768,
       "equivalent": true
     },
@@ -57,8 +63,9 @@
       "input": "pcm_sine_705600.wav",
       "output_hz": 48000,
       "public_rate_options": [],
-      "control_sha256": "d343be00447af5b6858800017bf63b0c9f424481f0f35765866cd9b35808d8da",
-      "candidate_sha256": "d343be00447af5b6858800017bf63b0c9f424481f0f35765866cd9b35808d8da",
+      "control_sha256": "078b5f9e663d2ddb4f1a1fe7c765af96cf2bb0469b2e5ff071ee02ff2171ca8a",
+      "candidate_sha256": "078b5f9e663d2ddb4f1a1fe7c765af96cf2bb0469b2e5ff071ee02ff2171ca8a",
+      "sox_dsd_1_1_3_sha256": "d343be00447af5b6858800017bf63b0c9f424481f0f35765866cd9b35808d8da",
       "pcm_bytes": 1116,
       "equivalent": true
     },
@@ -67,8 +74,9 @@
       "input": "pcm_sine_705600.wav",
       "output_hz": 384000,
       "public_rate_options": [],
-      "control_sha256": "77fc97e48f2f174e07fa32cc5410f841b3b668f06ed0633b027579cd916dfda6",
-      "candidate_sha256": "77fc97e48f2f174e07fa32cc5410f841b3b668f06ed0633b027579cd916dfda6",
+      "control_sha256": "231f64b96fe093c8d1d71c43da66eee9ecb8c7046d00d222c3b1357c4de33940",
+      "candidate_sha256": "231f64b96fe093c8d1d71c43da66eee9ecb8c7046d00d222c3b1357c4de33940",
+      "sox_dsd_1_1_3_sha256": "77fc97e48f2f174e07fa32cc5410f841b3b668f06ed0633b027579cd916dfda6",
       "pcm_bytes": 8916,
       "equivalent": true
     },
@@ -83,8 +91,9 @@
         "-R",
         "180"
       ],
-      "control_sha256": "fad80ff2cf57e04dafb4d3d9d30416f1c840a946e801099e98aefc0ba8621c3a",
-      "candidate_sha256": "fad80ff2cf57e04dafb4d3d9d30416f1c840a946e801099e98aefc0ba8621c3a",
+      "control_sha256": "bbf482ad86d40b443884371f2ab68eccc96405f6fc0a1bdd75cb88acea9b3c3a",
+      "candidate_sha256": "bbf482ad86d40b443884371f2ab68eccc96405f6fc0a1bdd75cb88acea9b3c3a",
+      "sox_dsd_1_1_3_sha256": "fad80ff2cf57e04dafb4d3d9d30416f1c840a946e801099e98aefc0ba8621c3a",
       "pcm_bytes": 8916,
       "equivalent": true
     },
@@ -99,8 +108,9 @@
         "-R",
         "180"
       ],
-      "control_sha256": "f4e2435e63bdb99a5d8baba8330dc7e4583cd013510fcb1a95cb6c82391212be",
-      "candidate_sha256": "f4e2435e63bdb99a5d8baba8330dc7e4583cd013510fcb1a95cb6c82391212be",
+      "control_sha256": "0f0337006cd6b127d701a9bd513688b1a0e1375cdc42eb9d025d0e4a3960d60d",
+      "candidate_sha256": "0f0337006cd6b127d701a9bd513688b1a0e1375cdc42eb9d025d0e4a3960d60d",
+      "sox_dsd_1_1_3_sha256": "f4e2435e63bdb99a5d8baba8330dc7e4583cd013510fcb1a95cb6c82391212be",
       "pcm_bytes": 1116,
       "equivalent": true
     }

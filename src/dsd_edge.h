@@ -31,7 +31,7 @@
  * LSX_DSD_EDGE_START), out[1] the one after it, and so on.
  * Return 1 on success. Return 0 if the history is too short or no
  * prediction passes validation (every value finite and within
- * +/-LSX_DSD_EDGE_BOUND, mean square at most
+ * +/-LSX_DSD_EDGE_BOUND (PCM: +/-LSX_DSD_EDGE_BOUND_PCM), mean square at most
  * LSX_DSD_EDGE_ENERGY times the history's mean square); the caller then keeps
  * numeric zero. Large values are normal for a bitstream: next to an idle-like
  * limit cycle of the modulator the prediction reached +/-23 (out-of-band
@@ -49,6 +49,7 @@
 #define LSX_DSD_EDGE_ORDER 2048u  /* maximum LPC order */
 #define LSX_DSD_EDGE_MIN 64u      /* minimum history samples for a prediction */
 #define LSX_DSD_EDGE_BOUND 64.0   /* bitstream: reject any value beyond +/-64 */
+#define LSX_DSD_EDGE_BOUND_PCM 8.0 /* PCM: history and prediction within +/-8 */
 #define LSX_DSD_EDGE_ENERGY 4.0   /* ... or a mean square above 4x the history's */
 #define LSX_DSD_EDGE_MAX_HISTORY 262144u /* cap on the history length (samples) */
 
@@ -68,6 +69,15 @@ static inline size_t lsx_dsd_edge_work_doubles(size_t nhist, size_t nout)
  * (bit i is (words[i >> 6] >> (i & 63)) & 1, i = 0 oldest); value 1 -> +1.0,
  * 0 -> -1.0. */
 int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
+    lsx_dsd_edge_side side, double *out, size_t nout, double *work);
+
+/* History of n binary64 samples x[i * stride], i = 0 oldest (PCM, for the
+ * rate effect's edge extension). Order at most LSX_DSD_EDGE_ORDER_PCM;
+ * white floor 1e-10, then 1e-7, 1e-4 (PCM carries its own quantization
+ * floor, and a moderate floor keeps the model well conditioned). */
+#define LSX_DSD_EDGE_ORDER_PCM 512u
+#define LSX_DSD_EDGE_MIN_PCM 3u   /* as the sox_ng rate effect: order >= 1 */
+int lsx_dsd_edge_predict_f64(const double *x, size_t n, size_t stride,
     lsx_dsd_edge_side side, double *out, size_t nout, double *work);
 
 #endif
