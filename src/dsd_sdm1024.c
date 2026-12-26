@@ -38,11 +38,13 @@ int lsx_sdm1024_init(lsx_sdm1024 *p)
         fma=!!(f&LSX_DSD_CPU_FMA), zmm=!!(f&LSX_DSD_CPU_AVX512F);
     int vl=zmm && avx2 && __builtin_cpu_supports("avx512vl");
     /* The compiler can imply AVX2 when enabling AVX-512F. On an unusual
-     * host lacking AVX2, refuse that tier. Exact FMA is only used explicitly. */
+     * host lacking AVX2, refuse that tier. Exact FMA is only used explicitly.
+     * The zmm objects are compiled for AVX-512F only, but GCC emits EVEX.256
+     * VINSERTF32X4 (an AVX-512VL instruction) in them: zmm needs VL too. */
     if (automatic) {
       if (avx) CHOOSE(avx);
       if (avx2) CHOOSE(avx2);
-      if (avx2 && zmm) CHOOSE(zmm);
+      if (avx2 && zmm && vl) CHOOSE(zmm);
       if (vl) CHOOSE(vl);
       return 0;
     }
@@ -50,7 +52,7 @@ int lsx_sdm1024_init(lsx_sdm1024 *p)
     if (!strcmp(force,"avx2") && avx2) {CHOOSE(avx2);return 0;}
     if (!strcmp(force,"fma") && avx2 && fma) {CHOOSE(fma);return 0;}
     if (!strcmp(force,"vl") && vl) {CHOOSE(vl);return 0;}
-    if (!strcmp(force,"zmm") && zmm && avx2) {CHOOSE(zmm);return 0;}
+    if (!strcmp(force,"zmm") && zmm && avx2 && vl) {CHOOSE(zmm);return 0;}
   }
 #endif
 #ifdef SDM1024_NEON

@@ -72,7 +72,9 @@ int main(void)
     const unsigned host = lsx_dsd_features_host();
     simd = (host & need) == need;
 #if defined(HAVE_DSD_AVX512)
-    if (simd && (host & LSX_DSD_CPU_AVX512F)) simd = 2;
+    if (simd && (host & (LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) ==
+        (LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL))
+      simd = 2;
 #endif
   }
 #endif

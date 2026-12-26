@@ -67,6 +67,14 @@ static int caps(void)
   m.leaf7ebx|=(1u<<5); /* advertise AVX2 independently */
   feat=lsx_dsd_features_probe(&p);
   CHECK((feat&LSX_DSD_CPU_AVX2) && !(feat&LSX_DSD_CPU_FMA));
+  /* AVX-512F and AVX2 without AVX512VL (Xeon Phi): GCC emits EVEX.256
+   * VINSERTF32X4 in the AVX-512F object, so the tier must fail closed. */
+  CHECK(!(feat&LSX_DSD_CPU_AVX512VL));
+  CHECK(lsx_dsd_kernel_select_features(LSX_DSD_FIR,"avx512",feat,&k)==-2 && !k);
+  CHECK(lsx_dsd_kernel_select_features(LSX_DSD_SDM,"avx512",feat,&k)==-2 && !k);
+  m.leaf7ebx|=(1u<<31); /* advertise AVX512VL */
+  feat=lsx_dsd_features_probe(&p);
+  CHECK(feat&LSX_DSD_CPU_AVX512VL);
 #if defined(HAVE_DSD_AVX512)
   CHECK(!lsx_dsd_kernel_select_features(LSX_DSD_FIR,"avx512",feat,&k));
   CHECK(k==&lsx_dsd_kernel_avx512);
@@ -81,10 +89,18 @@ static int caps(void)
     feat=lsx_dsd_features_probe(&p);
     CHECK(!!(feat&LSX_DSD_CPU_AVX512F)==
       (b!=1 && b!=2 && b!=5 && b!=6 && b!=7));
+    /* VL (advertised here) follows F: same ZMM/opmask state. */
+    CHECK(!!(feat&LSX_DSD_CPU_AVX512VL)==!!(feat&LSX_DSD_CPU_AVX512F));
   }
   m.xcr0=0xe6;
   m.leaf7ebx=0;
   CHECK(!(lsx_dsd_features_probe(&p)&LSX_DSD_CPU_AVX512F));
+  m.leaf7ebx=(1u<<31)|(1u<<5); /* VL without F is not reported */
+  CHECK(!(lsx_dsd_features_probe(&p)&(LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL)));
+  m.leaf7ebx=(1u<<31)|(1u<<16)|(1u<<5);
+  m.xcr0=0x6; /* VL needs the ZMM/opmask OS state as F does */
+  CHECK(!(lsx_dsd_features_probe(&p)&(LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL)));
+  m.xcr0=0xe6;
   m.leaf7ebx=(1u<<16)|(1u<<5);
   m.maxleaf=1;
   CHECK(!(lsx_dsd_features_probe(&p)&LSX_DSD_CPU_AVX512F));
@@ -264,9 +280,9 @@ int main(void)
   r=lsx_dsd_kernel_select(LSX_DSD_FIR,"avx512",&k);
   if (r == -2 &&
       (lsx_dsd_features_host() & (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-          LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F)) !=
+          LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) !=
           (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-           LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F)) {
+           LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) {
     puts("P13 SKIP: AVX-512F executable tier unavailable on this host (mock CPUID PASS)");
     return 0;
   }

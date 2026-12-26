@@ -29,7 +29,7 @@ static uint32_t rnd(void)
 static const lsx_dsd_kernel *tiers[5];
 static unsigned tier_count;
 static unsigned complete_features = LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-    LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_FMA;
+    LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL | LSX_DSD_CPU_FMA;
 
 static void check_policy(void)
 {
@@ -39,7 +39,7 @@ static void check_policy(void)
                              22579200u,45158400u};
   const char * requested[]={NULL,"","auto"};
   unsigned i,j;
-  for (flags=0; flags<32; ++flags) for (i=0;i<6;++i) {
+  for (flags=0; flags<64; ++flags) for (i=0;i<6;++i) {
     unsigned available=0;
     unsigned f=flags; /* exhaustive including impossible CPUID combinations */
     const lsx_dsd_kernel *expect=NULL;
@@ -54,8 +54,8 @@ static void check_policy(void)
      * to be linked or whichever bogus features the caller claimed. */
 #if defined(HAVE_DSD_AVX512)
     if (rates[i]>=22579200u &&
-      (f&(LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F))==
-         (LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F))
+      (f&(LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL))==
+         (LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL))
        expect=&lsx_dsd_kernel_avx512;
 #endif
 #if defined(HAVE_DSD_AVX2)
@@ -65,8 +65,8 @@ static void check_policy(void)
 #endif
 #if defined(HAVE_DSD_AVX512)
     if (!expect &&
-       (f&(LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F))==
-         (LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F))
+       (f&(LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL))==
+         (LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL))
        expect=&lsx_dsd_kernel_avx512;
 #endif
 #if defined(HAVE_DSD_AVX1)
@@ -95,7 +95,7 @@ static void check_policy(void)
   VERIFY(lsx_dsd_kernel_select_sdm_rate_features("auto",complete_features,2822400u,NULL)==-1);
   VERIFY(lsx_dsd_kernel_select_features(LSX_DSD_FIR,"auto",0,&k)==0 &&
          k==&lsx_dsd_kernel_scalar);
-  printf("PASS exhaustive auto policy, 32 masks x 6 rates x 3 auto forms\n");
+  printf("PASS exhaustive auto policy, 64 masks x 6 rates x 3 auto forms\n");
 }
 
 static void init_state(sdm_normal_t *s,sdm_normal_monitor_t *m,

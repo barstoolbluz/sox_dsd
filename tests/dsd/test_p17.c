@@ -210,7 +210,7 @@ static void matrix(void)
   static const unsigned required[]={0,LSX_DSD_CPU_SSE2,
     LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1,
     LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2,
-    LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F};
+    LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL};
   const unsigned host=lsx_dsd_features_host();
   for(size_t i=0;i<2;i++)for(unsigned pr=0;pr<2;pr++)
   for(size_t o=0;o<9;o++)for(unsigned channel_set=0;channel_set<3;channel_set++)

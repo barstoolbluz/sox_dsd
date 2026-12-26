@@ -85,7 +85,8 @@ The first release is DSD64/128/256 native reads and writes, PCM outputs at the
 nine declared 44.1/48-kHz-family rates through 705.6 kHz, `mastering` and
 `wideband` reconstruction, and qualified scalar guarded mastering modulation.
 Scalar, SSE2, AVX1, AVX2 and baseline AVX-512F remain independently forceable
-on compatible builds and CPUs. `-D` controls ordinary PCM dithering, not the
+on compatible builds and CPUs (the AVX-512F tier also needs AVX512VL: GCC emits
+AVX512VL instructions in it). `-D` controls ordinary PCM dithering, not the
 one-bit modulator. The non-DSD SoX graph and DSD-native bit chronology remain
 compatibility constraints.
 

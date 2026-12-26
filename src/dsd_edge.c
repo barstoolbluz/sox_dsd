@@ -29,7 +29,9 @@ static int simd_level(void)
     cap = strcmp(forced, "avx2") ? 0 : 1;
   if (!cap || (host & need) != need) return 0;
 #if defined(HAVE_DSD_AVX512)
-  if (cap == 2 && (host & LSX_DSD_CPU_AVX512F)) return 2;
+  if (cap == 2 && (host & (LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) ==
+      (LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL))
+    return 2; /* the AVX-512 tier needs VL too (dsd_kernels.h) */
 #endif
   return 1;
 #else
