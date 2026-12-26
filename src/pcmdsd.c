@@ -1457,6 +1457,23 @@ static int start_headroom_replay(sox_effect_t *e)
   return SOX_SUCCESS;
 }
 
+/* The effects scheduler visits consecutive flows in order without OpenMP,
+ * or with use_threads disabled. Threaded effects retain disjoint core
+ * allocations and must never move an active or potentially active pool. */
+static void serial_effect_handoff(sox_effect_t *e)
+{
+  lsx_pcmdsd_private *p=e->priv;
+  if (e->flows<=1 || !p->encoder || !p->encoder->sdm7) return;
+#ifdef HAVE_OPENMP
+  if (sox_globals.use_threads) return;
+#endif
+  {
+    sox_effect_t *previous=e->flow?e-1:e+e->flows-1;
+    lsx_pcmdsd_private *prior=previous->priv;
+    lsx_pcmdsd_serial_handoff(p->encoder,prior->encoder);
+  }
+}
+
 int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
     size_t *ni,size_t *no)
 {
@@ -1470,6 +1487,7 @@ int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
     return SOX_SUCCESS;
   }
   if (!capacity) return SOX_SUCCESS;
+  serial_effect_handoff(e);
   do {
     size_t i,n=min(available-used,(size_t)PCMDSD_BATCH),got=capacity;
     sox_dsd_status_t rc;
@@ -1538,6 +1556,7 @@ int lsx_pcmdsd_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
 {
   lsx_pcmdsd_private *p=e->priv;
   sox_dsd_status_t rc;
+  serial_effect_handoff(e);
   if (p->scan_file) return replay_drain(e,out,no);
   rc=lsx_pcmdsd_finish(p->encoder,out,no);
   if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {*no=0;return effect_failure(e);}
