@@ -42,6 +42,7 @@
 #include "rate_internal.h"
 #include "dsd.h"
 #include "r7_spectral.h"
+#include "dsd_edge.h"
 
 typedef double raw_coef_t;
 
@@ -454,106 +455,22 @@ static int lpc_length(int samples, int ideallength, int in_ratio)
   return min(c * in_ratio, samples);
 }
 
-static void vorbis_lpc_from_data(sample_t *data, sample_t *lpci, int n, int m, int stride)
-{
-  double *aut = (double *)malloc((m + 1) * sizeof(double));
-  double *lpc = (double *)malloc((m) * sizeof(double));
-  double error;
-  double epsilon;
-  int i, j;
-  if (!aut || !lpc) {
-    free(lpc); free(aut);
-    return;
-  }
-
-  /* FIXME: Apply a window to the input. */
-  /* autocorrelation, p+1 lag coefficients */
-  j = m + 1;
-  while (j--) {
-    double d = 0; /* double needed for accumulator depth */
-    for (i = j; i < n; i++) d += (double)data[i * stride] * data[(i - j) * stride];
-    aut[j] = d;
-  }
-
-  /* Apply lag windowing (better than bandwidth expansion) */
-  if (m <= 64) {
-    for (i = 1; i <= m; i++) {
-      /* Approximate this gaussian for low enough order. */
-      /* aut[i] *= exp(-.5*(2*M_PI*.002*i)*(2*M_PI*.002*i));*/
-      aut[i] -= aut[i] * (0.008f * 0.008f) * i * i;
-    }
-  }
-  /* Generate lpc coefficients from autocorr values */
-
-  /* set our noise floor to about -200dB */
-  error = aut[0] * (1. + 1e-12);
-  epsilon = 1e-11 * aut[0] + 1e-12;
-
-  for (i = 0; i < m; i++) {
-    double r = -aut[i + 1];
-
-    if (error < epsilon) {
-      memset(lpc + i, 0, (m - i) * sizeof(*lpc));
-      goto done;
-    }
-
-    /* Sum up this iteration's reflection coefficient; note that in
-       Vorbis we don't save it.  If anyone wants to recycle this code
-       and needs reflection coefficients, save the results of 'r' from
-       each iteration. */
-
-    for (j = 0; j < i; j++) r -= lpc[j] * aut[i - j];
-    r /= error;
-
-    /* Update LPC coefficients and total error */
-
-    lpc[i] = r;
-    for (j = 0; j < i / 2; j++) {
-      double tmp = lpc[j];
-
-      lpc[j] += r * lpc[i - 1 - j];
-      lpc[i - 1 - j] += r * tmp;
-    }
-    if (i & 1) lpc[j] += lpc[j] * r;
-
-    error *= 1. - r * r;
-  }
-
-done:
-
-  /* slightly damp the filter */
-  if (m <= 64) {
-    const double g = .999;
-    double damp = g;
-    for (j = 0; j < m; j++) {
-      lpc[j] *= damp;
-      damp *= g;
-    }
-  }
-
-  for (j = 0; j < m; j++) lpci[j] = (sample_t)lpc[j];
-
-  free(lpc);
-  free(aut);
-}
-
 static void extend_signal_out(sox_sample_t *x, int before, int after, int channels)
 {
-  sample_t *work, *window, *lpc;
-  int lpc_order = 512;
+  sample_t *window;
+  double *work, *pred, *wb; /* binary64 whatever sample_t is */
   int i, c;
 
   if (after == 0) return;
-  if ((before - 1) / 2 < lpc_order) lpc_order = (before - 1) / 2;
-  work = (sample_t *)malloc((before + after) * sizeof(sample_t));
+  work = (double *)calloc((size_t)before + (size_t)after, sizeof(double));
   window = (sample_t *)malloc(after * sizeof(sample_t));
-  lpc = (sample_t *)malloc(lpc_order * sizeof(sample_t));
-  if (before < 2 * lpc_order || !work || !window || !lpc) { /* was 4 */
+  pred = (double *)malloc((size_t)after * sizeof(double));
+  wb = (double *)malloc(lsx_dsd_edge_work_doubles((size_t)before, (size_t)after) *
+                        sizeof(double));
+  if (!work || !window) {
     for (i = 0; i < after * channels; i++) x[i] = 0;
-    if (!work || !window || !lpc) {
-      free(work); free(lpc); free(window);
-      return;
-    }
+    free(work); free(window); free(pred); free(wb);
+    return;
   }
 
   {
@@ -570,19 +487,25 @@ static void extend_signal_out(sox_sample_t *x, int before, int after, int channe
     for (i = 0; i < after; i++) window[i] = 0.5 + 0.5 * window[i];
   }
   for (c = 0; c < channels; c++) {
-    for (i = 0; i < before; ++i) work[i] = (sample_t)x[(i - before) * channels + c] / (sample_t)(1ul << 31ul);
-    vorbis_lpc_from_data(work, lpc, before, lpc_order, 1);
+    for (i = 0; i < before; ++i) work[i] = (double)x[(i - before) * channels + c] / (double)(1ul << 31ul);
+    /* Tapered, double-double linear prediction (dsd_edge.c) in place of the
+     * unwindowed Vorbis LPC (its own FIXME: "Apply a window to the input"),
+     * whose leakage and -120 dB floor limit the extension's accuracy. */
+    if (pred && wb && lsx_dsd_edge_predict_f64(work, (size_t)before, 1,
+            LSX_DSD_EDGE_END, pred, (size_t)after, wb))
+      for (i = 0; i < after; i++) work[i + before] = pred[i];
+    else
+      for (i = 0; i < after; i++) work[i + before] = 0;
     for (i = 0; i < after; i++) {
-      sample_t sum = 0;
-      int j;
-
-      for (j = 0; j < lpc_order; j++) sum -= work[before + i - j - 1] * lpc[j];
-      work[i + before] = sum;
+      const double v = work[i + before] * (double)(1ul << 31ul) * window[i];
+      /* saturate: the cast is undefined outside the int32 range */
+      x[i * channels + c] = v >= (double)SOX_SAMPLE_MAX ? SOX_SAMPLE_MAX :
+          v <= (double)SOX_SAMPLE_MIN ? SOX_SAMPLE_MIN : (sox_sample_t)v;
     }
-    for (i = 0; i < after; i++) x[i * channels + c] = (sox_sample_t)(work[i + before] * (sample_t)(1ul << 31ul) * window[i]);
   }
   free(work);
-  free(lpc);
+  free(pred);
+  free(wb);
   free(window);
 }
 

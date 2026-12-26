@@ -240,3 +240,24 @@ int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
   return predict(n, m, seed, out, nout, work, 1.0, LSX_DSD_EDGE_BOUND, ridges,
                  sizeof(ridges) / sizeof(ridges[0])); /* +/-1 history */
 }
+
+int lsx_dsd_edge_predict_f64(const double *x, size_t n, size_t stride,
+    lsx_dsd_edge_side side, double *out, size_t nout, double *work)
+{
+  static const double ridges[] = {1e-10, 1e-7, 1e-4};
+  double seed[LSX_DSD_EDGE_ORDER_PCM], ms, e = 0;
+  unsigned m, k;
+  size_t i;
+  if (!x || !out || !work || !stride || n < LSX_DSD_EDGE_MIN_PCM) return 0;
+  for (i = 0; i < n; ++i)
+    if (!(x[i * stride] <= LSX_DSD_EDGE_BOUND_PCM && x[i * stride] >= -LSX_DSD_EDGE_BOUND_PCM))
+      return 0;
+  m = order_for(n, LSX_DSD_EDGE_ORDER_PCM);
+  for (i = 0; i < n; ++i) e += x[i * stride] * x[i * stride];
+  ms = e / (double)n;
+  for (i = 0; i < n; ++i) work[i] = x[i * stride] * taper(i, n);
+  for (k = 0; k < m; ++k)
+    seed[k] = x[(side == LSX_DSD_EDGE_END ? n - m + k : (size_t)(m - 1 - k)) * stride];
+  return predict(n, m, seed, out, nout, work, ms, LSX_DSD_EDGE_BOUND_PCM, ridges,
+                 sizeof(ridges) / sizeof(ridges[0]));
+}
