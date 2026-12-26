@@ -161,7 +161,8 @@ static FLAC__StreamDecoderReadStatus decoder_read_callback(FLAC__StreamDecoder c
 static FLAC__StreamDecoderSeekStatus decoder_seek_callback(FLAC__StreamDecoder const* decoder UNUSED, FLAC__uint64 absolute_byte_offset, void* ft_data)
 {
   sox_format_t* ft = (sox_format_t*)ft_data;
-  if(lsx_seeki(ft, (off_t)absolute_byte_offset, SEEK_SET) < 0)
+  /* lsx_seeki returns SoX status or a positive system errno. */
+  if(lsx_seeki(ft, (off_t)absolute_byte_offset, SEEK_SET) != SOX_SUCCESS)
     return FLAC__STREAM_DECODER_SEEK_STATUS_ERROR;
   else
     return FLAC__STREAM_DECODER_SEEK_STATUS_OK;
