@@ -1373,10 +1373,15 @@ static int scan_flow(sox_effect_t *e,const sox_sample_t *in,size_t count)
   lsx_pcmdsd_private *p=e->priv;
   sox_sample_t discard[PCMDSD_NATIVE_BATCH];
   size_t used=0;
+  if ((uint64_t)count>(uint64_t)INT64_MAX/sizeof(*in)-p->scan_frames) {
+    lsx_fail("pcmdsd: headroom input spool extent exceeds signed file offsets");
+    return LSX_EFF_FATAL;
+  }
   if (count && fwrite(in,sizeof(*in),count,p->scan_file)!=count) {
     lsx_fail("pcmdsd: cannot spool headroom input: %s",strerror(errno));
     return LSX_EFF_FATAL;
   }
+  p->scan_frames+=(uint64_t)count;
   while (used<count) {
     double input[PCMDSD_BATCH];
     size_t i,n=min(count-used,(size_t)PCMDSD_BATCH),out_n=array_length(discard);
@@ -1419,6 +1424,10 @@ static int start_headroom_replay(sox_effect_t *e)
       }
     } while (rc!=SOX_DSD_DONE);
     if (lsx_pcmdsd_report_get(p->encoder,&r)!=SOX_DSD_OK) return LSX_EFF_FATAL;
+    if (r.input_frames!=p->scan_frames) {
+      lsx_fail("pcmdsd: headroom scan extent does not match input spool");
+      return LSX_EFF_FATAL;
+    }
     if (r.peak>peak) peak=r.peak;
   }
   /* Use the measured peak after BOTH SRC stages and the FIR. The tiny
@@ -1481,8 +1490,11 @@ int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
   double input[PCMDSD_BATCH];
   size_t available=*ni,capacity=*no,used=0,produced=0;
   *ni=*no=0;
+  if (p->scan_failed) return LSX_EFF_FATAL;
   if (p->scan_file) {
-    if (scan_flow(e,in,available)!=SOX_SUCCESS) return LSX_EFF_FATAL;
+    if (scan_flow(e,in,available)!=SOX_SUCCESS) {
+      p->scan_failed=1;return LSX_EFF_FATAL;
+    }
     *ni=available;
     return SOX_SUCCESS;
   }
@@ -1513,8 +1525,14 @@ static int replay_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
   lsx_pcmdsd_private *p=e->priv;
   size_t capacity=*no;
   *no=0;
-  if (!p->scan_started && start_headroom_replay(e)!=SOX_SUCCESS)
+  if (!p->scan_started && start_headroom_replay(e)!=SOX_SUCCESS) {
+    /* The scheduler still visits other flows before noticing the fatal
+     * status. Do not attempt a second multi-flow replay initialization. */
+    sox_effect_t *first=e-e->flow;
+    for (size_t i=0;i<e->flows;++i)
+      ((lsx_pcmdsd_private *)first[i].priv)->scan_failed=1;
     return LSX_EFF_FATAL;
+  }
   while (1) {
     if (p->replay_pos<p->replay_size) {
       double input[PCMDSD_BATCH];
@@ -1533,13 +1551,38 @@ static int replay_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
       continue;
     }
     if (!p->replay_eof) {
+      size_t want=(size_t)min(p->scan_frames-p->replay_read,(uint64_t)array_length(p->replay));
       p->replay_pos=0;
-      p->replay_size=fread(p->replay,sizeof(*p->replay),array_length(p->replay),p->scan_file);
+      p->replay_size=fread(p->replay,sizeof(*p->replay),want,p->scan_file);
       if (ferror(p->scan_file)) {
         lsx_fail("pcmdsd: cannot replay headroom input: %s",strerror(errno));
         return LSX_EFF_FATAL;
       }
-      if (p->replay_size) continue;
+      if (p->replay_size!=want) {
+        lsx_fail("pcmdsd: truncated headroom input spool");
+        return LSX_EFF_FATAL;
+      }
+      p->replay_read+=want;
+      if (want) continue;
+      /* EOF is valid only at the exact admitted byte extent, including
+       * detection of a partial extra sample. Retire the spool before
+       * successful drain completion; stop callbacks cannot report failure. */
+      if (fgetc(p->scan_file)!=EOF) {
+        lsx_fail("pcmdsd: surplus data in headroom input spool");
+        return LSX_EFF_FATAL;
+      }
+      if (ferror(p->scan_file)) {
+        lsx_fail("pcmdsd: cannot verify headroom input EOF: %s",strerror(errno));
+        return LSX_EFF_FATAL;
+      }
+      {
+        FILE *file=p->scan_file;
+        p->scan_file=NULL;
+        if (lsx_close_tmpfile_checked(file)!=0) {
+          lsx_fail("pcmdsd: cannot close headroom input spool: %s",strerror(errno));
+          return LSX_EFF_FATAL;
+        }
+      }
       p->replay_eof=1;
     }
     {
@@ -1556,8 +1599,13 @@ int lsx_pcmdsd_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
 {
   lsx_pcmdsd_private *p=e->priv;
   sox_dsd_status_t rc;
+  if (p->scan_failed) {*no=0;return LSX_EFF_FATAL;}
   serial_effect_handoff(e);
-  if (p->scan_file) return replay_drain(e,out,no);
+  if (p->scan_file) {
+    int status=replay_drain(e,out,no);
+    if (status==LSX_EFF_FATAL) {p->scan_failed=1;*no=0;}
+    return status;
+  }
   rc=lsx_pcmdsd_finish(p->encoder,out,no);
   if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {*no=0;return effect_failure(e);}
   return rc==SOX_DSD_DONE?SOX_EOF:SOX_SUCCESS;

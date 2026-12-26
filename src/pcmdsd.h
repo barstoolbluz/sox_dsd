@@ -183,7 +183,8 @@ typedef struct {
   FILE *scan_file;              /* AUTO: PCM-rate disk spool, bounded RAM. */
   sox_sample_t replay[256];
   size_t replay_pos, replay_size;
-  int scan_started, replay_eof;
+  uint64_t scan_frames, replay_read;
+  int scan_started, replay_eof, scan_failed;
 } lsx_pcmdsd_private;
 int lsx_pcmdsd_start(sox_effect_t *);
 /* Test driver only: same wrapper, but explicit unqualified candidate create. */
