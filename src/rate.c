@@ -736,6 +736,15 @@ static void rate_flush(rate_t * p)
       (size_t)(samples_out - p->samples_out) : 0;
   sample_t * buff;
 
+  /* While the start trim is still pending (only for very short input), the
+   * queued outputs must also cover the outputs it will skip; otherwise the
+   * trim below discards real output. */
+  if (p->lpc_trim > 0) {
+    const size_t owed = p->samples_out_max > p->samples_out ?
+        (size_t)(p->samples_out_max - p->samples_out) : 0;
+    if (remaining < p->lpc_trim + owed) remaining = p->lpc_trim + owed;
+  }
+
   lsx_vcalloc(buff, 1024);
 
   if (remaining > 0) {
@@ -918,6 +927,7 @@ static int flow_rate(sox_effect_t * effp, const sox_sample_t * ibuf,
   rate_t * rp = (rate_t *)&p->rate;
   size_t iavail = *isamp;
   size_t odone = *osamp;
+  size_t used = 0; /* input actually consumed by this call */
   sample_t const *s;
 
   if (rp->lpc_count < rp->lpc_length) {
@@ -929,6 +939,7 @@ static int flow_rate(sox_effect_t * effp, const sox_sample_t * ibuf,
     }
     rp->lpc_count += fill_buffer;
     iavail -= fill_buffer;
+    used += fill_buffer;
     if (rp->lpc_count == rp->lpc_length) {
       sample_t *t;
       extend_signal_in(rp->lpc_buffer + rp->lpc_length, rp->lpc_length, rp->lpc_length, 1);
@@ -938,17 +949,10 @@ static int flow_rate(sox_effect_t * effp, const sox_sample_t * ibuf,
       memmove(rp->lpc_buffer, rp->lpc_buffer + rp->lpc_length, rp->lpc_length * sizeof(sox_sample_t));
       rp->samples_in -= rp->lpc_length;
     } else {
+      *isamp = used;
       *osamp = 0;
       return SOX_SUCCESS;
     }
-  }
-
-  { /* keep last input samples buffered for end extrapolation */
-    const size_t keep_new_samples = (iavail < (size_t)rp->lpc_length) ? iavail : (size_t)rp->lpc_length;
-    if (keep_new_samples < (size_t)rp->lpc_length) {
-      memmove(rp->lpc_buffer, rp->lpc_buffer + keep_new_samples, ((size_t)rp->lpc_length - keep_new_samples) * sizeof(sox_sample_t));
-    }
-    memcpy(rp->lpc_buffer + (rp->lpc_length - keep_new_samples), (ibuf + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
   }
 
   if (rp->lpc_trim > 0) {
@@ -969,11 +973,25 @@ static int flow_rate(sox_effect_t * effp, const sox_sample_t * ibuf,
   }
 
   if (iavail && odone < *osamp) {
-    sample_t * t = rate_input(&p->rate, NULL, iavail);
+    sample_t * t;
+    /* Keep the last input samples for end extrapolation. Only input that
+     * is consumed here may enter this history: when the output is full the
+     * same samples are offered again (isamp = 0), and recording them now
+     * would duplicate them and make the end extension depend on buffering. */
+    const size_t keep_new_samples = (iavail < (size_t)rp->lpc_length) ? iavail : (size_t)rp->lpc_length;
+    if (keep_new_samples < (size_t)rp->lpc_length) {
+      memmove(rp->lpc_buffer, rp->lpc_buffer + keep_new_samples, ((size_t)rp->lpc_length - keep_new_samples) * sizeof(sox_sample_t));
+    }
+    memcpy(rp->lpc_buffer + (rp->lpc_length - keep_new_samples), (ibuf + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
+    t = rate_input(&p->rate, NULL, iavail);
     lsx_load_samples(t, ibuf, iavail);
     rate_process(&p->rate);
+    used += iavail;
   }
-  else *isamp = 0;
+  /* Report exactly the consumed input. Samples taken into the start history
+   * above are consumed even if the output is now full; reporting 0 for them
+   * (as before) made the caller offer them again. */
+  *isamp = used;
   *osamp = odone;
   return SOX_SUCCESS;
 }
@@ -986,6 +1004,7 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
   size_t odone = *osamp;
   size_t oavail = *osamp;
   size_t odone_tot = 0;
+  int short_fill = 0; /* the one-time short-input support fill below */
   if (rp->samples_out_max == 0) rp->samples_out_max = rp->samples_in / rp->factor + .5;
 
   if ((rp->lpc_count > 0) && (rp->lpc_count < rp->lpc_length) && (rp->lpc_trim > 0)) { /* not extrapolated yet */
@@ -1003,6 +1022,13 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
 
   do {
     size_t skip;
+    /* Progress marker: a pass that changes none of these cannot change them
+     * on the next pass either (very short input whose start trim is never
+     * reached). Stop instead of looping forever. */
+    const size_t done_before = odone_tot;
+    const int64_t out_before = rp->samples_out;
+    const int64_t in_before = rp->samples_in;
+    const size_t trim_before = rp->lpc_trim, count_before = rp->lpc_count;
 
     if (rp->lpc_trim > 0) { /* extrapolated beginning not trimmed away yet */
       odone = oavail;
@@ -1059,6 +1085,30 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
       obuf += odone;
       oavail -= odone;
       odone_tot += odone;
+    }
+    if (odone_tot == done_before && rp->samples_out == out_before &&
+        rp->samples_in == in_before && rp->lpc_trim == trim_before &&
+        rp->lpc_count == count_before) {
+      /* A very short input can leave fewer queued outputs than the pending
+       * start trim plus the outputs still owed: the flush above sizes itself
+       * from samples_in, which an earlier flush has already reset. Once per
+       * call, append zero support (not counted as input) until both are
+       * covered, then let the loop deliver. */
+      const size_t owed = rp->samples_out_max > rp->samples_out ?
+          (size_t)(rp->samples_out_max - rp->samples_out) : 0;
+      if ((rp->lpc_trim > 0 || owed > 0) && !short_fill) {
+        fifo_t * fifo = &rp->stages[rp->num_stages].fifo;
+        sample_t * zeros = lsx_calloc(1024, sizeof(*zeros));
+        unsigned guard = 0;
+        short_fill = 1;
+        while ((size_t)lsx_fifo_occupancy(fifo) < owed + rp->lpc_trim && guard++ < 4096) {
+          lsx_fifo_write(&rp->stages[0].fifo, 1024, zeros);
+          rate_process(rp);
+        }
+        free(zeros);
+        continue;
+      }
+      break;
     }
   } while (oavail > 0);
 
