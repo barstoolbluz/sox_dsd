@@ -871,6 +871,7 @@ typedef struct {
   sox_bool        use_hi_prec_clock, noIOpt, given_0dB_pt;
   rate_t          rate;
   rate_shared_t   shared, * shared_ptr;
+  sox_bool        drain_started;
 } priv_t;
 
 static int create_rate(sox_effect_t * effp, int argc, char **argv)
@@ -1079,6 +1080,17 @@ static int flow_rate(sox_effect_t * effp, const sox_sample_t * ibuf,
   return SOX_SUCCESS;
 }
 
+/* A queued prefix may include start-extension words that are not output
+ * frames. Bound the read by both pending trim and the legitimate count.
+ * This formulation cannot overflow when the two counts are added. */
+static size_t drain_read_limit(const rate_t *rp, size_t capacity)
+{
+  uint64_t owed = rp->samples_out_max > rp->samples_out ?
+      (uint64_t)(rp->samples_out_max - rp->samples_out) : 0;
+  size_t real = owed < capacity ? (size_t)owed : capacity;
+  return real + min(rp->lpc_trim, capacity - real);
+}
+
 static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
@@ -1088,7 +1100,18 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
   size_t oavail = *osamp;
   size_t odone_tot = 0;
   int short_fill = 0; /* the one-time short-input support fill below */
-  if (rp->samples_out_max == 0) rp->samples_out_max = rp->samples_in / rp->factor + .5;
+  if (!p->drain_started) {
+    /* A short input may still reside entirely in the LPC history.  Zero
+     * is a legitimate final count, not the sentinel for an unset target. */
+    const int64_t real = rp->lpc_count < rp->lpc_length ?
+        (int64_t)rp->lpc_count : rp->samples_in;
+    rp->samples_out_max = real / rp->factor + .5;
+    p->drain_started = sox_true;
+  }
+  if (rp->samples_out >= rp->samples_out_max || !oavail) {
+    *osamp = 0;
+    return SOX_SUCCESS;
+  }
 
   if ((rp->lpc_count > 0) && (rp->lpc_count < rp->lpc_length) && (rp->lpc_trim > 0)) { /* not extrapolated yet */
     sample_t *t;
@@ -1099,7 +1122,6 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
     rate_process(&p->rate);
     memmove(rp->lpc_buffer, rp->lpc_buffer + rp->lpc_length, rp->lpc_count * sizeof(sox_sample_t));
     rp->samples_in -= use_samples;
-    rp->samples_out_max = rp->samples_in / rp->factor + .5;
     rp->lpc_trim = use_samples / rp->factor + .5;
   }
 
@@ -1114,7 +1136,7 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
     const size_t trim_before = rp->lpc_trim, count_before = rp->lpc_count;
 
     if (rp->lpc_trim > 0) { /* extrapolated beginning not trimmed away yet */
-      odone = oavail;
+      odone = drain_read_limit(rp, oavail);
       s = rate_output(&p->rate, NULL, &odone);
       skip = (odone < (size_t)rp->lpc_trim) ? odone : (size_t)rp->lpc_trim;
       rp->lpc_trim -= skip;
@@ -1135,7 +1157,6 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
 
     if (rp->lpc_count > 0) { /* extrapolate the end of the file */
       sample_t *t;
-      const size_t samples_left = (size_t)(rp->samples_out_max - rp->samples_out);
       const int use_samples = lpc_length(rp->lpc_count, rp->lpc_length, rp->lpc_inratio);
       size_t skip;
       extend_signal_out(rp->lpc_buffer + rp->lpc_count, use_samples, use_samples, 1);
@@ -1143,13 +1164,13 @@ static int drain_rate(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
       lsx_load_samples(t, rp->lpc_buffer + rp->lpc_count, use_samples);
       rp->lpc_count = 0;
       rate_process(&p->rate);
+      odone = drain_read_limit(rp, oavail);
       s = rate_output(&p->rate, NULL, &odone);
       skip = (odone < (size_t)rp->lpc_trim) ? odone : (size_t)rp->lpc_trim;
       rp->lpc_trim -= skip;
       s += skip;
       odone -= skip;
       rp->samples_out -= skip;
-      if (odone > samples_left) odone = samples_left;
       if (odone > 0) {
         lsx_save_samples(obuf, s, odone, &effp->clips);
         obuf += odone;
