@@ -28,11 +28,12 @@
 #error "the edge continuation requires strict IEEE-754 arithmetic"
 #endif
 
-/* The two inner loops (autocorrelation blocks, extrapolation dot product)
- * run in the isolated AVX2 tier when it is built and the host supports it;
- * the kernels give bit-identical results (dsd_kernels.h). Forcing a lower
- * FIR tier (SOX_DSD_KERNEL_FIR) selects the scalar code here as well; "lut",
- * the automatic tier at DSD64 and DSD128, keeps the vector code. */
+/* The autocorrelation, the two O(m^2) loops of the Levinson recursion and
+ * the extrapolation dot product run in the isolated AVX2 tier when it is
+ * built and the host supports it; the kernels give bit-identical results
+ * (dsd_kernels.h). Forcing a lower FIR tier (SOX_DSD_KERNEL_FIR) selects the
+ * scalar code here as well; "lut", the automatic tier at DSD64 and DSD128,
+ * keeps the vector code. */
 static int use_avx2(void)
 {
 #if defined(HAVE_DSD_AVX2) && defined(__x86_64__) && FLT_EVAL_METHOD == 0
@@ -172,67 +173,113 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
   }
 #if defined(HAVE_DSD_AVX2)
   /* Same block sums and the same per-lag accumulation order (b ascending),
-   * computed for 16 lags per pass so that the data is reused from cache. */
-  if (simd) {
-    double pairs[2 * 16];
-    dd acc[16];
-    unsigned k0, l;
-    for (k0 = 0; k0 <= m; k0 += 16) {
-      const unsigned nl = m + 1 - k0 < 16 ? m + 1 - k0 : 16;
-      const size_t nb = n > k0 ? (n - k0 + LSX_DSD_EDGE_BLOCK - 1) / LSX_DSD_EDGE_BLOCK : 0;
-      size_t b;
-      for (l = 0; l < nl; ++l) acc[l].hi = acc[l].lo = 0.0;
-      for (b = 0; b < nb; ++b) {
-        lsx_dsd_edge_blocks_avx2(y, n, k0, nl, b, pairs);
-        for (l = 0; l < nl; ++l)
-          if (k0 + l + LSX_DSD_EDGE_BLOCK * b < n)
-            acc[l] = dd_add(acc[l], two_sum(pairs[2 * l], pairs[2 * l + 1]));
-      }
-      for (l = 0; l < nl; ++l) { aut[k0 + l] = acc[l].hi; autl[k0 + l] = acc[l].lo; }
-    }
-  }
+   * computed for 16 lags per pass (8 or 4 in parallel) so that the data is
+   * reused from cache. */
+  if (simd) lsx_dsd_edge_autocorr_avx2(y, n, m, aut, autl);
 #endif
+}
+
+/* sum_{j<i} c[j] a[i-j] as double-double, in eight interleaved partial sums
+ * p[j mod 8] over whole groups of 8; then q[l] = p[l] + p[l + 4], the
+ * remaining terms added to q[0] in order, and (q0 + q1) + (q2 + q3). The
+ * eight independent chains keep the sum from being bound by the latency of
+ * one double-double addition. The AVX2 kernel (dsd_kernels.h) computes the
+ * groups with the same operations in the same order. */
+static dd lev_dot(const double *ch, const double *cl, const double *ah,
+                  const double *al, unsigned i, int simd)
+{
+  dd q[4];
+  unsigned j = 0, l;
+#if defined(HAVE_DSD_AVX2)
+  if (simd) {
+    double qh[4], ql[4];
+    j = lsx_dsd_edge_lev_dot_avx2(ch, cl, ah, al, i, qh, ql);
+    for (l = 0; l < 4; ++l) { q[l].hi = qh[l]; q[l].lo = ql[l]; }
+  } else
+#else
+  (void)simd;
+#endif
+  {
+    dd p[8];
+    for (l = 0; l < 8; ++l) p[l].hi = p[l].lo = 0.0;
+    for (; j + 7 < i; j += 8)
+      for (l = 0; l < 8; ++l) {
+        const dd c = {ch[j + l], cl[j + l]}, a = {ah[i - j - l], al[i - j - l]};
+        p[l] = dd_add(p[l], dd_mul(c, a));
+      }
+    for (l = 0; l < 4; ++l) q[l] = dd_add(p[l], p[l + 4]);
+  }
+  for (; j < i; ++j) {
+    const dd c = {ch[j], cl[j]}, a = {ah[i - j], al[i - j]};
+    q[0] = dd_add(q[0], dd_mul(c, a));
+  }
+  return dd_add(dd_add(q[0], q[1]), dd_add(q[2], q[3]));
 }
 
 /* Levinson-Durbin in double-double with a white floor of ridge * aut[0].
  * Stops (keeping the lower, stable order) if a reflection coefficient is not
- * strictly inside (-1, 1) or the error vanishes. a and c are scratch
- * (2 x (m+1) and 2 x m doubles, as dd). lpc receives the high parts in
- * reverse order, lpc[m - 1 - j] = c[j], so that lpc[k] multiplies the k-th
- * sample of the oldest-first window in extrapolate(). */
-static void levinson(const double *aut, const double *autl, dd *a, dd *c,
-                     double *lpc, unsigned m, double ridge)
+ * strictly inside (-1, 1) or the error vanishes. The double-double arrays a
+ * and c are kept as separate high and low parts (ah, al: m + 1 doubles each;
+ * ch, cl: m each; scratch). lpc receives the high parts of c in reverse
+ * order, lpc[m - 1 - j] = c[j], so that lpc[k] multiplies the k-th sample of
+ * the oldest-first window in extrapolate(). */
+static void levinson(const double *aut, const double *autl, double *ah, double *al,
+                     double *ch, double *cl, double *lpc, unsigned m, double ridge,
+                     int simd)
 {
-  dd error;
+  dd error, a0;
   double epsilon;
   unsigned i, j;
-  for (i = 0; i <= m; ++i) { a[i].hi = aut[i]; a[i].lo = autl[i]; }
-  for (j = 0; j < m; ++j) c[j].hi = c[j].lo = 0.0;
+  for (i = 0; i <= m; ++i) { ah[i] = aut[i]; al[i] = autl[i]; }
+  for (j = 0; j < m; ++j) ch[j] = cl[j] = 0.0;
   if (m <= 64)
-    for (i = 1; i <= m; ++i)
-      a[i] = dd_add(a[i], dd_neg(dd_mul_d(a[i], (0.008 * 0.008) * i * i)));
-  error = dd_add(a[0], dd_mul_d(a[0], ridge));
-  epsilon = 1e-30 * a[0].hi;
+    for (i = 1; i <= m; ++i) {
+      dd a = {ah[i], al[i]};
+      a = dd_add(a, dd_neg(dd_mul_d(a, (0.008 * 0.008) * i * i)));
+      ah[i] = a.hi; al[i] = a.lo;
+    }
+  a0.hi = ah[0]; a0.lo = al[0];
+  error = dd_add(a0, dd_mul_d(a0, ridge));
+  epsilon = 1e-30 * a0.hi;
   for (i = 0; i < m; ++i) {
-    dd r = dd_neg(a[i + 1]);
+    dd r;
     if (!(error.hi > epsilon)) break;
-    for (j = 0; j < i; ++j) r = dd_add(r, dd_neg(dd_mul(c[j], a[i - j])));
+    {
+      const dd next = {ah[i + 1], al[i + 1]};
+      r = dd_neg(dd_add(next, lev_dot(ch, cl, ah, al, i, simd)));
+    }
     r = dd_div(r, error);
     if (!(r.hi < 1.0 && r.hi > -1.0)) break;
-    c[i] = r;
-    for (j = 0; j < i / 2; ++j) {
-      const dd tmp = c[j];
-      c[j] = dd_add(c[j], dd_mul(r, c[i - 1 - j]));
-      c[i - 1 - j] = dd_add(c[i - 1 - j], dd_mul(r, tmp));
+    ch[i] = r.hi; cl[i] = r.lo;
+    /* c[j] += r c[i-1-j] and c[i-1-j] += r c[j] (old values), j < i / 2:
+     * independent per j, so the AVX2 kernel gives the same values. */
+    j = 0;
+#if defined(HAVE_DSD_AVX2)
+    if (simd) j = lsx_dsd_edge_lev_update_avx2(ch, cl, i, r.hi, r.lo);
+#endif
+    for (; j < i / 2; ++j) {
+      const dd lo = {ch[j], cl[j]}, hi = {ch[i - 1 - j], cl[i - 1 - j]};
+      const dd nlo = dd_add(lo, dd_mul(r, hi)), nhi = dd_add(hi, dd_mul(r, lo));
+      ch[j] = nlo.hi; cl[j] = nlo.lo;
+      ch[i - 1 - j] = nhi.hi; cl[i - 1 - j] = nhi.lo;
     }
-    if (i & 1) c[j] = dd_add(c[j], dd_mul(c[j], r));
+    if (i & 1) {
+      dd c = {ch[j], cl[j]};
+      c = dd_add(c, dd_mul(c, r));
+      ch[j] = c.hi; cl[j] = c.lo;
+    }
     error = dd_mul(error, dd_add(two_sum(1.0, 0.0), dd_neg(dd_mul(r, r))));
   }
   if (m <= 64) {
     double damp = .999;
-    for (j = 0; j < m; ++j) { c[j] = dd_mul_d(c[j], damp); damp *= .999; }
+    for (j = 0; j < m; ++j) {
+      dd c = {ch[j], cl[j]};
+      c = dd_mul_d(c, damp);
+      ch[j] = c.hi; cl[j] = c.lo;
+      damp *= .999;
+    }
   }
-  for (j = 0; j < m; ++j) lpc[m - 1 - j] = c[j].hi;
+  for (j = 0; j < m; ++j) lpc[m - 1 - j] = ch[j];
 }
 
 /* y[0..m) holds the seed, most recent last (the sample next to the edge).
@@ -289,14 +336,15 @@ static int predict(size_t n, unsigned m, const double *seed, double *out,
                    const double *ridges, size_t nridges)
 {
   double *y = work, *aut = y + n, *autl = aut + LSX_DSD_EDGE_ORDER + 1;
-  dd *a = (dd *)(autl + LSX_DSD_EDGE_ORDER + 1), *c = a + LSX_DSD_EDGE_ORDER + 1;
-  double *lpc = (double *)(c + LSX_DSD_EDGE_ORDER), *ext = lpc + LSX_DSD_EDGE_ORDER;
+  double *ah = autl + LSX_DSD_EDGE_ORDER + 1, *al = ah + LSX_DSD_EDGE_ORDER + 1;
+  double *ch = al + LSX_DSD_EDGE_ORDER + 1, *cl = ch + LSX_DSD_EDGE_ORDER;
+  double *lpc = cl + LSX_DSD_EDGE_ORDER, *ext = lpc + LSX_DSD_EDGE_ORDER;
   size_t r;
   const int simd = use_avx2();
   autocorr(y, n, m, aut, autl, simd);
   if (!(aut[0] > 0)) return 0; /* digital silence: numeric zero is exact */
   for (r = 0; r < nridges; ++r) {
-    levinson(aut, autl, a, c, lpc, m, ridges[r]);
+    levinson(aut, autl, ah, al, ch, cl, lpc, m, ridges[r], simd);
     memcpy(ext, seed, m * sizeof(*ext));
     if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound, simd)) return 1;
   }

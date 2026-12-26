@@ -1,5 +1,6 @@
-/* Edge-continuation predictor: the AVX2 inner loops (dsd_kernels_avx2.c)
- * must give results bit-identical to the scalar code. Each prediction is run
+/* Edge-continuation predictor: the AVX2 kernels (dsd_kernels_avx2.c:
+ * autocorrelation, Levinson sum and update, extrapolation) must give results
+ * bit-identical to the scalar code. Each prediction is run
  * twice, once with SOX_DSD_KERNEL_FIR=scalar (scalar code) and once with the
  * automatic selection (AVX2 where built and supported), and the outputs are
  * compared byte for byte. Covers both predictors, both sides, history and

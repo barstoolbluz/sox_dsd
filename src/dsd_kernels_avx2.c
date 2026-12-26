@@ -176,7 +176,8 @@ static int sdm_avx2_block(sdm_normal_t *s,const double *input,
 
 /* Edge prediction kernels (see dsd_kernels.h): one partial sum per lane. */
 /* One block of the generic shape: [i, end) of lag k, lanes as the scalar code. */
-static void edge_block1(const double *y, size_t i, size_t end, size_t k, double *pair)
+static void edge_block1(const double *y, size_t i, size_t end, size_t k,
+                        double *e, double *o)
 {
   __m256d acc = _mm256_setzero_pd();
   double s[4];
@@ -185,42 +186,214 @@ static void edge_block1(const double *y, size_t i, size_t end, size_t k, double 
                                            _mm256_loadu_pd(y + i - k)));
   _mm256_storeu_pd(s, acc);
   for (; i < end; ++i) s[0] += y[i] * y[i - k];
-  pair[0] = s[0] + s[1];
-  pair[1] = s[2] + s[3];
+  *e = s[0] + s[1];
+  *o = s[2] + s[3];
 }
 
-void lsx_dsd_edge_blocks_avx2(const double *y, size_t n, size_t k0,
-                              unsigned nlags, size_t b, double *pairs)
+/* Full block b of the lags k0 + l .. k0 + l + 7 (or + 3): the block data
+ * y[256 b ..] is loaded once for all lags, and the accumulators are
+ * independent chains. Each lag's own arithmetic is that of edge_block1. */
+static inline void edge_store(__m256d a, double *e, double *o)
+{
+  double s[4];
+  _mm256_storeu_pd(s, a);
+  *e = s[0] + s[1];
+  *o = s[2] + s[3];
+}
+
+static void edge_group8(const double *p0, const double *q0, double *e, double *o)
+{
+  __m256d a0 = _mm256_setzero_pd(), a1 = a0, a2 = a0, a3 = a0, a4 = a0, a5 = a0,
+          a6 = a0, a7 = a0;
+  size_t t;
+  for (t = 0; t < 256u; t += 4) {
+    const __m256d v = _mm256_loadu_pd(q0 + t);
+    a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(p0 + t), v));
+    a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(p0 + 1 + t), v));
+    a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_loadu_pd(p0 + 2 + t), v));
+    a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_loadu_pd(p0 + 3 + t), v));
+    a4 = _mm256_add_pd(a4, _mm256_mul_pd(_mm256_loadu_pd(p0 + 4 + t), v));
+    a5 = _mm256_add_pd(a5, _mm256_mul_pd(_mm256_loadu_pd(p0 + 5 + t), v));
+    a6 = _mm256_add_pd(a6, _mm256_mul_pd(_mm256_loadu_pd(p0 + 6 + t), v));
+    a7 = _mm256_add_pd(a7, _mm256_mul_pd(_mm256_loadu_pd(p0 + 7 + t), v));
+  }
+  edge_store(a0, e, o); edge_store(a1, e + 1, o + 1);
+  edge_store(a2, e + 2, o + 2); edge_store(a3, e + 3, o + 3);
+  edge_store(a4, e + 4, o + 4); edge_store(a5, e + 5, o + 5);
+  edge_store(a6, e + 6, o + 6); edge_store(a7, e + 7, o + 7);
+}
+
+static void edge_group4(const double *p0, const double *q0, double *e, double *o)
+{
+  __m256d a0 = _mm256_setzero_pd(), a1 = a0, a2 = a0, a3 = a0;
+  size_t t;
+  for (t = 0; t < 256u; t += 4) {
+    const __m256d v = _mm256_loadu_pd(q0 + t);
+    a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(p0 + t), v));
+    a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(p0 + 1 + t), v));
+    a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_loadu_pd(p0 + 2 + t), v));
+    a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_loadu_pd(p0 + 3 + t), v));
+  }
+  edge_store(a0, e, o); edge_store(a1, e + 1, o + 1);
+  edge_store(a2, e + 2, o + 2); edge_store(a3, e + 3, o + 3);
+}
+
+static void edge_blocks(const double *y, size_t n, size_t k0, unsigned nlags,
+                        size_t b, double *e, double *o)
 {
   unsigned l = 0;
-  /* Four lags with a full block b at a time: four independent chains, and the
-   * group's data stays in L1. Each block's own arithmetic is unchanged. */
-  for (; l + 4 <= nlags && k0 + l + 3 + 256u * (b + 1) <= n; l += 4) {
-    const size_t i0 = k0 + l + 256u * b;
-    const double *p0 = y + i0, *q0 = y + 256u * b; /* y[i - k] starts at 256 b */
-    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
-    __m256d a2 = _mm256_setzero_pd(), a3 = _mm256_setzero_pd();
-    double s[4];
-    size_t t;
-    unsigned q;
-    for (t = 0; t < 256u; t += 4) {
-      const __m256d v = _mm256_loadu_pd(q0 + t);
-      a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(p0 + t), v));
-      a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(p0 + 1 + t), v));
-      a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_loadu_pd(p0 + 2 + t), v));
-      a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_loadu_pd(p0 + 3 + t), v));
-    }
-    for (q = 0; q < 4; ++q) {
-      _mm256_storeu_pd(s, q == 0 ? a0 : q == 1 ? a1 : q == 2 ? a2 : a3);
-      pairs[2 * (l + q)] = s[0] + s[1];
-      pairs[2 * (l + q) + 1] = s[2] + s[3];
-    }
-  }
+  /* y[i - k] of block b starts at 256 b for every lag */
+  for (; l + 8 <= nlags && k0 + l + 7 + 256u * (b + 1) <= n; l += 8)
+    edge_group8(y + k0 + l + 256u * b, y + 256u * b, e + l, o + l);
+  for (; l + 4 <= nlags && k0 + l + 3 + 256u * (b + 1) <= n; l += 4)
+    edge_group4(y + k0 + l + 256u * b, y + 256u * b, e + l, o + l);
   for (; l < nlags; ++l) {
     const size_t k = k0 + l, i = k + 256u * b;
-    if (i >= n) { pairs[2 * l] = pairs[2 * l + 1] = 0.0; continue; } /* no block b */
-    edge_block1(y, i, n - i > 256u ? i + 256u : n, k, pairs + 2 * l);
+    if (i >= n) { e[l] = o[l] = 0.0; continue; } /* no block b (lane masked) */
+    edge_block1(y, i, n - i > 256u ? i + 256u : n, k, e + l, o + l);
   }
+}
+
+/* Double-double helpers on four lanes: the scalar dsd_edge.c functions,
+ * operation for operation. */
+static inline void v_two_sum(__m256d a, __m256d b, __m256d *hi, __m256d *lo)
+{
+  const __m256d s = _mm256_add_pd(a, b), v = _mm256_sub_pd(s, a);
+  *lo = _mm256_add_pd(_mm256_sub_pd(a, _mm256_sub_pd(s, v)), _mm256_sub_pd(b, v));
+  *hi = s;
+}
+
+static inline void v_quick_two_sum(__m256d a, __m256d b, __m256d *hi, __m256d *lo)
+{
+  const __m256d s = _mm256_add_pd(a, b);
+  *lo = _mm256_sub_pd(b, _mm256_sub_pd(s, a));
+  *hi = s;
+}
+
+static inline void v_dd_add(__m256d xh, __m256d xl, __m256d yh, __m256d yl,
+                            __m256d *rh, __m256d *rl)
+{
+  __m256d sh, sl, th, tl;
+  v_two_sum(xh, yh, &sh, &sl);
+  v_two_sum(xl, yl, &th, &tl);
+  sl = _mm256_add_pd(sl, th);
+  v_quick_two_sum(sh, sl, &sh, &sl);
+  sl = _mm256_add_pd(sl, tl);
+  v_quick_two_sum(sh, sl, rh, rl);
+}
+
+static inline void v_split(__m256d a, __m256d *hi, __m256d *lo)
+{
+  const __m256d c = _mm256_mul_pd(_mm256_set1_pd(134217729.0), a);
+  *hi = _mm256_sub_pd(c, _mm256_sub_pd(c, a));
+  *lo = _mm256_sub_pd(a, *hi);
+}
+
+/* (xh, xl) * (yh, yl): two_prod, then p.lo += x.hi * y.lo + x.lo * y.hi. */
+static inline void v_dd_mul(__m256d xh, __m256d xl, __m256d yh, __m256d yl,
+                            __m256d *rh, __m256d *rl)
+{
+  __m256d ph, pl, ah, al, bh, bl;
+  ph = _mm256_mul_pd(xh, yh);
+  v_split(xh, &ah, &al);
+  v_split(yh, &bh, &bl);
+  pl = _mm256_add_pd(_mm256_add_pd(_mm256_add_pd(_mm256_sub_pd(_mm256_mul_pd(ah, bh), ph),
+                                                 _mm256_mul_pd(ah, bl)),
+                                   _mm256_mul_pd(al, bh)),
+                     _mm256_mul_pd(al, bl));
+  pl = _mm256_add_pd(pl, _mm256_add_pd(_mm256_mul_pd(xh, yl), _mm256_mul_pd(xl, yh)));
+  v_quick_two_sum(ph, pl, rh, rl);
+}
+
+void lsx_dsd_edge_autocorr_avx2(const double *y, size_t n, unsigned m,
+                                double *aut, double *autl)
+{
+  unsigned k0;
+  for (k0 = 0; k0 <= m; k0 += 16) {
+    const unsigned nl = m + 1 - k0 < 16 ? m + 1 - k0 : 16;
+    const size_t nb = n > k0 ? (n - k0 + 255u) / 256u : 0;
+    __m256d ah[4], al[4];
+    double e[16], o[16], th[4], tl[4];
+    size_t b;
+    unsigned g, l;
+    for (g = 0; g < 4; ++g) ah[g] = al[g] = _mm256_setzero_pd();
+    for (l = 0; l < 16; ++l) e[l] = o[l] = 0.0; /* lanes beyond nl stay 0 */
+    for (b = 0; b < nb; ++b) {
+      /* lags with a block b: k0 + l + 256 b < n */
+      const size_t have = n - 256u * b > k0 ? n - 256u * b - k0 : 0;
+      edge_blocks(y, n, k0, nl, b, e, o);
+      for (g = 0; 4 * g < nl; ++g) {
+        __m256d sh, sl, rh, rl;
+        v_two_sum(_mm256_loadu_pd(e + 4 * g), _mm256_loadu_pd(o + 4 * g), &sh, &sl);
+        v_dd_add(ah[g], al[g], sh, sl, &rh, &rl);
+        if (have >= 4 * g + 4) { ah[g] = rh; al[g] = rl; }
+        else { /* keep the lanes of lags without block b */
+          const __m256i lane = _mm256_setr_epi64x(4 * g, 4 * g + 1, 4 * g + 2, 4 * g + 3);
+          const __m256d keep = _mm256_castsi256_pd(
+              _mm256_cmpgt_epi64(_mm256_set1_epi64x((long long)have), lane));
+          ah[g] = _mm256_blendv_pd(ah[g], rh, keep);
+          al[g] = _mm256_blendv_pd(al[g], rl, keep);
+        }
+      }
+    }
+    for (g = 0; 4 * g < nl; ++g) {
+      _mm256_storeu_pd(th, ah[g]);
+      _mm256_storeu_pd(tl, al[g]);
+      for (l = 0; l < 4 && 4 * g + l < nl; ++l) {
+        aut[k0 + 4 * g + l] = th[l];
+        autl[k0 + 4 * g + l] = tl[l];
+      }
+    }
+  }
+}
+
+/* Reversed load: lanes x[i], x[i-1], x[i-2], x[i-3]. */
+static inline __m256d load_rev(const double *x, size_t i)
+{
+  return _mm256_permute4x64_pd(_mm256_loadu_pd(x + i - 3), 0x1B);
+}
+
+unsigned lsx_dsd_edge_lev_dot_avx2(const double *ch, const double *cl,
+                                   const double *ah, const double *al, unsigned i,
+                                   double *qh, double *ql)
+{
+  /* lanes of (h0, l0): p[0..3]; (h1, l1): p[4..7] */
+  __m256d h0 = _mm256_setzero_pd(), l0 = h0, h1 = h0, l1 = h0, rh, rl;
+  unsigned j = 0;
+  for (; j + 7 < i; j += 8) {
+    v_dd_mul(_mm256_loadu_pd(ch + j), _mm256_loadu_pd(cl + j),
+             load_rev(ah, i - j), load_rev(al, i - j), &rh, &rl);
+    v_dd_add(h0, l0, rh, rl, &h0, &l0);
+    v_dd_mul(_mm256_loadu_pd(ch + j + 4), _mm256_loadu_pd(cl + j + 4),
+             load_rev(ah, i - j - 4), load_rev(al, i - j - 4), &rh, &rl);
+    v_dd_add(h1, l1, rh, rl, &h1, &l1);
+  }
+  v_dd_add(h0, l0, h1, l1, &rh, &rl);
+  _mm256_storeu_pd(qh, rh);
+  _mm256_storeu_pd(ql, rl);
+  return j;
+}
+
+unsigned lsx_dsd_edge_lev_update_avx2(double *ch, double *cl, unsigned i,
+                                      double rh, double rl)
+{
+  const __m256d vh = _mm256_set1_pd(rh), vl = _mm256_set1_pd(rl);
+  unsigned j = 0;
+  for (; j + 4 <= i / 2; j += 4) {
+    const size_t k = i - 1 - j; /* mirror lanes k, k-1, k-2, k-3 */
+    const __m256d loh = _mm256_loadu_pd(ch + j), lol = _mm256_loadu_pd(cl + j);
+    const __m256d hih = load_rev(ch, k), hil = load_rev(cl, k);
+    __m256d mh, ml, nh, nl;
+    v_dd_mul(vh, vl, hih, hil, &mh, &ml);
+    v_dd_add(loh, lol, mh, ml, &nh, &nl);
+    _mm256_storeu_pd(ch + j, nh);
+    _mm256_storeu_pd(cl + j, nl);
+    v_dd_mul(vh, vl, loh, lol, &mh, &ml);
+    v_dd_add(hih, hil, mh, ml, &nh, &nl);
+    _mm256_storeu_pd(ch + k - 3, _mm256_permute4x64_pd(nh, 0x1B));
+    _mm256_storeu_pd(cl + k - 3, _mm256_permute4x64_pd(nl, 0x1B));
+  }
+  return j;
 }
 
 double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m)
