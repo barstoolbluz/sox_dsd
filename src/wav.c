@@ -2309,8 +2309,8 @@ static int stopwrite_wav(sox_format_t * ft)
         /* If file header needs fixing up, for example it needs the */
         /* the number of samples in a field, seek back and write them here. */
         if (wav->numSamples <= 0xffffffff &&
-            ((wav->native_writer && wav->numSamples == wav->native_frames_expected) ||
-             (ft->signal.length && wav->numSamples == ft->signal.length))) {
+            ft->signal.length && ft->signal.channels &&
+            wav->numSamples == ft->signal.length / ft->signal.channels) {
           /* This fast path leaves the first header in place.  If that header
            * had to use MS_UNSPEC because the RIFF size overflowed while the
            * sample count still fit, emit the advisory here; suppressing first-
@@ -2339,7 +2339,12 @@ static int stopwrite_wav(sox_format_t * ft)
                 lsx_fail_errno(ft,SOX_EOF,"can't rewind output file to rewrite header");
                 return SOX_EOF;
           }
+          /* The old header may contain nonzero provisional sizes.  A
+           * sparse seek cannot overwrite them with zero: force real writes
+           * only while replacing the header, then restore seekability. */
+          ft->seekable = sox_false;
           result = wavwritehdr(ft, 1);
+          ft->seekable = sox_true;
           if (fseek(ft->fp, o, SEEK_SET) != 0) {
                 lsx_fail_errno(ft, errno, "can't restore output position after rewriting header");
                 result = SOX_EOF;
