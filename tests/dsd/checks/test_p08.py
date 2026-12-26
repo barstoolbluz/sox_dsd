@@ -48,7 +48,11 @@ def main() -> int:
     plan_results.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='dsd-p08-') as d:
         tmp=Path(d)
-        bits_a=fixtures.bits(32801,1,'69')
+        # Since 1.1.4 an exact idle cycle such as 0x69 repeated decodes to exact
+        # silence (the decoder continues it at both edges), which would leave
+        # the gain, normalization and graph comparisons below nothing to
+        # compare. Use a deterministic random stream.
+        bits_a=fixtures.bits(32801,1,'random')
         bits_b=fixtures.bits(16507,1,'distinct')
         bits_2=fixtures.bits(65545,2,'distinct')
         files={}

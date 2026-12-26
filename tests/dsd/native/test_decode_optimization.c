@@ -107,6 +107,20 @@ static double *stream(unsigned native,unsigned pcm,unsigned channels,
   free(bits);sox_dsd_decoder_destroy(d);return output;
 }
 
+/* The reconstruction holds its first decisions until the start edge
+ * continuation is known. A context poked to an advanced frame count must be
+ * past that hold, as every real stream at that count is: end the hold as an
+ * empty prefix would (no continuation, nothing held to replay). */
+static void end_hold(lsx_dsd_reconstruction *f)
+{
+  if (f->lut && f->lut->holding) {
+    const uint64_t n=f->real_frames;
+    f->real_frames=0;
+    lut_start(f);
+    f->real_frames=n;
+  }
+}
+
 static void errors_and_boundaries(const char *tier)
 {
   const unsigned natives[]={2822400,5644800,11289600};
@@ -136,6 +150,7 @@ static void errors_and_boundaries(const char *tier)
     size_t in=8,cap=8;
     uint64_t expected;
     ++serial;
+    end_hold(d->front);
     d->native_frames=d->front->real_frames=limit-3;
     REQUIRE(lsx_dsd_count_convert(d->native_frames,natives[r],pcms[p],&d->target));
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NUMERIC_ERROR);

@@ -92,6 +92,17 @@ dsd_test_lut_SOURCES = ../tests/dsd/native/test_lut.c
 dsd_test_lut_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_lut_LDADD = $(top_builddir)/src/libsox_ng.la
 
+# Edge continuation: idle-cycle contract of the private front end (every FIR
+# tier) and of the public decoder; receipts compare two builds.
+EXTRA_PROGRAMS += dsd_test_p40_edges
+dsd_test_p40_edges_SOURCES = ../tests/dsd/native/test_p40_edges.c
+dsd_test_p40_edges_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_p40_edges_LDADD = $(top_builddir)/src/libsox_ng.la
+EXTRA_PROGRAMS += dsd_test_p40_public_edges
+dsd_test_p40_public_edges_SOURCES = ../tests/dsd/native/test_p40_public_edges.c
+dsd_test_p40_public_edges_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_p40_public_edges_LDADD = $(top_builddir)/src/libsox_ng.la
+
 # P07 final SRC + public binary64 decoder contract (opt-in, not generic).
 EXTRA_PROGRAMS += dsd_test_p07
 dsd_test_p07_SOURCES = ../tests/dsd/native/test_p07.c

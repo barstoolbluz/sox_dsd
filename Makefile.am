@@ -748,6 +748,19 @@ check-dsd-lut: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/checks/test_lut_cli.py" \
 	  --sox "$(abs_builddir)/src/sox"
 
+# DSD decode edge continuation. The idle-cycle contract runs in candidate
+# mode (an exact balanced idle stream decodes to zero, the continuation
+# equals a materialized idle extension, five call schedules agree). The
+# receipts on stdout can be compared with those of another build by
+# tests/dsd/checks/verify_p40_edges.py and verify_p40_public_edges.py.
+EXTRA_DIST += tests/dsd/native/test_p40_edges.c tests/dsd/native/test_p40_public_edges.c \
+  tests/dsd/checks/verify_p40_edges.py tests/dsd/checks/verify_p40_public_edges.py
+.PHONY: check-dsd-edges
+check-dsd-edges: all
+	$(MAKE) -C test dsd_test_p40_edges$(EXEEXT) dsd_test_p40_public_edges$(EXEEXT)
+	$(abs_builddir)/test/dsd_test_p40_edges$(EXEEXT) candidate > /dev/null
+	$(abs_builddir)/test/dsd_test_p40_public_edges$(EXEEXT) candidate > /dev/null
+
 # Decoder optimization measurements; production policy remains unchanged.
 EXTRA_DIST += tests/dsd/benchmarks/bench_decode_optimization.py
 
