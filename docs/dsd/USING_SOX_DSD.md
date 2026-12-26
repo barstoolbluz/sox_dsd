@@ -92,15 +92,17 @@ sox --dsd-clip error --auto-headroom --report encode.json \
 
 `--headroom` accepts a **nonnegative attenuation** in dB (`0` through `120`),
 not a signed gain: `--headroom 2` requests exactly a 2 dB cut. `--headroom 0`
-is equivalent to the DSD64/128/256 default for input that remains within the
-nominal 0.5 ceiling; on DSD512/1024 and DSD256 v1 replay it overrides the historical 0.91515 dB
-implicit cut. Inter-sample overshoots may still exceed nominal full scale,
+is equivalent to the default of the unity-gain encoders (DSD64/128, the DSD256 R5
+default and binary64 DSD1024 SDM-8) for input that remains within the nominal 0.5
+ceiling; on DSD512, legacy-precision DSD1024 and DSD256 v1 replay it overrides the
+historical 0.91515 dB implicit cut. Inter-sample overshoots may still exceed nominal full scale,
 regardless of source sample peaks.
 
 `--auto-headroom` measures the actual source-rate conversion, prefilter,
 final interpolation and finite tail. It applies **one shared attenuation
 across all channels**, without boosting quiet audio, and only if needed.
-Its target is **0.5 at DSD64/128/256 defaults** and **0.45 at DSD512/1024 or DSD256 v1 replay** (native
+Its target is **0.5 at the DSD64/128/256 defaults and binary64 DSD1024** and **0.45 at
+DSD512, legacy-precision DSD1024 or DSD256 v1 replay** (native
 modulator input units). The certified rate's target is nominal full scale, not
 a lower stability margin. The plain and measured defaults are bit-identical
 for a signal whose interpolated peak is within the relevant target. The two

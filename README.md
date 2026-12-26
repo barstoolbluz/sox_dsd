@@ -21,11 +21,14 @@ than treating all DSD-to-PCM conversions as interchangeable.
 
 **DSD512 and DSD1024 file and transport paths are enabled as of P21
 (2026-10-23).** DSF and DSDIFF support native read/write, WSD supports
-native read, and DoP transport is enabled for both clocks. The available
-DSD512/1024 mastering encoders use v2 CLANS-7. Their prior stability
-results were obtained with the old front end; stability with the 1.1.2 FIR
-front end has not yet been retested. The DSD256 mastering encoder has the
-same retest status. The v1 DSD512/1024 encoders remain unqualified. File
+native read, and DoP transport is enabled for both clocks. The DSD512
+mastering encoder and the legacy-precision DSD1024 encoder use v2 CLANS-7.
+Their prior stability results were obtained with the old front end;
+stability with the 1.1.2 FIR front end has not yet been retested. The DSD256
+v1 replay profile has the same retest status. Binary64 DSD1024 uses the
+development SDM1024 (SDM-8) encoder; its `--plan` entry also reports that its
+stability with the 1.1.2 front end is not yet retested. The DSD256 default is
+the owner-qualified v4 R5 encoder. The v1 DSD512/1024 encoders remain unqualified. File
 and DoP authorization does not establish support
 on any particular player, DAC or transport device. See
 [the P21 authorization record](docs/dsd/amendments/P21_HIGH_RATE_ENABLEMENT_2026-10-23.md).
@@ -39,9 +42,11 @@ unversioned, for example:
     sox --decode decode.mastering.dsd64 \
       input.dsf -r 176400 -b 24 output.wav
 
-The *encoder* retains its versioned v3/v1/v2 identities and original
-modulators. At DSD256+, only its linear mastering front end changes to
-1.1.2; the v3 DSD64/128 certified front ends are unchanged.
+The *encoder* IDs remain versioned: v3 at DSD64/128, v4 (R5) at DSD256, v2
+at DSD512 and legacy-precision DSD1024, and `encode.sdm1024.v1.dsd1024` for
+binary64 DSD1024. The v2 encoders and the v1 DSD256 replay profile keep their
+original modulators; only their linear mastering front end changes to 1.1.2. The v3
+DSD64/128 certified front ends are unchanged.
 
 Loud PCM masters may exceed full scale *between* samples. **DSD64 and
 DSD128**, which use the mathematically certified switched-resonator modulators,
@@ -51,12 +56,17 @@ interpolated excursions above nominal native full scale (0.5, corresponding to
 0 dBFS PCM with reference scaling 0.5) are clipped and reported. The kernel's
 independently enforced certified input bound remains 0.5 + 2^-28.
 
-The DSD256/512/1024 modulators do not have that proof and retain their
-historical 0.9 default gain and 0.45 protective ceiling. `--headroom DB`
-requests an explicit fixed cut; `--headroom 0` equals the DSD64/128 default
-for in-range material. `--auto-headroom` measures the complete interpolated
-peak and, when necessary, applies one common cut across channels: to nominal
-0.5 at DSD64/128 or 0.45 at other rates. `--dsd-clip error` disables clipping
+The other modulators do not have that proof. The owner-qualified DSD256 R5
+default and the DSD64 SDM-7, SDM-10 and SDM-12 profiles also use unity default
+gain and a 0.5 ceiling. The binary64 DSD1024 SDM1024 (SDM-8) encoder uses unity
+default gain and a strict 0.5 admission limit: it does not clip, and it refuses
+input above 0.5 even in warn mode. DSD512, legacy-precision
+DSD1024 and the DSD256 v1 replay profile retain the historical 0.9 default
+gain and 0.45 protective ceiling. `--headroom DB` requests an explicit fixed
+cut; `--headroom 0` equals the unity-gain default for in-range material.
+`--auto-headroom` measures the complete interpolated peak and, when
+necessary, applies one common cut across channels: to nominal 0.5 for the
+unity-gain encoders or 0.45 for the others. `--dsd-clip error` disables clipping
 and fails on input outside the admitted envelope. `--plan` and `--report`
 disclose each rate's actual policy. See
 [the Phase 01 level-policy decision](docs/dsd/PHASE01_OWNER_LEVEL_POLICY_2026-11-09.md).

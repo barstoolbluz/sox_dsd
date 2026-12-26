@@ -1628,10 +1628,14 @@ report.  No samples from the failed processing block are published.
 A pipe may already contain earlier completed blocks; a failed regular
 file is removed.  The ordinary integer-PCM graph boundary retains the
 standard SoX saturation behavior.  In warning mode, the certified DSD64 and
-DSD128 mastering modulators, the DSD256 R5 default and the DSD64 SDM-12 profile use unity gain (0 dB default headroom) and a
-0.5 native input warning/clip ceiling, reflecting the owner-approved
-certified input envelope or owner qualification.  DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain the default
+DSD128 mastering modulators, the DSD256 R5 default and the DSD64 SDM-7, SDM-10 and SDM-12 profiles use unity gain (0 dB default headroom) and a
+0.5 native input warning/clip ceiling.  For the certified modulators and R5
+this reflects the owner-approved certified input envelope or owner
+qualification; SDM-7, SDM-10 and SDM-12 are development profiles with an
+exact 0.5 envelope.  DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain the default
 0.9 linear gain (a 0.91515 dB cut) and the 0.45 warning/clip ceiling.
+Binary64 DSD1024 (SDM1024) also uses unity gain, but has no warning ceiling:
+it refuses peaks above 0.5 in both modes.
 Native clipped samples are counted and warned about.  In
 .B error
 mode, the default gain is unity at every DSD rate and clipping is not
@@ -1640,8 +1644,8 @@ interpolated peaks above 0.5 nominal modulator-input units are refused,
 subject only to a two-source-int32-LSB admission tolerance (at 0.5 scale:
 2/2147483647 times 0.5, approximately 4.66e-10).  A peak within that
 tolerance is still checked against the selected kernel's safety guards;
-it is not silently clamped.  SDM-12 and DSD256 R5 admit no peak above 0.5.
-At DSD512/1024 and DSD256 v1 replay, the error-mode refusal
+it is not silently clamped.  SDM-7, SDM-10, SDM-12, DSD256 R5 and SDM1024 admit no peak above 0.5.
+At DSD512, legacy-precision DSD1024 and DSD256 v1 replay, the error-mode refusal
 threshold is therefore higher than the warning-mode 0.45 ceiling.  An
 explicit
 .B \-\-headroom
@@ -1661,10 +1665,11 @@ cuts exactly 2 dB.  Explicit fixed headroom replaces the rate- and
 mode-specific default gain rather than adding to it.
 .B --headroom 0
 requests unity gain: this agrees with the default in warning mode for
-DSD64/128/256 defaults and in error mode at every rate; for DSD512, legacy-precision DSD1024 or DSD256 v1 replay warning
+DSD64/128/256 defaults and binary64 DSD1024 (SDM1024), and in error mode at every rate; for DSD512, legacy-precision DSD1024 or DSD256 v1 replay warning
 mode it instead bypasses the implicit 0.91515 dB cut.  If warn mode is
 selected, residual interpolated peaks are clipped at 0.5 for DSD64/128/256 defaults
-or 0.45 for DSD512, legacy-precision DSD1024 and DSD256 v1 replay with a warning.  Under
+or 0.45 for DSD512, legacy-precision DSD1024 and DSD256 v1 replay with a warning;
+SDM1024 refuses them in either mode.  Under
 .B --dsd-clip error
 excessive peaks are refused, not clipped.  This option neither
 normalizes audio nor changes input files.  It is unavailable for PCM-only
