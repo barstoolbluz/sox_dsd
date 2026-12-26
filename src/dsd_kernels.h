@@ -109,6 +109,19 @@ double lsx_dsd_fir_avx1_direct(const double *, size_t, const double *, int);
 #if defined(HAVE_DSD_AVX2)
 extern const lsx_dsd_kernel lsx_dsd_kernel_avx2;
 double lsx_dsd_fir_avx2_direct(const double *, size_t, const double *, int);
+/* Edge prediction (dsd_edge.c). Each vector lane is one of the scalar code's
+ * four interleaved partial sums, filled in the same order with a separate
+ * multiply and add (no FMA): results are bit-identical to the scalar code.
+ * blocks: block b of lag k covers i in [k + 256 b, min(k + 256 b + 256, n));
+ * for the lags k = k0 .. k0 + nlags - 1, pairs[2l] = s0 + s1 and
+ * pairs[2l+1] = s2 + s3 of y[i] * y[i - k] for lag k0 + l (lane =
+ * (i - block start) mod 4, the remainder of a short block added to s0;
+ * a lag without block b gets 0 and 0).
+ * dot: -((s0 + s1) + (s2 + s3)) of h[-j] * lpc[j], j < m (lane = j mod 4,
+ * remainder added to s0). */
+void lsx_dsd_edge_blocks_avx2(const double *y, size_t n, size_t k0,
+                              unsigned nlags, size_t b, double *pairs);
+double lsx_dsd_edge_dot_avx2(const double *h, const double *lpc, unsigned m);
 #endif
 
 #if defined(HAVE_DSD_AVX512)

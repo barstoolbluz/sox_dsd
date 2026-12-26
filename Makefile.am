@@ -608,7 +608,7 @@ EXTRA_DIST += tests/dsd/bench_hotfix_dff.py \
 EXTRA_DIST += src/dsd_packed.h src/dsd_packed.c
 EXTRA_DIST += src/dsd_coeffs.h src/dsd_decode.h src/dsd_kernels.h \
   tests/dsd/generate_coeffs.py tests/dsd/certify_filters.py \
-  tests/dsd/test_decode.c tests/dsd/test_decode.py \
+  tests/dsd/test_decode.c tests/dsd/test_decode.py tests/dsd/test_edge.c \
   tests/dsd/bench_decode.py tests/dsd/test_decode_faults.c tests/dsd/reference/p06_coefficients.json \
   docs/dsd/handoffs/P06.md
 EXTRA_DIST += docs/dsd/briefs/P07.md

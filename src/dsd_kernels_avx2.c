@@ -174,6 +174,70 @@ static int sdm_avx2_block(sdm_normal_t *s,const double *input,
   return 0;
 }
 
+/* Edge prediction kernels (see dsd_kernels.h): one partial sum per lane. */
+/* One block of the generic shape: [i, end) of lag k, lanes as the scalar code. */
+static void edge_block1(const double *y, size_t i, size_t end, size_t k, double *pair)
+{
+  __m256d acc = _mm256_setzero_pd();
+  double s[4];
+  for (; i + 3 < end; i += 4)
+    acc = _mm256_add_pd(acc, _mm256_mul_pd(_mm256_loadu_pd(y + i),
+                                           _mm256_loadu_pd(y + i - k)));
+  _mm256_storeu_pd(s, acc);
+  for (; i < end; ++i) s[0] += y[i] * y[i - k];
+  pair[0] = s[0] + s[1];
+  pair[1] = s[2] + s[3];
+}
+
+void lsx_dsd_edge_blocks_avx2(const double *y, size_t n, size_t k0,
+                              unsigned nlags, size_t b, double *pairs)
+{
+  unsigned l = 0;
+  /* Four lags with a full block b at a time: four independent chains, and the
+   * group's data stays in L1. Each block's own arithmetic is unchanged. */
+  for (; l + 4 <= nlags && k0 + l + 3 + 256u * (b + 1) <= n; l += 4) {
+    const size_t i0 = k0 + l + 256u * b;
+    const double *p0 = y + i0, *q0 = y + 256u * b; /* y[i - k] starts at 256 b */
+    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
+    __m256d a2 = _mm256_setzero_pd(), a3 = _mm256_setzero_pd();
+    double s[4];
+    size_t t;
+    unsigned q;
+    for (t = 0; t < 256u; t += 4) {
+      const __m256d v = _mm256_loadu_pd(q0 + t);
+      a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(p0 + t), v));
+      a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(p0 + 1 + t), v));
+      a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_loadu_pd(p0 + 2 + t), v));
+      a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_loadu_pd(p0 + 3 + t), v));
+    }
+    for (q = 0; q < 4; ++q) {
+      _mm256_storeu_pd(s, q == 0 ? a0 : q == 1 ? a1 : q == 2 ? a2 : a3);
+      pairs[2 * (l + q)] = s[0] + s[1];
+      pairs[2 * (l + q) + 1] = s[2] + s[3];
+    }
+  }
+  for (; l < nlags; ++l) {
+    const size_t k = k0 + l, i = k + 256u * b;
+    if (i >= n) { pairs[2 * l] = pairs[2 * l + 1] = 0.0; continue; } /* no block b */
+    edge_block1(y, i, n - i > 256u ? i + 256u : n, k, pairs + 2 * l);
+  }
+}
+
+double lsx_dsd_edge_dot_avx2(const double *h, const double *lpc, unsigned m)
+{
+  __m256d acc = _mm256_setzero_pd();
+  double s[4];
+  unsigned j = 0;
+  for (; j + 3 < m; j += 4) {
+    /* h[-j-3] .. h[-j], reversed to h[-j] .. h[-j-3] to match lpc[j..j+3] */
+    const __m256d x = _mm256_permute4x64_pd(_mm256_loadu_pd(h - j - 3), 0x1B);
+    acc = _mm256_add_pd(acc, _mm256_mul_pd(x, _mm256_loadu_pd(lpc + j)));
+  }
+  _mm256_storeu_pd(s, acc);
+  for (; j < m; ++j) s[0] += h[-(ptrdiff_t)j] * lpc[j];
+  return -((s[0] + s[1]) + (s[2] + s[3]));
+}
+
 const lsx_dsd_kernel lsx_dsd_kernel_avx2 = {
   "avx2", LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2,
   fir_avx2_block,lsx_dsd_fir_avx2_direct,sdm_avx2_block

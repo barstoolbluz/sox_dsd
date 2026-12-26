@@ -87,6 +87,12 @@ dsd_test_decode_SOURCES = ../tests/dsd/test_decode.c
 dsd_test_decode_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_decode_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
 
+# Edge predictor: AVX2 inner loops bit-identical to the scalar code; opt-in.
+EXTRA_PROGRAMS += dsd_test_edge
+dsd_test_edge_SOURCES = ../tests/dsd/test_edge.c
+dsd_test_edge_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_edge_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
+
 # Include production decoder source with deterministic calloc failure injection.
 EXTRA_PROGRAMS += dsd_test_decode_faults
 dsd_test_decode_faults_SOURCES = ../tests/dsd/test_decode_faults.c
