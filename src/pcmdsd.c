@@ -1233,6 +1233,15 @@ int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint
   if (p->sdm12) lsx_sdm12_stream_restore(p->sdm12,b->sdm12);
   b->valid=0;return 1;
 }
+/* The ordinary native-precision coordinator serializes complete lane
+ * calls. Legacy effect flows and experimental concurrent lanes do not
+ * enter this ownership transfer. */
+void lsx_pcmdsd_serial_handoff(lsx_pcmdsd *next,lsx_pcmdsd *previous)
+{
+  if (next && previous && next->sdm7 && previous->sdm7)
+    lsx_sdm7_stream_handoff(next->sdm7,previous->sdm7);
+}
+
 void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
 {
   if (!p) return;

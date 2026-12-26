@@ -12,6 +12,9 @@ typedef struct lsx_sdm7_stream lsx_sdm7_stream;
 int lsx_sdm7_stream_create(unsigned workers,unsigned channel,unsigned channels,
     lsx_sdm7_stream **out);
 void lsx_sdm7_stream_destroy(lsx_sdm7_stream *);
+/* Transfer a quiescent pool between consecutive serial lanes. No stream
+ * state, worker request or numerical/report state is transferred. */
+void lsx_sdm7_stream_handoff(lsx_sdm7_stream *next,lsx_sdm7_stream *previous);
 /* Transaction scratch for a permanently workerless stream. Preserve the
  * original requested count. Save is nonmutating; restore is allocation-free. */
 size_t lsx_sdm7_stream_checkpoint_bytes(void);

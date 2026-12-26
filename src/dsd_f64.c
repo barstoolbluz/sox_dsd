@@ -528,6 +528,8 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
     sox_dsd_status_t status;
     const double *in=e->planar+c*LSX_DSD_F64_ENCODE_INPUT+at;
+    if (e->channels>1)
+      lsx_pcmdsd_serial_handoff(e->channel[c],e->channel[c?c-1:e->channels-1]);
     if (packed) {
       uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
       status=pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],
@@ -902,6 +904,8 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     size_t n=capacity, ni=0;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
     sox_dsd_status_t status;
+    if (e->channels>1)
+      lsx_pcmdsd_serial_handoff(e->channel[c],e->channel[c?c-1:e->channels-1]);
     if (packed) {
       uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
       status=pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],NULL,NULL,&ni,out,&n,1):

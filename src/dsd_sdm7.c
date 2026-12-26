@@ -141,6 +141,29 @@ void lsx_sdm7_stream_destroy(lsx_sdm7_stream *p)
 #endif
     free(p);
 }
+void lsx_sdm7_stream_handoff(lsx_sdm7_stream *next,lsx_sdm7_stream *previous)
+{
+#ifdef SDM7_X86_WORKERS
+    if (!next || !previous || next==previous || !previous->pool) return;
+    /* Both pool implementations drain speculative work before returning.
+     * Only a serial coordinator may call this at a completed lane boundary.
+     * Incompatible allocation must retire the previous pool before the
+     * next lane can allocate one; never import its worker admission. */
+    if (next->pool || next->tier!=previous->tier || next->ncpus<2 ||
+        next->ncpus!=previous->ncpus ||
+        memcmp(next->cpus,previous->cpus,next->ncpus*sizeof(*next->cpus))) {
+        destroy_pool(previous);
+        return;
+    }
+    next->pool=previous->pool;
+    next->pool_workers=previous->pool_workers;
+    memcpy(next->pool_cpus,previous->pool_cpus,sizeof(next->pool_cpus));
+    previous->pool=NULL;
+    previous->pool_workers=0;
+#else
+    (void)next;(void)previous;
+#endif
+}
 /* Checkpoint admission is based on immutable worker allocation, not
  * observed past utilization or the requested count. No live worker ownership
  * may enter a value snapshot. Preserve the request and telemetry verbatim. */

@@ -154,6 +154,7 @@ int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *,lsx_pcmdsd *);
 int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *);
 void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *,int);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
+void lsx_pcmdsd_serial_handoff(lsx_pcmdsd *next,lsx_pcmdsd *previous);
 /* R5 native diagnostic snapshot, not a public ABI. */
 sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *,lsx_r5_state *);
 /* Private common-prefix two-channel native binary64 pump, max 512 frames. */
