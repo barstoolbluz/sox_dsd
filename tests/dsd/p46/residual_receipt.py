@@ -2,13 +2,18 @@
 """Coverage checks for unmodified owner residual harness output, not new ceilings."""
 import argparse
 import math
+import re
 from pathlib import Path
 
 def check_dsd(lines,expected):
+    rows=[line for line in lines if line.strip()]
+    if len(rows)<2 or not re.fullmatch(r"binary .+; env -; 96 cuts of 0\.25 s",rows[0]):
+        raise ValueError("missing or incorrect 96-cut header")
+    if rows[1].split()!= "src rate path floor first med worst last med worst inner max fail".split():
+        raise ValueError("incorrect column header")
     seen=set()
-    for line in lines:
+    for line in rows[2:]:
         words=line.split()
-        if not words or words[0] in ('binary','src'): continue
         if len(words)!=10 or not words[1].startswith('DSD'):
             raise ValueError('invalid or failed residual row: '+line)
         key=(words[0],int(words[1][3:]),words[2])
@@ -16,6 +21,8 @@ def check_dsd(lines,expected):
             raise ValueError('unexpected or duplicate residual row: '+line)
         if not all(math.isfinite(float(x)) for x in words[3:9]) or int(words[9])!=0:
             raise ValueError('nonfinite or failed residual row: '+line)
+        if float(words[4])>float(words[5]) or float(words[6])>float(words[7]):
+            raise ValueError("median exceeds worst: "+line)
         seen.add(key)
     if seen!=expected: raise ValueError('missing residual rows')
     return len(seen)
