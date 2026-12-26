@@ -11,9 +11,13 @@ static double *p15_original_dft[2];
 static size_t p15_original_dft_length[2];
 static unsigned p15_dft_captured;
 static double *p15_capture_design_lpf(double, double, double, double, int *, int, double);
+static double *p15_capture_design_lpf_checked(double, double, double, double, int *, int, double);
 #define lsx_design_lpf p15_capture_design_lpf
+#define lsx_design_lpf_checked p15_capture_design_lpf_checked
 #define lsx_rate_effect_fn p15_local_rate_effect_fn
 #define lsx_rate_f64_create p15_local_rate_f64_create
+#define lsx_rate_f64_create_paced p15_local_rate_f64_create_paced
+#define lsx_rate_f64_clone_pristine p15_local_rate_f64_clone_pristine
 #define lsx_rate_f64_process p15_local_rate_f64_process
 #define lsx_rate_f64_finish p15_local_rate_f64_finish
 #define lsx_rate_f64_destroy p15_local_rate_f64_destroy
@@ -27,15 +31,15 @@ static double *p15_capture_design_lpf(double, double, double, double, int *, int
 #define lsx_rate_f64_checkpoint_required p15_local_rate_f64_checkpoint_required
 #include "../../src/rate.c"
 #undef lsx_design_lpf
+#undef lsx_design_lpf_checked
 #include <inttypes.h>
 #include <errno.h>
 
 /* Real design symbol, linked from the independently built library. */
 extern double *lsx_design_lpf(double, double, double, double, int *, int, double);
-static double *p15_capture_design_lpf(double fp,double fs,double fn,double att,
-                                      int *ntaps,int phases,double beta)
+extern double *lsx_design_lpf_checked(double, double, double, double, int *, int, double);
+static double *p15_capture_taps(double *result, double fn, int *ntaps, int phases, double beta)
 {
-  double *result=lsx_design_lpf(fp,fs,fn,att,ntaps,phases,beta);
   if (fn > 0 && phases < 0 && beta == -1. && result) {
     if (p15_dft_captured < 2 && *ntaps > 0 && *ntaps < 200000) {
       size_t n=(size_t)*ntaps;
@@ -47,6 +51,18 @@ static double *p15_capture_design_lpf(double fp,double fs,double fn,double att,
     }
   }
   return result;
+}
+static double *p15_capture_design_lpf(double fp,double fs,double fn,double att,
+                                      int *ntaps,int phases,double beta)
+{
+  return p15_capture_taps(lsx_design_lpf(fp,fs,fn,att,ntaps,phases,beta),
+      fn,ntaps,phases,beta);
+}
+static double *p15_capture_design_lpf_checked(double fp,double fs,double fn,double att,
+                                      int *ntaps,int phases,double beta)
+{
+  return p15_capture_taps(lsx_design_lpf_checked(fp,fs,fn,att,ntaps,phases,beta),
+      fn,ntaps,phases,beta);
 }
 
 static int kind(const stage_t *s, int *order, const double **coefs,
@@ -149,7 +165,8 @@ int main(int argc,char **argv)
       !parse_rate(argv[2],&out) || in==out) return 2;
   bits=180. / (20. * log10(2.)) - 1.;
   err=rate_init(&p,&shared,in,out,bits,50.,95.,100.,rolloff_none,
-                sox_false,sox_false,-1,400,sox_false,sox_true);
+                sox_false,sox_false,-1,400,sox_false,sox_true,
+                sox_false,1); /* ordinary finite decode SRC, checked init */
   if (err || p.num_stages<1 || p.num_stages>10) return 3;
   fp=fopen(argv[3],"wb");
   if (!fp) { rate_close(&p); return 4; }
