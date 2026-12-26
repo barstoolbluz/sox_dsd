@@ -4,6 +4,9 @@
 #include "pcmdsd.h"
 #include "rate.c"
 #include <inttypes.h>
+#ifdef HAVE_OPENMP
+#include <omp.h>
+#endif
 #define C(x) do {if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 2;}}while(0)
 enum {LANES=4,FRAMES=1024,BLOCK=512};
 static unsigned banks[2],creates[2],clones[2];
@@ -33,10 +36,13 @@ sox_dsd_status_t __wrap_lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
 }
 int main(int argc,char **argv)
 {
-  C(argc==3);int scan=atoi(argv[1]);
+  C(argc==3 || argc==4);int scan=atoi(argv[1]),threaded=argc==4;
+#ifndef HAVE_OPENMP
+  C(!threaded);
+#endif
   sox_effect_t e[LANES]={0};lsx_pcmdsd_private p[LANES]={0};
   sox_sample_t input[LANES][FRAMES],out[LANES][BLOCK];
-  sox_globals.use_threads=sox_false;
+  sox_globals.use_threads=threaded;
   FILE *f=fopen(argv[2],"wb");C(f);
   for(unsigned c=0;c<LANES;++c){
     e[c].priv=&p[c];e[c].flow=c;e[c].flows=LANES;e[c].in_signal.rate=44100;e[c].in_signal.channels=LANES;
@@ -48,11 +54,22 @@ int main(int argc,char **argv)
   }
   size_t used=0,produced=0;
   while(used<FRAMES){
-    size_t take=0,made=0;
+    size_t n[LANES],m[LANES];int status[LANES],workers[LANES]={0};
+#ifdef HAVE_OPENMP
+    #pragma omp parallel for if(threaded) num_threads(LANES)
+#endif
     for(unsigned c=0;c<LANES;++c){
-      size_t n=FRAMES-used,m=BLOCK;C(lsx_pcmdsd_flow(e+c,input[c]+used,out[c],&n,&m)==SOX_SUCCESS);
-      if(c)C(take==n && made==m);take=n;made=m;
-      C(fwrite(out[c],sizeof(**out),m,f)==m);
+      n[c]=FRAMES-used;m[c]=BLOCK;
+      status[c]=lsx_pcmdsd_flow(e+c,input[c]+used,out[c],&n[c],&m[c]);
+#ifdef HAVE_OPENMP
+      workers[c]=omp_get_num_threads();
+#endif
+    }
+    size_t take=n[0],made=m[0];
+    for(unsigned c=0;c<LANES;++c){
+      C(status[c]==SOX_SUCCESS && n[c]==take && m[c]==made);
+      if(threaded)C(workers[c]==LANES);
+      C(fwrite(out[c],sizeof(**out),made,f)==made);
     }
     C(take||made);used+=take;produced+=made;
   }
