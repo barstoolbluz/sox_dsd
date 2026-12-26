@@ -52,5 +52,17 @@ int main(void)
   printf("read-physical status=%d bytes=%zu error=%d feof=%d ferror=%d\n",st,n,ft.sox_errno,!!feof(ft.fp),!!ferror(ft.fp));
   C(st==FLAC__STREAM_DECODER_READ_STATUS_ABORT && !n && ft.sox_errno==EBADF && !feof(ft.fp) && ferror(ft.fp));
   C(fclose(ft.fp)==0);
+  /* Actual physical write refusal, with stdio buffering disabled before
+   * the first operation: distinguish a codec write error from success. */
+  memset(&ft,0,sizeof(ft));ft.filename=(char*)"synthetic-full-device";
+  ft.fp=fopen("/dev/full","wb");C(ft.fp);
+  C(setvbuf(ft.fp,NULL,_IONBF,0)==0);
+  errno=0;
+  memset(bytes,0x55,sizeof(bytes));
+  st=flac_stream_encoder_write_callback(NULL,bytes,sizeof(bytes),0,0,&ft);
+  printf("write-physical status=%d error=%d ferror=%d\n",st,ft.sox_errno,!!ferror(ft.fp));
+  /* lsx_writebuf deliberately clears the stdio error after latching errno. */
+  C(st==FLAC__STREAM_ENCODER_WRITE_STATUS_FATAL_ERROR && ft.sox_errno==ENOSPC && !ferror(ft.fp));
+  C(fclose(ft.fp)==0);
   return fail;
 }
