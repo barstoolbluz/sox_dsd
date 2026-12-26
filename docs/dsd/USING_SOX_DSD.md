@@ -187,6 +187,18 @@ sox --dsd-level sacd source.dsf sacd-level.wav
 
 `preserve` is the default. `sacd` changes amplitude; it is **not** normalization or clipping prevention. A raised reconstruction level can exceed the PCM output range. If you subsequently encode DSD again within the same processing graph, the planner also tracks the reference calibration so that a requested gain is not silently halved or doubled. Saved standalone PCM files do not carry that private in-process reference tag.
 
+### The start and the end of a stream
+
+A DSD file is a cut from a longer noise-shaped bitstream. The reconstruction filters need samples beyond both ends. Up to 1.1.3 the decoder used numeric zero there, and the abrupt cut let the modulator's out-of-band noise into the audio band: a click at the start or the end of many decodes (up to about -30 dBFS in the first millisecond of a synthetic test signal). Since 1.1.4 the decoder continues the one-bit stream instead:
+
+- an exact balanced idle pattern (eight repetitions of a byte with four ones) that covers the whole filter support is continued with its phase;
+- any other edge is continued by linear prediction from the nearest 50 ms of the stream (a tapered, double-double predictor of order up to 2048; `src/dsd_edge.c`);
+- numeric zero remains only where no prediction passes its checks, for example digital silence.
+
+The decode profiles' final resampler gets the same continuation: the decoder passes it extra intermediate samples before the first and after the last, and drops the outputs that belong to them. Every FIR tier, `lut` included, uses the same continuation, which depends only on the native bits (on every build that evaluates binary64 without excess precision; an i386 build with x87 math predicts slightly different values). The cost: the decoder holds the first 50 ms of input before its first output, and each edge takes a fixed amount of computation per file, independent of the file length: on one core of a recent desktop CPU about 0.1 s per file at DSD64 and up to about 0.65 s at DSD1024, measured with the same FIR tier as 1.1.3. At DSD256 to DSD1024, 1.1.4 also selects the faster `lut` tier, so overall those decodes take about as long as in 1.1.3 or less. The decoder's working memory grows too: the `sox` command decodes each channel separately, and a stereo mastering decode to 44.1 kHz needs about 4 MB more than in 1.1.3 at DSD64 and about 31 MB more at DSD1024, independent of the file length.
+
+The same predictor, with order up to 512, now extends the edges of ordinary PCM in the `rate` effect, which also serves the legacy `-D ... rate` route.
+
 ## 4. Reconstruction, encoding profiles, and measured tradeoffs
 
 **Separate the two DSP directions.** A DSD-to-PCM *decoder* applies reconstruction FIR filters. A PCM-to-DSD *encoder* interpolates PCM and operates a one-bit noise-shaping modulator. Each profile selects a particular filter or modulator for the relevant native clock.

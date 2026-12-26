@@ -121,6 +121,8 @@ Add `src/dsd_decode.c` for the multistage reconstruction context, `src/dsdpcm.c`
 
 Add `src/rate_internal.h`; implement its opaque binary64 adapter in `rate.c` beside the existing static backend. The public `rate` effect's option parsing, LPC boundary extrapolation and existing outputs remain unchanged. The DSD adapter chooses its own zero-boundary behavior and explicit counters.
 
+**1.1.4 amendment (edge continuation).** The public `rate` effect's boundary extension now uses the tapered double-double linear predictor of `src/dsd_edge.c` (order up to 512) in place of the unwindowed Vorbis LPC; only samples near the ends change: changes larger than one LSB of 32-bit output lie within about 6 ms of either end, one-LSB changes within about 34 ms (2:1 downsampling at default quality). The DSD adapter keeps its zero boundary, but the reconstruction now supplies it extra edge frames from the native continuation (section 6.4).
+
 Add `src/dsd_kernels.h`, `src/dsd_kernels_scalar.c`, `src/dsd_kernels_sse2.c`, `src/dsd_kernels_avx1.c`, `src/dsd_kernels_avx2.c`, `src/dsd_kernels_avx512.c` and `src/dsd_dispatch.c`. Optional FMA variants have separate names and build flags. Add `src/dsd_stats.c` and `src/dsdstat.c` for diagnostics. Generated immutable coefficients live in `src/dsd_coeffs.h` with a checked-in machine-readable manifest under `tests/dsd/reference/`.
 
 Keep existing `sdm.c`, `sdm.h`, `sdm_x86.h`, `dither.c`, `dsf.c`, `dsdiff.c`, `dop.c` and `wav.c` as the integration points. Extract only the normal SDM state kernel needed by dispatch. Trellis does not dictate the new normal encoder's allocation layout.
@@ -199,7 +201,7 @@ typedef struct {
 } lsx_rate_f64_config;
 ```
 
-Provide create/process/finish/destroy functions with the same capacity convention. The adapter accepts a final output-frame limit at finish and must generate zero-padded filter support until that limit is satisfied, rather than stop at a rounded intermediate length. Counter overflow is an error. The caller supplies endpoint length only after EOF if unknown. No LPC extrapolation, int32 conversion, dither or automatic gain occurs in this adapter. Identity-rate operation copies doubles without a filtering stage.
+Provide create/process/finish/destroy functions with the same capacity convention. The adapter accepts a final output-frame limit at finish and must generate zero-padded filter support until that limit is satisfied, rather than stop at a rounded intermediate length. Counter overflow is an error. The caller supplies endpoint length only after EOF if unknown. No LPC extrapolation, int32 conversion, dither or automatic gain occurs in this adapter. Identity-rate operation copies doubles without a filtering stage. Since 1.1.4 the public decoder feeds a non-identity adapter P extra intermediate frames before the first and after the last real one, decoded from the native edge continuation (section 6.4), and drops the P*F_out/R outputs that belong to the leading ones; P = 400/min(R, F_out) seconds of input, rounded up to whole output frames. The adapter itself still zero-extends beyond them.
 
 Reuse the backend's filter generation, processing and coefficient sharing only with explicit ownership. Do not expose `rate_t` publicly or recompile a second copy by including `rate.c` from another production translation unit. The legacy wrapper is regression-tested against baseline output independently of the new adapter.
 
@@ -498,6 +500,15 @@ x[n] = 0 outside the finite input interval
 
 Here the zeros are **numeric filter boundary conditions**, not extra DSD zero bits. Substituting all-zero bits would mean -1, and substituting a 0x69 pattern would be a different, phase-dependent edge policy. Neither is the defined boundary.
 
+**1.1.4 amendment (edge continuation).** The zero boundary above leaked the modulator's out-of-band noise into the passband: an abrupt cut of a noise-shaped stream is a click at the start and the end of the decode. Since 1.1.4, x[n] outside the finite interval is the stream's continuation, per channel and per edge, as real values:
+
+```text
+x[n] = c_start[n]   for n < 0
+x[n] = c_end[n - N] for n >= N
+```
+
+where each continuation is (1) the exact balanced idle cycle at that edge, continued with its phase, if the edge's decisions repeat one byte with four ones over the whole filter support (the warm-up length, 2G rounded up to D; the earlier 64-decision rule alone took idle-like runs inside modulator output for idle); else (2) the linear prediction from the nearest 50 ms of decisions (at most 262144): autocorrelation of the history tapered by (4t(1-t))^2, summed in blocks of 256 with double-double block sums, Levinson-Durbin in double-double, order up to 2048, white floor 1e-18 raised to 1e-15, 1e-12, 1e-9 if a prediction fails validation (a value beyond +/-64 or a mean square above 4 times the history's); else (3) numeric zero. The prediction uses a fixed summation order, so it depends only on the native decisions, not on the FIR tier, and not on the compiler or CPU where binary64 is evaluated without excess precision (FLT_EVAL_METHOD 0, as on x86-64 and aarch64; an i386 build with x87 math predicts slightly different values). Its vector kernels (AVX2 and AVX-512F on x86-64, Advanced SIMD on aarch64) keep that order lane for lane and give the same bits as its scalar code. The first 50 ms are held until the start continuation is known; outputs keep their clocks, discard count and delay compensation. The lut tier evaluates windows that reach a continuation directly and interior windows through its tables, so it applies the same operator with a different summation order.
+
 For the candidate banks:
 
 * Master64: G = 1,348 frames; phase = 4; discard = 42; front-end lookahead about 0.477608 ms.
@@ -510,7 +521,7 @@ For the candidate banks:
 
 Compensated timestamps do not eliminate streaming lookahead. Report front-end lookahead, final-SRC lookahead, buffering latency and total separately. Never emit these discarded priming samples as extra silence in the final file.
 
-To define composite finite-file behavior without hidden stage-rounding ambiguity, generate intermediate centered samples for `m = 0 .. ceil(N/D)-1`, where N is the actual native frame count. The final PCM SRC treats that finite sequence as zero-extended. This is a deliberately defined **cascade of finite operators**; it is not claimed to equal an infinite full convolution at the first/last samples. When no final SRC is required, return only the requested rounded output count. Test the exact operator at both edges against an independent implementation.
+To define composite finite-file behavior without hidden stage-rounding ambiguity, generate intermediate centered samples for `m = 0 .. ceil(N/D)-1`, where N is the actual native frame count. The final PCM SRC treats that finite sequence as zero-extended. (1.1.4: for a non-identity SRC the sequence is extended first by P intermediate samples at each end, `m = -P .. ceil(N/D)+P-1`, computed from the native continuation; the SRC zero-extends beyond those, and its outputs that belong to the P leading samples are dropped.) This is a deliberately defined **cascade of finite operators**; it is not claimed to equal an infinite full convolution at the first/last samples. When no final SRC is required, return only the requested rounded output count. Test the exact operator at both edges against an independent implementation.
 
 The final frame count for a pure conversion is:
 
@@ -518,7 +529,7 @@ The final frame count for a pure conversion is:
 N_out = floor(N_native * F_out / F_native + 1/2)
 ```
 
-Implement checked integer quotient/remainder arithmetic, not double products or a chain of independently rounded intermediate lengths. An unknown input length becomes known at finish. Before EOF, do not release an output frame that could exceed the count for a stream ending at the currently consumed input position; bounded holdback makes the same rule apply to tiny streams. Finish appends only internal numeric zeros needed for filter support and returns exactly N_out frames. Zero-input conversion returns zero frames. One input DSD frame may round to zero PCM frames. Repeated finish after DONE returns zero.
+Implement checked integer quotient/remainder arithmetic, not double products or a chain of independently rounded intermediate lengths. An unknown input length becomes known at finish. Before EOF, do not release an output frame that could exceed the count for a stream ending at the currently consumed input position; bounded holdback makes the same rule apply to tiny streams. Finish appends only the internal filter support (since 1.1.4 the end continuation, not numeric zeros) and returns exactly N_out frames. Zero-input conversion returns zero frames. One input DSD frame may round to zero PCM frames. Repeated finish after DONE returns zero.
 
 The original-native count rule applies within one composite conversion. Explicit user effects that change rate, duration or sample count introduce their own ordinary graph semantics; do not pretend that a later modulator can infer an unchanged original duration after arbitrary editing.
 
@@ -670,6 +681,8 @@ Do not vectorize the normal SDM recurrence across dependent time samples as thou
 
 On x86, check CPUID availability/platform support through a small portability layer. SSE2 is leaf 1 EDX bit 26. AVX requires XSAVE, OSXSAVE and AVX from leaf 1 ECX, then XGETBV(0) XCR0 bits 1 and 2 set. Never execute XGETBV before establishing OSXSAVE support. AVX2 additionally requires leaf 7 subleaf 0 EBX bit 5. AVX-512F requires leaf 7 EBX bit 16 and XCR0 mask 0xE6, covering XMM/YMM and opmask/ZMM state. FMA variants additionally check the appropriate FMA capability. Validate that each queried CPUID leaf exists. [S5]
 
+**1.1.4 amendment (AVX512VL).** The AVX-512 tier also requires AVX512VL (leaf 7 EBX bit 31): GCC emits a few EVEX.256 instructions in the object compiled for AVX-512F. Automatic selection and the edge predictor's vector level check it: on a CPU with AVX-512F but without AVX512VL they use AVX2, and a forced `avx512` is refused.
+
 Non-x86 builds select scalar without compiling x86 intrinsics. Older compilers may omit unsupported ISA translation units, but the release build matrix must include compilers capable of building all required tiers. Use per-file flags or well-supported target attributes with equivalent isolation; do not apply `-mavx2`, `-mavx512f` or `-march=native` to the whole executable. Inspect LTO builds for cross-target inlining, and prohibit it at these boundaries if necessary. [S6]
 
 ## 8.4 Selection policy and forcing
@@ -717,7 +730,8 @@ identity-bypass cells. These historical labels and records remain immutable.
 
 **Normative numerical bound for a same-transfer reference.** Independently
 construct the production SRC's finite, zero-extended effective binary64
-coefficient/phase operator and evaluate it with at least 75 decimal digits,
+coefficient/phase operator (since 1.1.4 its input includes the P edge
+frames of section 6.4 at each end) and evaluate it with at least 75 decimal digits,
 using the same independently calculated native-FIR input and exact output
 count. For each output sample n, with u = 2^-53 and gamma(k) = (k*u)/(1-k*u)
 (requiring k*u < 1), the following *per-output* bound must hold:

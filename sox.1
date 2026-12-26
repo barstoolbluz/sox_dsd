@@ -1415,6 +1415,15 @@ are 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000,
 705600 and 1411200 Hz; additional restrictions are checked by the
 planner.  The output PCM clock does not determine the decoder bank.
 .SP
+Reconstruction continues the one-bit stream beyond its first and last
+decision instead of treating it as numeric zero, which left a click at
+the start and the end of many decodes before SoX DSD 1.1.4.  An exact
+balanced idle pattern that covers the filter support is continued with
+its phase; any other edge is continued by linear prediction from the
+nearest 50 ms of the stream.  The decoder therefore holds the first
+50 ms of input before its first output, and each edge costs a fixed
+amount of computation per file.
+.SP
 Native DSF-to-DSDIFF or DSDIFF-to-DSF conversion with no audio effects
 uses bitstream repacking: neither reconstruction nor modulation is
 introduced.  Native DSD sample rate changes and PCM audio effects

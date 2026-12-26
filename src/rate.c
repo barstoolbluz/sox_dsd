@@ -436,7 +436,8 @@ static int rate_init(
   int interpolator,          /* Force a particular coef interpolator.   -1    */
   int max_coefs_size,        /* k bytes of coefs to try to keep below.  400   */
   sox_bool noSmallIntOpt,    /* Disable small integer optimizations.  false   */
-  sox_bool disable_lpc)     /* Private P07: zero boundary, never LPC.        */
+  sox_bool disable_lpc)     /* Private P07: zero boundary, never LPC (the DSD
+                              * front end supplies the edge frames).         */
 {
   double factor = (outrate != 0) ? (double)inrate / (double)outrate : 0;
   double att = (bits + 1) * linear_to_dB(2.), attArb = att;    /* pass + stop */

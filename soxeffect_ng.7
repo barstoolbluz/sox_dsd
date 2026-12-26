@@ -1693,6 +1693,13 @@ A user notes that resampling tracks and then concatenating them
 is more likely to create clicks at the joints than joining them first
 and resampling the result, due to edge effects.
 .SP
+.B rate
+extends both ends of its input by linear prediction before it filters,
+so that the filter does not see an abrupt cut to silence.  SoX DSD 1.1.4
+uses a tapered, double-double predictor of order up to 512 for this,
+which continues tones about 60 dB more accurately than the earlier one;
+for noise, neither predictor can do better than the unpredictable part.
+.SP
 .ne 3
 .B "Override Options"
 .SP
@@ -3705,6 +3712,9 @@ are unavailable.
 applies +6.0206 dB; the default
 .B preserve
 uses unity reference. Global bandwidth and clipping policies still apply.
+Both ends of the stream are continued (exact idle pattern or linear
+prediction) rather than extended with numeric zero; see
+.BR sox (1).
 .TP
 .B pcmdsd [\-p PROFILE] [\-\-reference auto|pcm|dsd] rate
 Encode PCM to native DSD using eighth-order SDM-8 with the composite
