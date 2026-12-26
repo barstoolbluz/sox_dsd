@@ -2,6 +2,21 @@
  * private SRC contexts per channel.  Every channel owns its FIFO/histories;
  * only immutable coefficients are shared.  The intermediate timebase is
  * finite ceil(N/D); the final output uses native N (not rounded R twice).
+ *
+ * Edge continuation of the intermediate sequence (non-identity SRC only):
+ * the private SRC extends its finite input with numeric zero, which leaks
+ * the intermediate's out-of-band modulator noise near both ends (strongest
+ * for the wideband profile). The reconstruction therefore emits P extra
+ * intermediate frames before the first and P after the last centered frame
+ * (lsx_dsd_reconstruction_set_edge_frames), decoded from the same native
+ * edge continuation that fills its own filter support. No prediction runs on
+ * the decoded intermediate: its rounding differs between FIR kernel tiers,
+ * and a prediction from it would magnify that difference. P covers the SRC
+ * support (about 10 / transition width) in whole output frames; the P * out
+ * / in outputs that belong to the leading frames are dropped. Every channel
+ * receives them (at an idle-cycle edge they are the decoded idle cycle), so
+ * all channels' SRCs see the same input counts and run in lock step; the
+ * legacy dsdpcm path, with one decoder per channel, requires that.
  */
 #include "dsd_decode.h"
 #include "dsd_packed.h"
@@ -19,13 +34,19 @@ struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
   lsx_rate_f64_t **src;
-  double *queue, *intermediate;
-  unsigned qhead, qlen, front_done, src_done, finishing, done;
+  double *queue, *intermediate, *tmp; /* queue: [c * qcap + i]; tmp: qcap */
+  size_t qcap;
+  unsigned *qhead, *qlen; /* per channel: channels may run a few frames apart */
+  unsigned front_done, src_done, finishing, done;
   uint64_t native_frames, intermediate_frames, delivered, target;
   uint64_t native_limit; /* same finite-tail reserve as the reconstruction */
   uint32_t intermediate_hz;
   double pass_hz, gain;
   sox_dsd_status_t error;
+  /* Intermediate edge continuation; edge2 == 0 for an identity SRC. */
+  unsigned edge2;
+  uint64_t pre_frames, trim_frames, mid_seen, real_mid;
+  uint64_t *trim; /* per channel: outputs still to drop (same for all) */
 };
 
 /* The original initializer is an existing ABI entry point. It cannot know
@@ -72,6 +93,10 @@ void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
   lsx_dsd_reconstruction_destroy(ctx->front);
   free(ctx->src);
   free(ctx->queue);
+  free(ctx->tmp);
+  free(ctx->qhead);
+  free(ctx->qlen);
+  free(ctx->trim);
   free(ctx->intermediate);
   free(ctx);
 }
@@ -120,9 +145,12 @@ sox_dsd_status_t sox_dsd_decoder_create(
       profile->intermediate_hz, resolved.output_hz);
   ctx->gain = resolved.level == SOX_DSD_LEVEL_SACD ? 2. : 1.;
   ctx->src = calloc(resolved.channels, sizeof(*ctx->src));
-  ctx->queue = calloc((size_t)resolved.channels * DSD_QUEUE, sizeof(double));
   ctx->intermediate = calloc(resolved.channels, sizeof(double));
-  if (!ctx->src || !ctx->queue || !ctx->intermediate) goto fail;
+  ctx->qhead = calloc(resolved.channels, sizeof(unsigned));
+  ctx->qlen = calloc(resolved.channels, sizeof(unsigned));
+  ctx->trim = calloc(resolved.channels, sizeof(uint64_t));
+  if (!ctx->src || !ctx->intermediate || !ctx->qhead || !ctx->qlen || !ctx->trim)
+    goto fail;
   st=lsx_dsd_reconstruction_create_kernel(resolved.native_hz,
       (lsx_dsd_decode)resolved.profile, resolved.channels,
       resolved.kernel_fir,&ctx->front);
@@ -138,6 +166,30 @@ sox_dsd_status_t sox_dsd_decoder_create(
   for (c = 0; c < resolved.channels; ++c)
     if (lsx_rate_f64_create(&rc, &ctx->src[c]) != SOX_DSD_OK)
       goto fail;
+  if (rc.input_hz != rc.output_hz) {
+    /* P >= 400 / min(in, out) seconds of input (10 / transition width; the
+     * SRC passes 95 % of the lower Nyquist frequency), rounded up to a whole
+     * number of output frames. Measured need at 48 kHz: about 5.8 ms. */
+    const uint64_t lo = rc.input_hz < rc.output_hz ? rc.input_hz : rc.output_hz;
+    uint64_t a = rc.input_hz, b = rc.output_hz, step, P;
+    while (b) { uint64_t t = a % b; a = b; b = t; }
+    step = rc.input_hz / a;
+    P = (400u * (uint64_t)rc.input_hz + lo - 1) / lo;
+    P = (P + step - 1) / step * step;
+    st = lsx_dsd_reconstruction_set_edge_frames(ctx->front, P, P);
+    if (st != SOX_DSD_OK) {
+      sox_dsd_decoder_destroy(ctx);
+      return st;
+    }
+    ctx->edge2 = 1;
+    ctx->pre_frames = P;
+    ctx->trim_frames = P / step * (rc.output_hz / a);
+    for (c = 0; c < resolved.channels; ++c) ctx->trim[c] = ctx->trim_frames;
+  }
+  ctx->qcap = DSD_QUEUE;
+  ctx->queue = calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
+  ctx->tmp = calloc(ctx->qcap, sizeof(double));
+  if (!ctx->queue || !ctx->tmp) goto fail;
   *out = ctx;
   return SOX_DSD_OK;
 fail:
@@ -145,43 +197,82 @@ fail:
   return SOX_DSD_NUMERIC_ERROR;
 }
 
-/* Push one intermediate frame to every private SRC. Each frontend frame can
+static unsigned qmin(const sox_dsd_decoder_t *ctx)
+{
+  unsigned c, m = ctx->qlen[0];
+  for (c = 1; c < ctx->cfg.channels; ++c) if (ctx->qlen[c] < m) m = ctx->qlen[c];
+  return m;
+}
+
+/* Queue SRC outputs of channel c, dropping the first trim (the outputs that
+ * belong to the leading frames). Every channel drops the same count. */
+static sox_dsd_status_t enqueue(sox_dsd_decoder_t *ctx, unsigned c,
+                                const double *tmp, size_t produced)
+{
+  const size_t drop = ctx->trim[c] < produced ? (size_t)ctx->trim[c] : produced;
+  size_t j;
+  if (produced - drop > ctx->qcap - ctx->qlen[c])
+    return ctx->error = SOX_DSD_NUMERIC_ERROR;
+  for (j = drop; j < produced; ++j)
+    ctx->queue[(size_t)c * ctx->qcap +
+        (ctx->qhead[c] + ctx->qlen[c] + j - drop) % ctx->qcap] = tmp[j];
+  ctx->trim[c] -= drop;
+  ctx->qlen[c] += (unsigned)(produced - drop);
+  return SOX_DSD_OK;
+}
+
+/* Push one intermediate value to channel c's private SRC. Each frame can
  * produce at most eight PCM frames at the admitted output clocks. */
-static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx)
+static sox_dsd_status_t push_one(sox_dsd_decoder_t *ctx, unsigned c, double x)
+{
+  size_t consumed = 1, produced = ctx->qcap - ctx->qlen[c];
+  sox_dsd_status_t st = lsx_rate_f64_process(ctx->src[c], &x, &consumed, ctx->tmp, &produced);
+  if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) || consumed != 1)
+    return ctx->error = SOX_DSD_NUMERIC_ERROR;
+  return enqueue(ctx, c, ctx->tmp, produced);
+}
+
+/* Push the frame in ctx->intermediate to every channel. */
+static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, int real)
 {
   unsigned c;
-  size_t count = (size_t)-1;
-  for (c = 0; c < ctx->cfg.channels; ++c) {
-    double tmp[DSD_QUEUE];
-    size_t consumed = 1, produced = DSD_QUEUE - ctx->qlen;
-    sox_dsd_status_t st;
-    st = lsx_rate_f64_process(ctx->src[c], &ctx->intermediate[c],
-                              &consumed, tmp, &produced);
-    if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) ||
-        consumed != 1 || (c && produced != count))
-      return ctx->error = SOX_DSD_NUMERIC_ERROR;
-    if (!c) count = produced;
-    /* qhead + qlen may wrap; each channel is otherwise independent. */
-    {
-      size_t j;
-      for (j = 0; j < produced; ++j)
-        ctx->queue[(size_t)c * DSD_QUEUE +
-            (ctx->qhead + ctx->qlen + j) % DSD_QUEUE] = tmp[j];
-    }
-  }
-  ctx->qlen += (unsigned)count;
-  ++ctx->intermediate_frames;
+  for (c = 0; c < ctx->cfg.channels; ++c)
+    if (push_one(ctx, c, ctx->intermediate[c]) != SOX_DSD_OK) return ctx->error;
+  if (real) ++ctx->intermediate_frames;
   return SOX_DSD_OK;
+}
+
+/* A new intermediate frame from the reconstruction: one of the P leading
+ * frames, a real frame, or, once finishing, one of the P trailing frames.
+ * All go to every channel; only real frames are counted. */
+static sox_dsd_status_t accept_mid(sox_dsd_decoder_t *ctx)
+{
+  const uint64_t idx = ctx->mid_seen++;
+  return push_mid(ctx, !ctx->edge2 || (idx >= ctx->pre_frames &&
+      (!ctx->finishing || idx - ctx->pre_frames < ctx->real_mid)));
+}
+
+/* Finish, after the reconstruction is done: give channel c (whose queue is
+ * empty) more output from its SRC's own flush. */
+static sox_dsd_status_t refill(sox_dsd_decoder_t *ctx, unsigned c)
+{
+  size_t produced = ctx->qcap - ctx->qlen[c];
+  sox_dsd_status_t st = lsx_rate_f64_finish(ctx->src[c],
+      ctx->target + ctx->trim_frames, ctx->tmp, &produced);
+  if (st != SOX_DSD_NEED_OUTPUT && st != SOX_DSD_DONE) return ctx->error = st;
+  if (!produced) return ctx->error = SOX_DSD_NUMERIC_ERROR;
+  return enqueue(ctx, c, ctx->tmp, produced);
 }
 
 static int pop(sox_dsd_decoder_t *ctx, double *output)
 {
   unsigned c;
-  if (!ctx->qlen || ctx->delivered >= ctx->target) return 0;
-  for (c = 0; c < ctx->cfg.channels; ++c)
-    output[c] = ctx->gain * ctx->queue[(size_t)c * DSD_QUEUE + ctx->qhead];
-  ctx->qhead = (ctx->qhead + 1) % DSD_QUEUE;
-  --ctx->qlen;
+  if (!qmin(ctx) || ctx->delivered >= ctx->target) return 0;
+  for (c = 0; c < ctx->cfg.channels; ++c) {
+    output[c] = ctx->gain * ctx->queue[(size_t)c * ctx->qcap + ctx->qhead[c]];
+    ctx->qhead[c] = (unsigned)((ctx->qhead[c] + 1) % ctx->qcap);
+    --ctx->qlen[c];
+  }
   ++ctx->delivered;
   return 1;
 }
@@ -210,7 +301,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       avail > UINT64_MAX - ctx->native_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   while (made < cap) {
-    if (ctx->qlen && ctx->delivered < ctx->target) {
+    if (qmin(ctx) && ctx->delivered < ctx->target) {
       pop(ctx, output + made * ctx->cfg.channels);
       ++made;
       continue;
@@ -226,7 +317,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
        * prefix at the tail-reserve boundary instead of rejecting the whole
        * offered input span early. At the limit, the one-frame call below
        * triggers the reconstruction's unchanged sticky overflow error. */
-      if (!ctx->qlen && ctx->native_frames < ctx->native_limit) {
+      if (!qmin(ctx) && ctx->native_frames < ctx->native_limit) {
         uint64_t remaining = ctx->native_limit - ctx->native_frames;
         consumed = avail - used;
         if (consumed > remaining) consumed = (size_t)remaining;
@@ -244,9 +335,11 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       if (!lsx_dsd_count_convert(ctx->native_frames,
            ctx->cfg.native_hz, ctx->cfg.output_hz, &ctx->target))
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
+      /* The reconstruction may release held start decisions (replay) without
+       * consuming new input; a call must still make progress. */
       if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) ||
-          !consumed) return ctx->error = SOX_DSD_NUMERIC_ERROR;
-      if (produced && push_mid(ctx) != SOX_DSD_OK)
+          (!consumed && !produced)) return ctx->error = SOX_DSD_NUMERIC_ERROR;
+      if (produced && accept_mid(ctx) != SOX_DSD_OK)
         return ctx->error;
     }
   }
@@ -291,9 +384,14 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
           ctx->cfg.native_hz, ctx->cfg.output_hz, &ctx->target))
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     ctx->finishing = 1;
+    /* Real intermediate frames: ceil(N / D). Later ones are trailing frames. */
+    {
+      const uint64_t D = ctx->cfg.native_hz / ctx->intermediate_hz;
+      ctx->real_mid = ctx->native_frames / D + (ctx->native_frames % D != 0);
+    }
   }
   while (made < cap && ctx->delivered < ctx->target) {
-    if (ctx->qlen) {
+    if (qmin(ctx)) {
       pop(ctx, output + made * ctx->cfg.channels);
       ++made;
     } else if (!ctx->front_done) {
@@ -302,26 +400,11 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
           ctx->intermediate, &produced);
       if (st == SOX_DSD_DONE) ctx->front_done = 1;
       else if (st != SOX_DSD_NEED_OUTPUT) return ctx->error = st;
-      if (produced && push_mid(ctx) != SOX_DSD_OK) return ctx->error;
+      if (produced && accept_mid(ctx) != SOX_DSD_OK) return ctx->error;
     } else {
       unsigned c;
-      size_t count = (size_t)-1;
-      for (c = 0; c < ctx->cfg.channels; ++c) {
-        double tmp[DSD_QUEUE];
-        size_t produced = DSD_QUEUE;
-        sox_dsd_status_t st = lsx_rate_f64_finish(ctx->src[c],
-            ctx->target, tmp, &produced);
-        size_t j;
-        if (st != SOX_DSD_NEED_OUTPUT && st != SOX_DSD_DONE)
-          return ctx->error = st;
-        if (c && count != produced) return ctx->error = SOX_DSD_NUMERIC_ERROR;
-        if (!c) count = produced;
-        for (j = 0; j < produced; ++j)
-          ctx->queue[(size_t)c * DSD_QUEUE + j] = tmp[j];
-      }
-      ctx->qhead = 0;
-      ctx->qlen = (unsigned)count;
-      if (!count) return ctx->error = SOX_DSD_NUMERIC_ERROR;
+      for (c = 0; c < ctx->cfg.channels; ++c)
+        if (!ctx->qlen[c] && refill(ctx, c) != SOX_DSD_OK) return ctx->error;
     }
   }
   *output_frames = made;

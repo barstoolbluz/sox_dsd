@@ -73,7 +73,11 @@ static double *exercise(const struct profile *p, unsigned channels, size_t n,
              | (meta.phases[3]<<3) | (meta.phases[4]<<4) |
                ((meta.stages==6 ? meta.phases[5] : 0)<<5)));
   CHECK(meta.channels == channels && meta.native_hz == p->rate);
-  CHECK(meta.allocated_bytes > 0 && meta.allocated_bytes < 65536 + (size_t)channels*8192);
+  /* Cascade rings, plus the edge continuation: per channel a bit-history
+   * ring (at most 262144 decisions) and tail, per context the prediction
+   * work buffer (history + about 16400 + continuation doubles). */
+  CHECK(meta.allocated_bytes > 0 && meta.allocated_bytes <
+        65536 + (size_t)channels*8192 + 3u*1048576u + (size_t)channels*131072u);
   output_limit=n/D+(n%D!=0);
   result=calloc((output_limit+1)*(size_t)channels,sizeof(double));
   CHECK(result != NULL);

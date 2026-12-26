@@ -50,5 +50,13 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
 sox_dsd_status_t lsx_dsd_reconstruction_info_get(
     const lsx_dsd_reconstruction *, lsx_dsd_reconstruction_info *);
 void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *);
+/* Optional, before the first input: emit pre_frames extra samples before the
+ * first centered sample and post_frames after the last one (only for a
+ * nonempty stream), from the same edge continuations that fill the filter
+ * support (idle cycle, linear prediction or numeric zero, per channel). The
+ * extra samples are centered at native times -pre_frames * D .. -D and
+ * ceil(N/D) * D .. (ceil(N/D) + post_frames - 1) * D. Default 0 and 0. */
+sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
+    lsx_dsd_reconstruction *, uint64_t pre_frames, uint64_t post_frames);
 
 #endif

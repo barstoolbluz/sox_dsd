@@ -1,0 +1,242 @@
+/* Finite-stream edge continuation (see dsd_edge.h). Compiled with the strict
+ * binary64 flags: no contraction, no reassociation (the double-double
+ * helpers depend on that). All summation orders are fixed in the source, so
+ * results do not depend on the compiler or the CPU. The recursion follows the
+ * Vorbis/sox_ng form used by rate.c (Levinson-Durbin; lag window and damping
+ * only for order <= 64), carried out in double-double. */
+#include "dsd_edge.h"
+#include <string.h>
+
+/* ---- double-double arithmetic (Dekker / Knuth; exact without FMA) ---- */
+typedef struct { double hi, lo; } dd;
+
+static dd two_sum(double a, double b)
+{
+  dd r;
+  double v;
+  r.hi = a + b;
+  v = r.hi - a;
+  r.lo = (a - (r.hi - v)) + (b - v);
+  return r;
+}
+
+static dd quick_two_sum(double a, double b) /* |a| >= |b| or a == 0 */
+{
+  dd r;
+  r.hi = a + b;
+  r.lo = b - (r.hi - a);
+  return r;
+}
+
+static void split(double a, double *hi, double *lo)
+{
+  const double c = 134217729.0 * a; /* 2^27 + 1 */
+  *hi = c - (c - a);
+  *lo = a - *hi;
+}
+
+static dd two_prod(double a, double b)
+{
+  dd r;
+  double ah, al, bh, bl;
+  r.hi = a * b;
+  split(a, &ah, &al);
+  split(b, &bh, &bl);
+  r.lo = ((ah * bh - r.hi) + ah * bl + al * bh) + al * bl;
+  return r;
+}
+
+static dd dd_add(dd x, dd y)
+{
+  dd s = two_sum(x.hi, y.hi), t = two_sum(x.lo, y.lo);
+  s.lo += t.hi;
+  s = quick_two_sum(s.hi, s.lo);
+  s.lo += t.lo;
+  return quick_two_sum(s.hi, s.lo);
+}
+
+static dd dd_neg(dd x)
+{
+  x.hi = -x.hi;
+  x.lo = -x.lo;
+  return x;
+}
+
+static dd dd_mul(dd x, dd y)
+{
+  dd p = two_prod(x.hi, y.hi);
+  p.lo += x.hi * y.lo + x.lo * y.hi;
+  return quick_two_sum(p.hi, p.lo);
+}
+
+static dd dd_mul_d(dd x, double b)
+{
+  dd p = two_prod(x.hi, b);
+  p.lo += x.lo * b;
+  return quick_two_sum(p.hi, p.lo);
+}
+
+static dd dd_div(dd x, dd y)
+{
+  const double q1 = x.hi / y.hi;
+  double q2, q3;
+  dd r = dd_add(x, dd_neg(dd_mul_d(y, q1)));
+  q2 = r.hi / y.hi;
+  r = dd_add(r, dd_neg(dd_mul_d(y, q2)));
+  q3 = r.hi / y.hi;
+  r = quick_two_sum(q1, q2);
+  return dd_add(r, two_sum(q3, 0.0));
+}
+
+/* (4t(1-t))^2 at the sample centre t = (i + 0.5) / n: a smooth taper close
+ * to the Hann window, from arithmetic only. */
+static double taper(size_t i, size_t n)
+{
+  const double t = ((double)i + 0.5) / (double)n;
+  const double u = 4.0 * t * (1.0 - t);
+  return u * u;
+}
+
+/* aut[k] = sum_{i>=k} y[i] y[i-k] as double-double (hi in aut, lo in autl).
+ * Each block of 256 products is summed in four interleaved partial sums
+ * combined in a fixed order; the block sums are accumulated exactly enough
+ * (double-double) that the total error stays near the block level. */
+#define LSX_DSD_EDGE_BLOCK 256u
+static void autocorr(const double *y, size_t n, unsigned m, double *aut, double *autl)
+{
+  unsigned k;
+  for (k = 0; k <= m; ++k) {
+    dd acc = {0.0, 0.0};
+    size_t i = k;
+    while (i < n) {
+      const size_t end = n - i > LSX_DSD_EDGE_BLOCK ? i + LSX_DSD_EDGE_BLOCK : n;
+      double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+      for (; i + 3 < end; i += 4) {
+        s0 += y[i] * y[i - k];
+        s1 += y[i + 1] * y[i + 1 - k];
+        s2 += y[i + 2] * y[i + 2 - k];
+        s3 += y[i + 3] * y[i + 3 - k];
+      }
+      for (; i < end; ++i) s0 += y[i] * y[i - k];
+      acc = dd_add(acc, two_sum(s0 + s1, s2 + s3));
+    }
+    aut[k] = acc.hi;
+    autl[k] = acc.lo;
+  }
+}
+
+/* Levinson-Durbin in double-double with a white floor of ridge * aut[0].
+ * Stops (keeping the lower, stable order) if a reflection coefficient is not
+ * strictly inside (-1, 1) or the error vanishes. a and c are scratch
+ * (2 x (m+1) and 2 x m doubles, as dd). lpc receives the high parts. */
+static void levinson(const double *aut, const double *autl, dd *a, dd *c,
+                     double *lpc, unsigned m, double ridge)
+{
+  dd error;
+  double epsilon;
+  unsigned i, j;
+  for (i = 0; i <= m; ++i) { a[i].hi = aut[i]; a[i].lo = autl[i]; }
+  for (j = 0; j < m; ++j) c[j].hi = c[j].lo = 0.0;
+  if (m <= 64)
+    for (i = 1; i <= m; ++i)
+      a[i] = dd_add(a[i], dd_neg(dd_mul_d(a[i], (0.008 * 0.008) * i * i)));
+  error = dd_add(a[0], dd_mul_d(a[0], ridge));
+  epsilon = 1e-30 * a[0].hi;
+  for (i = 0; i < m; ++i) {
+    dd r = dd_neg(a[i + 1]);
+    if (!(error.hi > epsilon)) break;
+    for (j = 0; j < i; ++j) r = dd_add(r, dd_neg(dd_mul(c[j], a[i - j])));
+    r = dd_div(r, error);
+    if (!(r.hi < 1.0 && r.hi > -1.0)) break;
+    c[i] = r;
+    for (j = 0; j < i / 2; ++j) {
+      const dd tmp = c[j];
+      c[j] = dd_add(c[j], dd_mul(r, c[i - 1 - j]));
+      c[i - 1 - j] = dd_add(c[i - 1 - j], dd_mul(r, tmp));
+    }
+    if (i & 1) c[j] = dd_add(c[j], dd_mul(c[j], r));
+    error = dd_mul(error, dd_add(two_sum(1.0, 0.0), dd_neg(dd_mul(r, r))));
+  }
+  if (m <= 64) {
+    double damp = .999;
+    for (j = 0; j < m; ++j) { c[j] = dd_mul_d(c[j], damp); damp *= .999; }
+  }
+  for (j = 0; j < m; ++j) lpc[j] = c[j].hi;
+}
+
+/* y[0..m) holds the seed, most recent last (the sample next to the edge).
+ * Writes out[i] = y[m + i] and validates every value. Rounding here enters
+ * the recursion like a tiny innovation and is shaped by the model, so double
+ * arithmetic is sufficient. Four interleaved partial sums (j mod 4) in a
+ * fixed combination order: deterministic, and not bound by add latency. */
+static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
+                       size_t nout, double hist_ms, double bound)
+{
+  double energy = 0;
+  size_t i;
+  for (i = 0; i < nout; ++i) {
+    const double *h = y + m + i - 1; /* h[-j] = y[m + i - j - 1] */
+    double s0 = 0, s1 = 0, s2 = 0, s3 = 0, sum;
+    unsigned j = 0;
+    for (; j + 3 < m; j += 4) {
+      s0 += h[-(ptrdiff_t)j] * lpc[j];
+      s1 += h[-(ptrdiff_t)j - 1] * lpc[j + 1];
+      s2 += h[-(ptrdiff_t)j - 2] * lpc[j + 2];
+      s3 += h[-(ptrdiff_t)j - 3] * lpc[j + 3];
+    }
+    for (; j < m; ++j) s0 += h[-(ptrdiff_t)j] * lpc[j];
+    sum = -((s0 + s1) + (s2 + s3));
+    if (!(sum <= bound && sum >= -bound)) return 0;
+    y[m + i] = sum;
+    out[i] = sum;
+    energy += sum * sum;
+  }
+  return !nout || energy <= LSX_DSD_EDGE_ENERGY * hist_ms * (double)nout;
+}
+
+static unsigned order_for(size_t n, unsigned cap)
+{
+  const size_t m = (n - 1) / 2;
+  return (unsigned)(m < cap ? m : cap);
+}
+
+/* Common tail: tapered history in y = work[0..n), seed[0..m). */
+static int predict(size_t n, unsigned m, const double *seed, double *out,
+                   size_t nout, double *work, double hist_ms, double bound,
+                   const double *ridges, size_t nridges)
+{
+  double *y = work, *aut = y + n, *autl = aut + LSX_DSD_EDGE_ORDER + 1;
+  dd *a = (dd *)(autl + LSX_DSD_EDGE_ORDER + 1), *c = a + LSX_DSD_EDGE_ORDER + 1;
+  double *lpc = (double *)(c + LSX_DSD_EDGE_ORDER), *ext = lpc + LSX_DSD_EDGE_ORDER;
+  size_t r;
+  autocorr(y, n, m, aut, autl);
+  if (!(aut[0] > 0)) return 0; /* digital silence: numeric zero is exact */
+  for (r = 0; r < nridges; ++r) {
+    levinson(aut, autl, a, c, lpc, m, ridges[r]);
+    memcpy(ext, seed, m * sizeof(*ext));
+    if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound)) return 1;
+  }
+  return 0;
+}
+
+int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
+    lsx_dsd_edge_side side, double *out, size_t nout, double *work)
+{
+  /* Noise-shaped bitstream: deep model first. */
+  static const double ridges[] = {1e-18, 1e-15, 1e-12, 1e-9};
+  double seed[LSX_DSD_EDGE_ORDER];
+  unsigned m, k;
+  size_t i;
+  if (!words || !out || !work || n < LSX_DSD_EDGE_MIN) return 0;
+  m = order_for(n, LSX_DSD_EDGE_ORDER);
+  /* The taper is symmetric, so the forward order serves both sides. */
+  for (i = 0; i < n; ++i)
+    work[i] = ((words[i >> 6] >> (i & 63u)) & 1u ? 1.0 : -1.0) * taper(i, n);
+  for (k = 0; k < m; ++k) {
+    /* END: last m samples, oldest first. START: first m samples reversed. */
+    i = side == LSX_DSD_EDGE_END ? n - m + k : (size_t)(m - 1 - k);
+    seed[k] = (words[i >> 6] >> (i & 63u)) & 1u ? 1.0 : -1.0;
+  }
+  return predict(n, m, seed, out, nout, work, 1.0, LSX_DSD_EDGE_BOUND, ridges,
+                 sizeof(ridges) / sizeof(ridges[0])); /* +/-1 history */
+}
