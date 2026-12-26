@@ -374,7 +374,8 @@ static size_t read_samples(sox_format_t * const ft, sox_sample_t * sampleBuffer,
 
     /* calls decoder_write_callback */
     if (!FLAC__stream_decoder_seek_absolute(p->decoder, (FLAC__uint64)(p->seek_offset / ft->signal.channels))) {
-      lsx_fail_errno(ft, SOX_EOF, "FLAC decoder seek failed");
+      if (!ft->sox_errno)
+        lsx_fail_errno(ft, SOX_EOF, "FLAC decoder seek failed");
       p->eof = sox_true;
       p->req_buffer = NULL;
       return 0;
@@ -726,7 +727,8 @@ static int stop_write(sox_format_t * const ft)
     FLAC__metadata_object_delete(p->metadata[i]);
   free(p->decoded_samples);
   if (state != FLAC__STREAM_ENCODER_OK || !finished) {
-    lsx_fail_errno(ft, SOX_EINVAL, "failed to encode to end of stream");
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EINVAL, "failed to encode to end of stream");
     return SOX_EOF;
   }
   return SOX_SUCCESS;
