@@ -17,6 +17,8 @@ sox_dsd_status_t lsx_rate_f64_create(const lsx_rate_f64_config *, lsx_rate_f64_t
 /* Encoder-only opt-in: process may consume zero while filling output.
  * The policy is fixed at creation and preserved by checkpoints. */
 sox_dsd_status_t lsx_rate_f64_create_paced(const lsx_rate_f64_config *, lsx_rate_f64_t **);
+/* Legacy effect scheduling only: retain legacy phase arithmetic. */
+sox_dsd_status_t lsx_rate_f64_create_legacy_effect(const lsx_rate_f64_config *, lsx_rate_f64_t **);
 /* Job-owner serialized initialization/destruction; same pristine paced
  * configuration, independent mutable storage and shared immutable coefs. */
 sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *,lsx_rate_f64_t **);

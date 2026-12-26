@@ -1333,7 +1333,8 @@ static int rate_f64_padding_limit(const rate_t *r,uint64_t *result)
 }
 
 static sox_dsd_status_t rate_f64_create(
-    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced)
+    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced,
+    unsigned exact_encoder_clock)
 {
   lsx_rate_f64_t *ctx;
   int err;
@@ -1357,7 +1358,7 @@ static sox_dsd_status_t rate_f64_create(
     bits = cfg->rejection_db / (20. * log10(2.)) - 1.;
     err = rate_init(&ctx->rate, &ctx->shared, cfg->input_hz, cfg->output_hz,
         bits, 50., cfg->bandwidth_0db_pct, 100., rolloff_none,
-        sox_false, sox_false, -1, 400, sox_false, sox_true, paced != 0,1);
+        sox_false, sox_false, -1, 400, sox_false, sox_true, exact_encoder_clock,1);
     if (err || !ctx->rate.num_stages) {
       rate_close(&ctx->rate);
       free(ctx);
@@ -1391,13 +1392,21 @@ static sox_dsd_status_t rate_f64_create(
 sox_dsd_status_t lsx_rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
-  return rate_f64_create(cfg, out, 0);
+  return rate_f64_create(cfg, out, 0, 0);
 }
 
 sox_dsd_status_t lsx_rate_f64_create_paced(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
-  return rate_f64_create(cfg, out, 1);
+  return rate_f64_create(cfg, out, 1, 1);
+}
+
+/* Legacy effect pacing changes scheduling only. Keep the historical
+ * interpolated clock, rather than silently opting in to strict64 math. */
+sox_dsd_status_t lsx_rate_f64_create_legacy_effect(
+    const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
+{
+  return rate_f64_create(cfg, out, 1, 0);
 }
 
 /* Only the serialized job initializer may clone a pristine paced SRC.

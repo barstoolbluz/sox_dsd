@@ -260,6 +260,8 @@ static sox_dsd_status_t fail_stream(lsx_pcmdsd *p, lsx_pcmdsd_failure why,
   return p->error;
 }
 
+enum { PCMDSD_UNPACED, PCMDSD_PACED, PCMDSD_LEGACY_EFFECT };
+
 static sox_dsd_status_t create_selected(uint32_t source_hz,
     uint32_t native_hz, double scale, unsigned channel,
     const sdm_profile_t *control, const double bounds[8],
@@ -313,11 +315,13 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   cfg.output_hz=profile->working_hz;
   cfg.rejection_db=180.;cfg.bandwidth_0db_pct=95.;cfg.phase_percent=50;
   rc=donor?lsx_rate_f64_clone_pristine(donor->source,&p->source):
+      paced==PCMDSD_LEGACY_EFFECT?lsx_rate_f64_create_legacy_effect(&cfg,&p->source):
       paced?lsx_rate_f64_create_paced(&cfg,&p->source):
       lsx_rate_f64_create(&cfg,&p->source);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   cfg.input_hz=profile->working_hz;cfg.output_hz=native_hz;
   rc=donor?lsx_rate_f64_clone_pristine(donor->interpolator,&p->interpolator):
+      paced==PCMDSD_LEGACY_EFFECT?lsx_rate_f64_create_legacy_effect(&cfg,&p->interpolator):
       paced?lsx_rate_f64_create_paced(&cfg,&p->interpolator):
       lsx_rate_f64_create(&cfg,&p->interpolator);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
@@ -397,7 +401,7 @@ sox_dsd_status_t lsx_pcmdsd_candidate_create(uint32_t source_hz,
   const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find(native_hz);
   if (native_hz==11289600u && (control || bounds))
     profile=lsx_pcmdsd_profile_find_id(native_hz,LSX_DSD_V1_DSD256_ID);
-  return create_selected(source_hz,native_hz,scale,channel,control,bounds,profile,0,1,0,NULL,out);
+  return create_selected(source_hz,native_hz,scale,channel,control,bounds,profile,0,1,PCMDSD_UNPACED,NULL,out);
 }
 
 static sox_dsd_status_t create_profile(uint32_t source_hz,
@@ -415,21 +419,21 @@ sox_dsd_status_t lsx_pcmdsd_create_profile(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **out)
 {
-  return create_profile(source_hz,profile,scale,channel,channels,workers,0,NULL,out);
+  return create_profile(source_hz,profile,scale,channel,channels,workers,PCMDSD_UNPACED,NULL,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create_profile_paced(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,lsx_pcmdsd **out)
 {
-  return create_profile(source_hz,profile,scale,channel,channels,workers,1,NULL,out);
+  return create_profile(source_hz,profile,scale,channel,channels,workers,PCMDSD_PACED,NULL,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create_profile_paced_sibling(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,const lsx_pcmdsd *donor,lsx_pcmdsd **out)
 {
-  return create_profile(source_hz,profile,scale,channel,channels,workers,1,donor,out);
+  return create_profile(source_hz,profile,scale,channel,channels,workers,PCMDSD_PACED,donor,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t source_hz, uint32_t native_hz,
@@ -1284,8 +1288,8 @@ static int effect_start(sox_effect_t *e,int candidate)
     rc=lsx_pcmdsd_candidate_create(source,profile->native_hz,scale,(unsigned)e->flow,
         NULL,profile->bounds,&p->encoder);
   else
-    rc=lsx_pcmdsd_create_profile(source,profile,scale,(unsigned)e->flow,(unsigned)e->flows,
-        profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,&p->encoder);
+    rc=create_profile(source,profile,scale,(unsigned)e->flow,(unsigned)e->flows,
+        profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,candidate?PCMDSD_UNPACED:PCMDSD_LEGACY_EFFECT,NULL,&p->encoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("pcmdsd: %s unqualified or unavailable (status %d); no output master produced",
         profile->id,(int)rc);
@@ -1447,8 +1451,8 @@ static int start_headroom_replay(sox_effect_t *e)
     sox_dsd_status_t rc;
     if (!lsx_dsd_integer_rate(f->in_signal.rate,&source)) return LSX_EFF_FATAL;
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
-    rc=lsx_pcmdsd_create_profile(source,profile,p->resolved_reference,(unsigned)f->flow,
-        (unsigned)f->flows,profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,&fresh);
+    rc=create_profile(source,profile,p->resolved_reference,(unsigned)f->flow,
+        (unsigned)f->flows,profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,PCMDSD_LEGACY_EFFECT,NULL,&fresh);
     if (rc!=SOX_DSD_OK) {
       lsx_fail("pcmdsd: cannot start headroom replay (status %d)",(int)rc);
       return LSX_EFF_FATAL;
