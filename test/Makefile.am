@@ -171,12 +171,20 @@ dsd_test_p11_SOURCES = ../tests/dsd/native/test_p11.c ../src/sdm.c
 dsd_test_p11_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_p11_LDADD = $(TEST_LIBSOX)
 
-# Explicit, uninstalled qualification CLI, supported on GNU-linker hosts.
-# Never substitutes for the production binary or its fail-closed certificate.
+# Explicit, uninstalled qualification CLI. Never substitutes for the
+# production binary or its fail-closed certificate. It replaces two entry
+# points of pcmdsd.c (p10_candidate_cli.c, p10_pcmdsd_production.c) and links
+# libsox_ng statically where a static libsox is built, so that any linker can
+# build it. With a shared-only libsox it relies on symbol interposition (ELF);
+# where that is not available (Mach-O) it refuses to run. The copy of
+# pcmdsd.c calls a private copy of sdm.c (p10_sdm_private.c): a shared libsox
+# does not export sdm_*, and everything else keeps libsox's own sdm.c.
 EXTRA_PROGRAMS += sox_p10_candidate
-sox_p10_candidate_SOURCES = ../src/sox_ng.c ../tests/dsd/native/p10_candidate_cli.c
+sox_p10_candidate_SOURCES = ../src/sox_ng.c ../tests/dsd/native/p10_candidate_cli.c \
+  ../tests/dsd/native/p10_pcmdsd_production.c ../tests/dsd/native/p10_sdm_private.c \
+  ../tests/dsd/native/p10_sdm_private.h
 sox_p10_candidate_CPPFLAGS = -I$(top_srcdir)/src
-sox_p10_candidate_LDFLAGS = -Wl,--wrap=lsx_pcmdsd_qualified -Wl,--wrap=lsx_pcmdsd_start
+sox_p10_candidate_LDFLAGS = -static
 sox_p10_candidate_LDADD = $(TEST_LIBSOX)
 
 # P12 protected-page exact FIR span validation (POSIX; clean UNRUN elsewhere).
