@@ -259,6 +259,12 @@ check-dsd-edge-extended: all
 	@test -n "$(DSD_OWNER_EDGE_INPUTS)" || { echo "Set DSD_OWNER_EDGE_INPUTS to the verified owner-return inputs directory"; exit 2; }
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_edge_extended.py" --sox "$(abs_builddir)/src/sox" --inputs "$(DSD_OWNER_EDGE_INPUTS)"
 
+# Exact separately built comparator supplied by the qualification operator.
+.PHONY: check-dsd-edge-comparator
+check-dsd-edge-comparator: all
+	@test -n "$(DSD_OWNER_EDGE_INPUTS)" && test -n "$(DSD_EDGE_COMPARATOR)" && test -n "$(DSD_EDGE_ENCODER)" || { echo "Set DSD_OWNER_EDGE_INPUTS, DSD_EDGE_COMPARATOR and DSD_EDGE_ENCODER to verified inputs/binaries"; exit 2; }
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_edge_comparator.py" --sox "$(abs_builddir)/src/sox" --inputs "$(DSD_OWNER_EDGE_INPUTS)" --comparator "$(DSD_EDGE_COMPARATOR)" --encoder "$(DSD_EDGE_ENCODER)"
+
 # Public rate count and ordinary floating WAV extent, no external fixtures.
 .PHONY: check-dsd-short-rate
 check-dsd-short-rate: all
@@ -625,7 +631,7 @@ EXTRA_DIST += tests/dsd/bench_hotfix_dff.py \
 EXTRA_DIST += src/dsd_packed.h src/dsd_packed.c
 EXTRA_DIST += src/dsd_coeffs.h src/dsd_decode.h src/dsd_kernels.h \
   tests/dsd/generate_coeffs.py tests/dsd/certify_filters.py \
-  tests/dsd/test_decode.c tests/dsd/test_decode.py tests/dsd/test_edge.c tests/dsd/test_owner_edge.py tests/dsd/test_edge_extended.py tests/dsd/test_short_rate.py \
+  tests/dsd/test_decode.c tests/dsd/test_decode.py tests/dsd/test_edge.c tests/dsd/test_owner_edge.py tests/dsd/test_edge_extended.py tests/dsd/test_edge_comparator.py tests/dsd/test_short_rate.py \
   tests/dsd/bench_decode.py tests/dsd/test_decode_faults.c tests/dsd/reference/p06_coefficients.json \
   docs/dsd/handoffs/P06.md
 EXTRA_DIST += docs/dsd/briefs/P07.md
