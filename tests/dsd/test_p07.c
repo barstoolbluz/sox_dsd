@@ -4,6 +4,8 @@
 #include "sox_dsd.h"
 #include "dsd.h"
 #include "rate_internal.h"
+#include "dsd_packed.h"
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -208,8 +210,58 @@ static void api_overrange(void)
   free(ones); free(preserve); free(sacd);
 }
 
+/* Reject extents before reading input or writing output. Each targeted
+ * parent case uses no input or a small dummy sample; the private front end
+ * already rejects the oversized expanded input without dereferencing it. */
+static void public_extents(unsigned mode)
+{
+  sox_dsd_decode_options_t opt;
+  sox_dsd_decoder_t *ctx=NULL;
+  double output[2]={1,2};
+  sox_sample_t input[2]={0,0};
+  size_t in=0, out=SIZE_MAX/sizeof(double)/2+1;
+  sox_dsd_status_t st;
+  sox_dsd_packed_block_t b;
+  uint8_t packed[2]={0x69,0x69};
+  sox_dsd_decode_options_init_extended(&opt);
+  opt.native_hz=2822400; opt.output_hz=48000; opt.channels=2;
+  if (mode==3) {
+    in=SIZE_MAX/sizeof(sox_sample_t)/2+1; out=1;
+  }
+  CHECK(sox_dsd_decoder_create(&opt,&ctx)==SOX_DSD_OK && ctx);
+  if (mode==1) {
+    sox_dsd_packed_block_init(&b);
+    b.data=packed; b.bytes=2; b.frames=8; b.channels=2; b.byte_stride=2;
+    b.channel_stride=1; b.bit_order=SOX_DSD_PACKED_MSB; b.last_valid_bits=8;
+    CHECK(lsx_dsd_packed_validate(&b));
+    st=sox_dsd_decoder_process_packed(ctx,&b,0,&in,output,&out);
+  } else if (mode==2) st=sox_dsd_decoder_finish(ctx,output,&out);
+  else st=sox_dsd_decoder_process(ctx,input,&in,output,&out);
+  CHECK(st==SOX_DSD_BAD_ARGUMENT);
+  CHECK(!in && !out && output[0]==1 && output[1]==2);
+  out=1;
+  CHECK(sox_dsd_decoder_finish(ctx,output,&out)==SOX_DSD_BAD_ARGUMENT && !out);
+  sox_dsd_decoder_destroy(ctx);
+  /* The largest representable capacity is valid for an empty operation,
+   * and must not touch the caller's sentinel when no frames are produced. */
+  CHECK(sox_dsd_decoder_create(&opt,&ctx)==SOX_DSD_OK && ctx);
+  in=0; out=SIZE_MAX/sizeof(double)/2;
+  CHECK(sox_dsd_decoder_process(ctx,NULL,&in,output,&out)==SOX_DSD_NEED_INPUT);
+  CHECK(!in && !out && output[0]==1 && output[1]==2);
+  out=SIZE_MAX/sizeof(double)/2;
+  CHECK(sox_dsd_decoder_finish(ctx,output,&out)==SOX_DSD_DONE && !out);
+  CHECK(output[0]==1 && output[1]==2);
+  sox_dsd_decoder_destroy(ctx);
+}
+
 int main(void)
 {
+  const char *which=getenv("DSD_PUBLIC_BOUNDS_CASE");
+  if (which) {
+    public_extents((unsigned)atoi(which));
+    return 0;
+  }
+  for (unsigned mode=0;mode<4;++mode) public_extents(mode);
   count_tests();identity_src();public_tests();api_overrange();
   printf("P07 %lu assertions, 0 failures\n",checks);
   return 0;

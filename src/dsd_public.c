@@ -295,8 +295,9 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       (packed && (!lsx_dsd_packed_validate(packed) ||
          packed->channels != ctx->cfg.channels ||
          start > packed->frames || avail > packed->frames - start)) ||
-      (avail && avail > SIZE_MAX / ctx->cfg.channels) ||
-      cap > SIZE_MAX / ctx->cfg.channels ||
+      (avail > SIZE_MAX / ctx->cfg.channels) ||
+      (!packed && avail > SIZE_MAX / sizeof(*input) / ctx->cfg.channels) ||
+      cap > SIZE_MAX / sizeof(*output) / ctx->cfg.channels ||
       avail > UINT64_MAX - ctx->native_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   while (made < cap) {
@@ -377,7 +378,8 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
   if (ctx->error) return ctx->error;
   if (ctx->done) return SOX_DSD_DONE;
   if (!cap) return SOX_DSD_NEED_OUTPUT;
-  if (!output) return ctx->error = SOX_DSD_BAD_ARGUMENT;
+  if (!output || cap > SIZE_MAX / sizeof(*output) / ctx->cfg.channels)
+    return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (!ctx->finishing) {
     if (!lsx_dsd_count_convert(ctx->native_frames,
           ctx->cfg.native_hz, ctx->cfg.output_hz, &ctx->target))
