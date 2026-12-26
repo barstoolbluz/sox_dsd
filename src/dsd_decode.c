@@ -774,6 +774,21 @@ static edge_feed select_feed(const lsx_dsd_reconstruction *ctx)
 
 
 
+/* Include every continued native decision in the stage-0 clock bound.
+ * The leading and trailing frame counts were bounded by set_edge_frames;
+ * D and the filter support come from the finite profile table. */
+static uint64_t real_frame_limit(const lsx_dsd_reconstruction *ctx)
+{
+  return UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor -
+      ctx->pre_len - ctx->post_frames * ctx->info.factor;
+}
+
+static int frame_extent_valid(const lsx_dsd_reconstruction *ctx,
+    size_t frames, size_t width)
+{
+  return frames <= SIZE_MAX / width / ctx->info.channels;
+}
+
 sox_dsd_status_t lsx_dsd_reconstruction_process(
     lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
     size_t *input_frames, double *pcm, size_t *output_frames)
@@ -795,10 +810,10 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
     return ctx->error;
   }
   /* Reserve integer headroom for the longest finite tail, even for unknown EOF. */
-  if (ctx->real_frames > UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor ||
-      avail > UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor - ctx->real_frames ||
-      (ctx->info.channels && avail > SIZE_MAX / ctx->info.channels) ||
-      (ctx->info.channels && limit > SIZE_MAX / ctx->info.channels)) {
+  if (ctx->real_frames > real_frame_limit(ctx) ||
+      avail > real_frame_limit(ctx) - ctx->real_frames ||
+      !frame_extent_valid(ctx, avail, sizeof(*bits)) ||
+      !frame_extent_valid(ctx, limit, sizeof(*pcm))) {
     ctx->error = SOX_DSD_NUMERIC_ERROR;
     return ctx->error;
   }
@@ -909,11 +924,11 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
   if (!limit) return SOX_DSD_NEED_OUTPUT;
   if (!pcm || !b || !lsx_dsd_packed_validate(b) ||
       b->channels != ctx->info.channels || start > b->frames ||
-      avail > b->frames - start ||
-      (ctx->info.channels && limit > SIZE_MAX / ctx->info.channels))
+      avail > b->frames - start)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
-  if (ctx->real_frames > UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor ||
-      avail > UINT64_MAX - ctx->info.delay_native_frames - ctx->info.factor - ctx->real_frames)
+  if (ctx->real_frames > real_frame_limit(ctx) ||
+      avail > real_frame_limit(ctx) - ctx->real_frames ||
+      !frame_extent_valid(ctx, limit, sizeof(*pcm)))
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   size_t from;
   edge_feed feed = select_feed(ctx);
@@ -1015,15 +1030,15 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
     return ctx->error;
   }
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
+  if (!frame_extent_valid(ctx, capacity, sizeof(*pcm)) ||
+      ctx->real_frames > real_frame_limit(ctx))
+    return ctx->error = SOX_DSD_NUMERIC_ERROR;
   if (!ctx->finish_started) {
     const uint64_t D = ctx->info.factor;
     uint64_t wanted = ctx->real_frames / D + (ctx->real_frames % D != 0);
     /* Index arithmetic for lookahead cannot wrap at the uint64 limit. */
     if (wanted && (wanted - 1 > (UINT64_MAX - ctx->info.delay_native_frames) / D ||
-                   ctx->real_frames > UINT64_MAX - ctx->info.delay_native_frames - D ||
-                   wanted > UINT64_MAX - ctx->pre_frames - ctx->post_frames ||
-                   ctx->post_frames * D > UINT64_MAX - ctx->info.delay_native_frames -
-                       D - ctx->real_frames)) {
+                   wanted > UINT64_MAX - ctx->pre_frames - ctx->post_frames)) {
       ctx->error = SOX_DSD_NUMERIC_ERROR;
       return SOX_DSD_NUMERIC_ERROR;
     }

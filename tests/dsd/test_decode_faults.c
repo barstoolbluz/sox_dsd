@@ -48,6 +48,7 @@ int main(int argc, char **argv)
   unsigned high_memory = argc==2 && !strcmp(argv[1],"--high-memory");
   if (argc!=1 && !high_memory) return 2;
   unsigned checks=0, creation_calls;
+  const char *bounds_case=getenv("DSD_BOUNDS_CASE");
   lsx_dsd_reconstruction *ctx=NULL;
   /* The reconstruction is the front end of the 64-channel public API.
    * Invalid channel counts must fail before any heap request. */
@@ -106,6 +107,82 @@ int main(int argc, char **argv)
   }
   lsx_dsd_reconstruction_destroy(ctx);
   CHECK(live_count==0 && unknown_frees==0);
+  /* Impossible buffer extents must be rejected before any input read or
+   * output write. Use zero input or an invalid first sample so the parent
+   * test never accesses a fabricated large buffer. */
+  for (unsigned mode=0; mode<4; ++mode) {
+    if (bounds_case && atoi(bounds_case)!=(int)mode) continue;
+    sox_sample_t input[2]={0,0};
+    double output[2]={1,2};
+    size_t in=mode==0 ? SIZE_MAX/sizeof(sox_sample_t)/2+1 : 0;
+    size_t out=mode==0 ? 1 : SIZE_MAX/sizeof(double)/2+1;
+    sox_dsd_status_t status;
+    sox_dsd_packed_block_t b;
+    uint8_t packed[2]={0x69,0x69};
+    CHECK(lsx_dsd_reconstruction_create(2822400,LSX_DSD_PROFILE_MASTERING,2,&ctx)==SOX_DSD_OK);
+    if (mode==2) {
+      sox_dsd_packed_block_init(&b);
+      b.data=packed; b.bytes=2; b.frames=8; b.channels=2; b.byte_stride=2;
+      b.channel_stride=1; b.bit_order=SOX_DSD_PACKED_MSB; b.last_valid_bits=8;
+      CHECK(lsx_dsd_packed_validate(&b));
+      status=lsx_dsd_reconstruction_process_packed(ctx,&b,0,&in,output,&out);
+    } else if (mode==3) status=lsx_dsd_reconstruction_finish(ctx,output,&out);
+    else status=lsx_dsd_reconstruction_process(ctx,input,&in,output,&out);
+    CHECK(status==SOX_DSD_NUMERIC_ERROR);
+    CHECK(!in && !out && output[0]==1 && output[1]==2);
+    CHECK(ctx->real_frames==0 && !ctx->finish_started);
+    out=1; CHECK(lsx_dsd_reconstruction_finish(ctx,output,&out)==SOX_DSD_NUMERIC_ERROR && !out);
+    lsx_dsd_reconstruction_destroy(ctx);
+    CHECK(live_count==0 && unknown_frees==0);
+  }
+  /* The leading and trailing synthetic decisions share the stage clock
+   * with real input. Simulate the boundary without allocating or feeding
+   * a huge stream; a zero-input call must refuse an out-of-range clock. */
+  for (unsigned mode=0; mode<3; ++mode) {
+    if (bounds_case && atoi(bounds_case)!=(int)mode+4) continue;
+    sox_sample_t input[2]={SOX_SAMPLE_MAX,-SOX_SAMPLE_MAX};
+    double output[2]={1,2};
+    size_t in=0,out=1;
+    sox_dsd_status_t status;
+    sox_dsd_packed_block_t b;
+    uint8_t packed[2]={0x69,0x69};
+    CHECK(lsx_dsd_reconstruction_create(2822400,LSX_DSD_PROFILE_MASTERING,2,&ctx)==SOX_DSD_OK);
+    CHECK(lsx_dsd_reconstruction_set_edge_frames(ctx,2,3)==SOX_DSD_OK);
+    ctx->holding=0;
+    ctx->real_frames=UINT64_MAX-ctx->info.delay_native_frames-ctx->info.factor-
+        ctx->pre_len-ctx->post_frames*ctx->info.factor+1;
+    if (mode==1) {
+      sox_dsd_packed_block_init(&b);
+      b.data=packed; b.bytes=2; b.frames=8; b.channels=2; b.byte_stride=2;
+      b.channel_stride=1; b.bit_order=SOX_DSD_PACKED_MSB; b.last_valid_bits=8;
+      CHECK(lsx_dsd_packed_validate(&b));
+      status=lsx_dsd_reconstruction_process_packed(ctx,&b,0,&in,output,&out);
+    } else if (mode==2) {
+      /* The parent would try to drain its simulated stream, so this
+       * particular failure test uses an impossible leading count and
+       * a completed output clock to keep the operation bounded. */
+      ctx->emitted=ctx->real_frames/ctx->info.factor+1+5;
+      status=lsx_dsd_reconstruction_finish(ctx,output,&out);
+    } else status=lsx_dsd_reconstruction_process(ctx,input,&in,output,&out);
+    CHECK(status==SOX_DSD_NUMERIC_ERROR);
+    CHECK(!in && !out && output[0]==1 && output[1]==2 && !ctx->finish_started);
+    out=1; CHECK(lsx_dsd_reconstruction_finish(ctx,output,&out)==SOX_DSD_NUMERIC_ERROR && !out);
+    lsx_dsd_reconstruction_destroy(ctx);
+    CHECK(live_count==0 && unknown_frees==0);
+  }
+  {
+    double output[2]={1,2};
+    size_t in=0,out=1;
+    CHECK(lsx_dsd_reconstruction_create(2822400,LSX_DSD_PROFILE_MASTERING,2,&ctx)==SOX_DSD_OK);
+    CHECK(lsx_dsd_reconstruction_set_edge_frames(ctx,2,3)==SOX_DSD_OK);
+    ctx->holding=0;
+    ctx->real_frames=UINT64_MAX-ctx->info.delay_native_frames-ctx->info.factor-
+        ctx->pre_len-ctx->post_frames*ctx->info.factor;
+    CHECK(lsx_dsd_reconstruction_process(ctx,NULL,&in,output,&out)==SOX_DSD_NEED_INPUT);
+    CHECK(!in && !out && output[0]==1 && output[1]==2);
+    lsx_dsd_reconstruction_destroy(ctx);
+    CHECK(live_count==0 && unknown_frees==0);
+  }
   /* Compare the exact checked arithmetic with an independent 64-bit sum
    * on both sides of the 32-bit aggregate boundary. Individual arrays fit
    * there, but their aggregate need not. */
