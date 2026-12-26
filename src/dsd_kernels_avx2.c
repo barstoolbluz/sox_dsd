@@ -223,19 +223,22 @@ void lsx_dsd_edge_blocks_avx2(const double *y, size_t n, size_t k0,
   }
 }
 
-double lsx_dsd_edge_dot_avx2(const double *h, const double *lpc, unsigned m)
+double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m)
 {
-  __m256d acc = _mm256_setzero_pd();
-  double s[4];
-  unsigned j = 0;
-  for (; j + 3 < m; j += 4) {
-    /* h[-j-3] .. h[-j], reversed to h[-j] .. h[-j-3] to match lpc[j..j+3] */
-    const __m256d x = _mm256_permute4x64_pd(_mm256_loadu_pd(h - j - 3), 0x1B);
-    acc = _mm256_add_pd(acc, _mm256_mul_pd(x, _mm256_loadu_pd(lpc + j)));
+  /* a_q lane l is the scalar partial sum s[4 q + l]. */
+  __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
+  __m256d a2 = _mm256_setzero_pd(), a3 = _mm256_setzero_pd();
+  double t[4];
+  unsigned k = 0;
+  for (; k + 15 < m; k += 16) {
+    a0 = _mm256_add_pd(a0, _mm256_mul_pd(_mm256_loadu_pd(x + k), _mm256_loadu_pd(r + k)));
+    a1 = _mm256_add_pd(a1, _mm256_mul_pd(_mm256_loadu_pd(x + k + 4), _mm256_loadu_pd(r + k + 4)));
+    a2 = _mm256_add_pd(a2, _mm256_mul_pd(_mm256_loadu_pd(x + k + 8), _mm256_loadu_pd(r + k + 8)));
+    a3 = _mm256_add_pd(a3, _mm256_mul_pd(_mm256_loadu_pd(x + k + 12), _mm256_loadu_pd(r + k + 12)));
   }
-  _mm256_storeu_pd(s, acc);
-  for (; j < m; ++j) s[0] += h[-(ptrdiff_t)j] * lpc[j];
-  return -((s[0] + s[1]) + (s[2] + s[3]));
+  _mm256_storeu_pd(t, _mm256_add_pd(_mm256_add_pd(a0, a1), _mm256_add_pd(a2, a3)));
+  for (; k < m; ++k) t[0] += x[k] * r[k];
+  return -((t[0] + t[1]) + (t[2] + t[3]));
 }
 
 const lsx_dsd_kernel lsx_dsd_kernel_avx2 = {

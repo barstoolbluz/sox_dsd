@@ -178,7 +178,9 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
 /* Levinson-Durbin in double-double with a white floor of ridge * aut[0].
  * Stops (keeping the lower, stable order) if a reflection coefficient is not
  * strictly inside (-1, 1) or the error vanishes. a and c are scratch
- * (2 x (m+1) and 2 x m doubles, as dd). lpc receives the high parts. */
+ * (2 x (m+1) and 2 x m doubles, as dd). lpc receives the high parts in
+ * reverse order, lpc[m - 1 - j] = c[j], so that lpc[k] multiplies the k-th
+ * sample of the oldest-first window in extrapolate(). */
 static void levinson(const double *aut, const double *autl, dd *a, dd *c,
                      double *lpc, unsigned m, double ridge)
 {
@@ -211,42 +213,43 @@ static void levinson(const double *aut, const double *autl, dd *a, dd *c,
     double damp = .999;
     for (j = 0; j < m; ++j) { c[j] = dd_mul_d(c[j], damp); damp *= .999; }
   }
-  for (j = 0; j < m; ++j) lpc[j] = c[j].hi;
+  for (j = 0; j < m; ++j) lpc[m - 1 - j] = c[j].hi;
 }
 
 /* y[0..m) holds the seed, most recent last (the sample next to the edge).
  * Writes out[i] = y[m + i] and validates every value. Rounding here enters
  * the recursion like a tiny innovation and is shaped by the model, so double
- * arithmetic is sufficient. Four interleaved partial sums (j mod 4) in a
- * fixed combination order: deterministic, and not bound by add latency. */
+ * arithmetic is sufficient. Each value is the dot product of the window
+ * y[i .. i + m) with the reversed coefficients, in sixteen interleaved
+ * partial sums (k mod 16) and a fixed combination order: deterministic, and
+ * not bound by add latency (the AVX2 kernel in dsd_kernels.h gives
+ * the same bytes). */
+static double dot16(const double *x, const double *r, unsigned m)
+{
+  double s[16], t[4];
+  unsigned k = 0, l;
+  for (l = 0; l < 16; ++l) s[l] = 0.0;
+  for (; k + 15 < m; k += 16)
+    for (l = 0; l < 16; ++l) s[l] += x[k + l] * r[k + l];
+  for (l = 0; l < 4; ++l) t[l] = (s[l] + s[l + 4]) + (s[l + 8] + s[l + 12]);
+  for (; k < m; ++k) t[0] += x[k] * r[k];
+  return -((t[0] + t[1]) + (t[2] + t[3]));
+}
+
 static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
                        size_t nout, double hist_ms, double bound, int simd)
 {
   double energy = 0;
   size_t i;
   for (i = 0; i < nout; ++i) {
-    const double *h = y + m + i - 1; /* h[-j] = y[m + i - j - 1] */
-    double s0 = 0, s1 = 0, s2 = 0, s3 = 0, sum;
-    unsigned j = 0;
+    double sum;
 #if defined(HAVE_DSD_AVX2)
-    if (simd) {
-      sum = lsx_dsd_edge_dot_avx2(h, lpc, m);
-      goto check;
-    }
+    if (simd) sum = lsx_dsd_edge_dot_avx2(y + i, lpc, m);
+    else
 #else
     (void)simd;
 #endif
-    for (; j + 3 < m; j += 4) {
-      s0 += h[-(ptrdiff_t)j] * lpc[j];
-      s1 += h[-(ptrdiff_t)j - 1] * lpc[j + 1];
-      s2 += h[-(ptrdiff_t)j - 2] * lpc[j + 2];
-      s3 += h[-(ptrdiff_t)j - 3] * lpc[j + 3];
-    }
-    for (; j < m; ++j) s0 += h[-(ptrdiff_t)j] * lpc[j];
-    sum = -((s0 + s1) + (s2 + s3));
-#if defined(HAVE_DSD_AVX2)
-check:
-#endif
+    sum = dot16(y + i, lpc, m);
     if (!(sum <= bound && sum >= -bound)) return 0;
     y[m + i] = sum;
     out[i] = sum;

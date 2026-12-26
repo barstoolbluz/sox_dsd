@@ -3,7 +3,7 @@
  * twice, once with SOX_DSD_KERNEL_FIR=scalar (scalar code) and once with the
  * automatic selection (AVX2 where built and supported), and the outputs are
  * compared byte for byte. Covers both predictors, both sides, history and
- * order lengths that are not multiples of 4 or 256, and several patterns. */
+ * order lengths that are not multiples of 4, 16 or 256, and several patterns. */
 #define _POSIX_C_SOURCE 200112L
 #include "soxconfig.h"
 #include "dsd_edge.h"
