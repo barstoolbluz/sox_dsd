@@ -1,12 +1,15 @@
 # SoX DSD documentation
 
-SoX DSD 1.1.3 extends SoX-NG with native DSD processing while retaining the
+SoX DSD 1.1.4 extends SoX-NG with native DSD processing while retaining the
 upstream audio formats, effects, libraries and build system.
 
 ## Start here
 
 - [Using SoX DSD](USING_SOX_DSD.md): formats, native rates, conversion examples,
   profile selection and limitations.
+- [1.1.4 release notes](RELEASE_NOTES_1.1.4.md): no click at the start and end of DSD
+  decodes, `lut` automatic at every DSD rate, `rate` edge fixes, AVX-512
+  tier needs AVX512VL.
 - [1.1.3 release notes](RELEASE_NOTES_1.1.3.md): the `lut` reconstruction tier, ACT/WAV
   detection and FFmpeg input fixes.
 - [1.1.2 release notes](RELEASE_NOTES_1.1.2.md): new mastering passbands and updated defaults.

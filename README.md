@@ -4,7 +4,7 @@
 
 SoX DSD is an independently versioned fork of [SoX-NG](https://codeberg.org/sox_ng/sox_ng), itself a continuation of [SoX](https://sox.sourceforge.net/). It keeps SoX's general-purpose audio conversion, effects, formats, command-line model, and library interfaces. The additional work concentrates on native DSD, controlled DSD/PCM conversion, and measurable numerical quality.
 
-**Current version: 1.1.3**, based on **SoX-NG 14.8.1**. This is the behavior of the 1.1.3 release and the current `main` branch as of December 2026.
+**Current version: 1.1.4**, based on **SoX-NG 14.8.1**. This is the behavior of the 1.1.4 release and the current `main` branch as of December 2026.
 
 ## Why this fork exists
 
@@ -21,7 +21,7 @@ SoX already handles a wide range of audio tasks. SoX DSD builds on that foundati
 
 The project also pursues better numerical results in conventional PCM processing. That is an engineering direction, **not** a claim that every inherited SoX effect has already been replaced or that more computation automatically produces better audio.
 
-## What works in 1.1.3
+## What works in 1.1.4
 
 ### Native rates, files, and transport
 
@@ -44,9 +44,9 @@ The project also pursues better numerical results in conventional PCM processing
 - **PCM to DSD:** the default is the qualified **eighth-order mastering encoder** at all five rates, with its own coefficient tables at DSD512 and DSD1024. `--encode mastering` selects it explicitly.
 - **Exact IDs** such as `decode.mastering.dsd64` and `encode.mastering.dsd256` pin a qualified profile to a native rate. An incompatible pin is rejected rather than silently substituted.
 
-Compared with **1.1.2**, 1.1.3 decodes DSD64 and DSD128 with a faster reconstruction tier, `lut`, that evaluates the same filters; at 32-bit output, rare samples can differ from 1.1.2 by one LSB. It also fixes how ACT recordings are told from WAV files and how stdin reaches FFmpeg. Compared with **1.1.1**, 1.1.2 widens the default encoder and decoder passbands at DSD256, DSD512, and DSD1024. At those clocks, default encoded DSD and decoded PCM can change; DSD64/128 and the wideband and legacy routes retain their settings. Compared with **1.1.0**, 1.1.1 uses a different standard decoder, so default decoded PCM can differ between those releases. It also replaces 1.1.0's seventh-order CLANS-7 encoder at DSD512 and DSD1024 with the eighth-order mastering encoder. The older `--decode conservative` and `--decode legacy` aliases, the CLANS-7 encoder, and the versioned profile IDs of earlier releases are no longer supported.
+Compared with **1.1.3**, 1.1.4 continues the DSD stream at both ends of a decode instead of padding it with numeric zero, which removes the click that 1.1.0 to 1.1.3 left at the start and the end of many decodes; only samples near the edges change, and each file costs a fixed extra amount of computation. The `rate` effect's edge extension is more accurate and three of its edge defects are fixed, and the AVX-512 kernel tier now also requires AVX512VL. 1.1.4 also selects the `lut` tier automatically at DSD256, DSD512 and DSD1024, which makes those decodes about 1.5× to 2.8× faster; rare samples can differ by one LSB, at 24-bit output very rarely. Compared with **1.1.2**, 1.1.3 decodes DSD64 and DSD128 with a faster reconstruction tier, `lut`, that evaluates the same filters; at 32-bit output, rare samples can differ from 1.1.2 by one LSB. It also fixes how ACT recordings are told from WAV files and how stdin reaches FFmpeg. Compared with **1.1.1**, 1.1.2 widens the default encoder and decoder passbands at DSD256, DSD512, and DSD1024. At those clocks, default encoded DSD and decoded PCM can change; DSD64/128 and the wideband and legacy routes retain their settings. Compared with **1.1.0**, 1.1.1 uses a different standard decoder, so default decoded PCM can differ between those releases. It also replaces 1.1.0's seventh-order CLANS-7 encoder at DSD512 and DSD1024 with the eighth-order mastering encoder. The older `--decode conservative` and `--decode legacy` aliases, the CLANS-7 encoder, and the versioned profile IDs of earlier releases are no longer supported.
 
-A *qualified* profile has passed the project's release-authorization checks for its stated scope. The term does not promise universal hardware compatibility, unconditional modulator stability, or superiority for every recording. See the [1.1.3](docs/dsd/RELEASE_NOTES_1.1.3.md) and [1.1.2](docs/dsd/RELEASE_NOTES_1.1.2.md) release notes.
+A *qualified* profile has passed the project's release-authorization checks for its stated scope. The term does not promise universal hardware compatibility, unconditional modulator stability, or superiority for every recording. See the [1.1.4](docs/dsd/RELEASE_NOTES_1.1.4.md), [1.1.3](docs/dsd/RELEASE_NOTES_1.1.3.md) and [1.1.2](docs/dsd/RELEASE_NOTES_1.1.2.md) release notes.
 
 ### Level conventions and conversion gain
 
@@ -152,6 +152,8 @@ nix build .#bare          # smaller build, without optional codecs or FFmpeg
 nix build .#checked       # bare build plus the DSD checks
 ```
 
+On Apple silicon, `.#checked` currently fails in one legacy-encoder test (1.1.4 release notes, "aarch64 and macOS"); on aarch64 Linux the same test fails outside Nix. The other packages do not run the tests.
+
 `nix run github:barstoolbluz/sox_dsd -- --version` runs the full variant from the hosted source. The full Nix package also places FFmpeg and URL-fetch helpers on the executable's runtime `PATH`.
 
 ### Source release
@@ -189,6 +191,7 @@ make check                     # inherited SoX regression suite
 make check-dsd-cli             # DSD CLI, release, and loud-encode acceptance
 make check-dsd-release-112     # 1.1.2 profile and compatibility regressions
 make check-dsd-lut             # lut reconstruction tier equivalence
+make check-dsd-edges           # decoder edge continuation: predictor and idle-edge contracts
 make check-sync                # upstream-sync regressions, including ACT and FFmpeg input
 make check-dsd-optimization    # DSD numerical and optimization checks
 make check-dsd                # DSD phase runner (defaults to P18)
@@ -203,6 +206,7 @@ The repository cleanup after 1.1.1 also restored the original identities of unto
 ## Documentation
 
 - [Using SoX DSD](docs/dsd/USING_SOX_DSD.md): practical commands and behavior.
+- [1.1.4 release notes](docs/dsd/RELEASE_NOTES_1.1.4.md): no click at the start and end of DSD decodes, `rate` edge fixes, AVX-512 tier needs AVX512VL.
 - [1.1.3 release notes](docs/dsd/RELEASE_NOTES_1.1.3.md): the `lut` reconstruction tier, ACT/WAV detection and FFmpeg input fixes.
 - [1.1.2 release notes](docs/dsd/RELEASE_NOTES_1.1.2.md): revised default bandwidths and release evidence limits.
 - [1.1.1 release notes](docs/dsd/RELEASE_NOTES_1.1.1.md): prior release behavior and historical evidence.
