@@ -110,20 +110,31 @@ double lsx_dsd_fir_avx1_direct(const double *, size_t, const double *, int);
 extern const lsx_dsd_kernel lsx_dsd_kernel_avx2;
 double lsx_dsd_fir_avx2_direct(const double *, size_t, const double *, int);
 /* Edge prediction (dsd_edge.c). Each vector lane is one of the scalar code's
- * interleaved partial sums, filled in the same order with a separate
- * multiply and add (no FMA): results are bit-identical to the scalar code.
- * blocks: block b of lag k covers i in [k + 256 b, min(k + 256 b + 256, n));
- * for the lags k = k0 .. k0 + nlags - 1, pairs[2l] = s0 + s1 and
- * pairs[2l+1] = s2 + s3 of y[i] * y[i - k] for lag k0 + l (lane =
- * (i - block start) mod 4, the remainder of a short block added to s0;
- * a lag without block b gets 0 and 0).
+ * independent sums or elements, computed with the same operations in the
+ * same order with a separate multiply and add (no FMA): results are
+ * bit-identical to the scalar code.
+ * autocorr: aut[k] + autl[k] (double-double) for k = 0 .. m, as the scalar
+ * autocorr(): block b of lag k covers i in [k + 256 b, min(k + 256 b + 256, n)),
+ * summed in four lanes (i - block start) mod 4, the remainder of a short block
+ * added to lane 0; the block sum two_sum(s0 + s1, s2 + s3) is added to the
+ * lag's double-double total in ascending b.
+ * lev_dot: the groups of 8 of the Levinson sum sum_{j<i} c[j] a[i-j]
+ * (double-double, c = ch + cl, a = ah + al): p[j mod 8] for j < 8 floor(i/8),
+ * then q[l] = p[l] + p[l + 4] in qh, ql; returns 8 floor(i/8).
+ * lev_update: c[j] += r c[i-1-j], c[i-1-j] += r c[j] (old values) for
+ * j < 4 floor(floor(i/2) / 4); returns that bound.
  * dot: the extrapolation dot product of x[k] * r[k], k < m, in sixteen
  * partial sums s[k mod 16] over whole groups of 16; then
  * t[l] = (s[l] + s[l + 4]) + (s[l + 8] + s[l + 12]), the remaining
  * products added to t[0] in order, and the result -((t0 + t1) + (t2 + t3)).
  * The four vector accumulators hold s[0..3], s[4..7], s[8..11], s[12..15]. */
-void lsx_dsd_edge_blocks_avx2(const double *y, size_t n, size_t k0,
-                              unsigned nlags, size_t b, double *pairs);
+void lsx_dsd_edge_autocorr_avx2(const double *y, size_t n, unsigned m,
+                                double *aut, double *autl);
+unsigned lsx_dsd_edge_lev_dot_avx2(const double *ch, const double *cl,
+                                   const double *ah, const double *al, unsigned i,
+                                   double *qh, double *ql);
+unsigned lsx_dsd_edge_lev_update_avx2(double *ch, double *cl, unsigned i,
+                                      double rh, double rl);
 double lsx_dsd_edge_dot_avx2(const double *x, const double *r, unsigned m);
 #endif
 
