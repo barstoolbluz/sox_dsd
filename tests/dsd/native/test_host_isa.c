@@ -16,9 +16,10 @@ static const struct tier tiers[] = {
   {"sse2", LSX_DSD_CPU_SSE2},
   {"avx1", LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1},
   {"avx2", LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2},
-  /* The compiled AVX-512F kernel also requires AVX2 (see its descriptor). */
+  /* The compiled AVX-512F kernel also requires AVX2 and AVX512VL (see its
+   * descriptor and the feature enum in dsd_kernels.h). */
   {"avx512", LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-             LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F}
+             LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL}
 };
 
 static int runnable(const struct tier *tier, unsigned features)
@@ -37,7 +38,10 @@ static int self_test(void)
     {LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1, 3},
     {LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2, 4},
     {LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
-     LSX_DSD_CPU_AVX512F, 5},
+     LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL, 5},
+    /* AVX-512F without AVX512VL (Xeon Phi) cannot execute it either. */
+    {LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
+     LSX_DSD_CPU_AVX512F, 4},
     /* AVX-512F cannot execute this compiled kernel without AVX2. */
     {LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX512F, 3},
     /* FMA must never be required for these non-FMA kernels. */

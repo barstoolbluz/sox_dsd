@@ -46,9 +46,14 @@ typedef int (*lsx_dsd_sdm_block_fn)(sdm_normal_t *state,
 #define LSX_DSD_SDM_FRAME_LIMIT (-4)
 
 enum lsx_dsd_kernel_family { LSX_DSD_FIR = 1, LSX_DSD_SDM = 2 };
+/* AVX512VL: the AVX-512 tier is compiled for AVX-512F only, but GCC (seen
+ * with 14.4 and 16.2) still emits EVEX.256 VINSERTF32X4, an AVX-512VL
+ * instruction, when it builds a 256-bit vector from two 128-bit halves. The tier is
+ * therefore selected only with AVX512VL as well (every AVX-512 CPU except
+ * Xeon Phi has it). */
 enum lsx_dsd_kernel_feature { LSX_DSD_CPU_SSE2 = 1, LSX_DSD_CPU_AVX1 = 2,
   LSX_DSD_CPU_AVX2 = 4, LSX_DSD_CPU_FMA = 8,
-  LSX_DSD_CPU_AVX512F = 16 };
+  LSX_DSD_CPU_AVX512F = 16, LSX_DSD_CPU_AVX512VL = 32 };
 
 typedef struct lsx_dsd_kernel {
   const char *name;

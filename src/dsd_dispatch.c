@@ -73,8 +73,11 @@ unsigned lsx_dsd_features_probe(const lsx_dsd_cpu_probe *p)
    * bit 16 and XCR0 0xE6. Do not infer DQ/BW/VL or FMA availability. */
   if ((features & LSX_DSD_CPU_AVX1) && (xcr0 & UINT64_C(0xe6)) == UINT64_C(0xe6) &&
       maxleaf >= 7 && p->cpuid(p->opaque, 7, 0, regs) &&
-      (regs[1] & (1u << 16)))
+      (regs[1] & (1u << 16))) {
     features |= LSX_DSD_CPU_AVX512F;
+    /* AVX512VL (leaf-7 EBX bit 31) uses the same ZMM/opmask OS state. */
+    if (regs[1] & (1u << 31)) features |= LSX_DSD_CPU_AVX512VL;
+  }
   return features;
 }
 
@@ -105,10 +108,10 @@ static const char *sdm_auto_name(unsigned features, unsigned native_hz)
 #else
 #if defined(HAVE_DSD_AVX512)
   if (native_hz >= 22579200u &&
-      (features & (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-                   LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F)) ==
-                  (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-                   LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F))
+      (features & (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
+                   LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) ==
+                  (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
+                   LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL))
     return "avx512";
 #endif
 #if defined(HAVE_DSD_AVX2)
@@ -118,10 +121,10 @@ static const char *sdm_auto_name(unsigned features, unsigned native_hz)
     return "avx2";
 #endif
 #if defined(HAVE_DSD_AVX512)
-  if ((features & (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-                   LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F)) ==
-                  (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 |
-                   LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F))
+  if ((features & (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
+                   LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL)) ==
+                  (LSX_DSD_CPU_SSE2 | LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 |
+                   LSX_DSD_CPU_AVX512F | LSX_DSD_CPU_AVX512VL))
     return "avx512";
 #endif
 #if defined(HAVE_DSD_AVX1)

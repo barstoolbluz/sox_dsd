@@ -253,7 +253,7 @@ static void matrix_check(void)
   const unsigned required[]={0,LSX_DSD_CPU_SSE2,
       LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1,
       LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2,
-      LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F};
+      LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|LSX_DSD_CPU_AVX512VL};
   const unsigned host=lsx_dsd_features_host();
   for(unsigned r=0;r<3;r++)for(unsigned pr=0;pr<sizeof(profiles)/sizeof(profiles[0]);pr++)
    for(size_t out=0;out<sizeof(pcm)/sizeof(pcm[0]);out++)for(unsigned k=0;k<5;k++)

@@ -1,4 +1,5 @@
-/* P13 isolated AVX-512F baseline. AVX2 enabled by GCC -mavx512f; no AVX-512DQ/BW/VL or FMA required.
+/* P13 isolated AVX-512F baseline. AVX2 enabled by GCC -mavx512f; compiled without AVX-512DQ/BW/VL or FMA,
+ * but selected only with AVX512VL too (GCC emits EVEX.256 VINSERTF32X4; see dsd_kernels.h).
  * The eight FIR output times are independent; SDM vectorizes its eight
  * coordinates, NOT time. Built with -ffp-contract=off and -fno-lto. */
 /* Automake appends user CFLAGS after the per-kernel flags. A global
@@ -236,8 +237,11 @@ size_t lsx_dsd_edge_extrapolate_avx512(const double *r, unsigned m, double *y,
 #undef EDGE_STEP
 #undef EDGE_ACCEPT
 
+/* AVX512VL is required although the flags exclude it: see the feature enum
+ * in dsd_kernels.h (GCC emits EVEX.256 VINSERTF32X4 for vector builds). */
 const lsx_dsd_kernel lsx_dsd_kernel_avx512 = {
-  "avx512", LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F,
+  "avx512", LSX_DSD_CPU_SSE2|LSX_DSD_CPU_AVX1|LSX_DSD_CPU_AVX2|LSX_DSD_CPU_AVX512F|
+  LSX_DSD_CPU_AVX512VL,
   fir_avx512_block,lsx_dsd_fir_avx512_direct,sdm_avx512_block
 };
 
