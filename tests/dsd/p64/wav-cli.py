@@ -11,10 +11,15 @@ source.write_bytes(b"DSD "+struct.pack("<QQQ",28,92+8192,0)+
     b"data"+struct.pack("<Q",12+8192)+bytes([0x69])*8192)
 good=True
 for mode in ("control","space","header","payload"):
-    for existing in (False,True):
+    for existing in (False,True,"symlink"):
         out=work/f"{mode}-{existing}.wav"
         sentinel=b"existing WAV destination before commit"
-        if existing: out.write_bytes(sentinel)
+        target=out
+        if existing=="symlink":
+            target=work/f"{mode}-target.wav"
+            target.write_bytes(sentinel)
+            out.symlink_to(target.name)
+        elif existing: out.write_bytes(sentinel)
         r=subprocess.run([str(binary),"--precision","64","--single-threaded",str(source),
                           "-r","48000","-e","floating-point","-b","64",str(out)],
                          env=dict(os.environ,P64_WAV_ERROR=mode),capture_output=True)
@@ -23,7 +28,7 @@ for mode in ("control","space","header","payload"):
         elif mode=="space":
             ok=r.returncode==2 and ((out.is_file() and out.read_bytes()==sentinel) if existing else not out.exists())
         else:
-            ok=r.returncode==2 and not out.exists()
+            ok=r.returncode==2 and not target.exists() and (existing!="symlink" or out.is_symlink())
         print(mode,existing,r.returncode,hashlib.sha256(out.read_bytes()).hexdigest() if out.is_file() else "-", "PASS" if ok else "FAIL")
         if not ok: print(r.stderr.decode(errors="replace"))
         good &= ok
