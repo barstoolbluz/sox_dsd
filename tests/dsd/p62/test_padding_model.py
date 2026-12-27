@@ -41,3 +41,25 @@ assert j["padding_stack_bytes"]==4096
 assert j["padding_work_bytes"]==j["source"]["padding_work_bytes"]+j["interpolator"]["padding_work_bytes"]
 assert j["source"]["padding_frames"]>65536
 print("PASS padding accounting")
+# Use small synthetic arithmetic fixtures, not measured external bounds.
+# Check that the existing byte composition includes the added batch
+# charge, including when every other charge is the same.
+j=legacy.job(exe,48002,88200,2822400,10,513,2,2,False)
+bounds=dict(schema="p60",memory_available=32*1024**3,physical_cores=2,
+    non_SRC_heap=1,codec_heap=1,writer_heap=1,allocator_overhead=1,
+    other_cgroup_charge=1,regular_file_cache=1,
+    threads=[dict(count=2,stack=1,guard=1,tls=1)],
+    output_metadata_disk=92,output_fs="a",
+    filesystems={"a":dict(block_bytes=4096,available_bytes=2**24,
+        other_disk_bytes=0,memory_backed=True)})
+admitted=legacy.compose_budget(j,bounds)
+assert admitted["status"]=="WITHIN_DECLARED_BOUNDS"
+bounds["memory_available"]=admitted["memory_bytes"]-1
+assert legacy.compose_budget(j,bounds)["status"]=="OVER_OR_INVALID"
+bounds["memory_available"]+=1
+assert legacy.compose_budget(j,bounds)["status"]=="WITHIN_DECLARED_BOUNDS"
+# Signed count overflow must be detected even though the input count
+# alone fits. This is a count-only test, not a physical allocation.
+r=check(4294967295,88200,16,legacy.I64-128)
+assert not r["padding_count_ok"]
+print("PASS conditional byte boundary and signed padded extent")
