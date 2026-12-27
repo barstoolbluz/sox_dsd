@@ -9,7 +9,7 @@ int main(int argc,char **argv)
   char *normal[]={"-n"};
   char *repeat[]={"1"};
   CHECK(argc==3);
-  CHECK(!setenv("P63_MEM_KB","2097156",1));
+  CHECK(!setenv("P66_RAW_MEM_KB","2097156",1));
   CHECK(sox_init()==SOX_SUCCESS);
   sox_globals.tmp_path=argv[2];
   lsx_dsd_memory_begin();

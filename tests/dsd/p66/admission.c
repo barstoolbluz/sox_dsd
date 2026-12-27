@@ -8,7 +8,7 @@ int main(int argc,char **argv)
   FILE *f;
   char marker[5]={0};
   CHECK(argc==3);
-  CHECK(!setenv("P63_MEM_KB",argv[1],1));
+  CHECK(!setenv("P66_RAW_MEM_KB",argv[1],1));
   CHECK(sox_init()==SOX_SUCCESS);
   lsx_dsd_memory_begin();
   if (!strcmp(argv[2],"headroom")) {
