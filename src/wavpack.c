@@ -224,7 +224,11 @@ static int stop_write(sox_format_t * ft)
         goto fail;
       }
     }
-    fseek(ft->fp, o, SEEK_SET);
+    if (fseek(ft->fp, o, SEEK_SET) != 0) {
+      lsx_fail_errno(ft, errno, "cannot restore output position");
+      free(buf);
+      goto fail;
+    }
     free(buf);
   }
   p->codec = WavpackCloseFile(p->codec);
