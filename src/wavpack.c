@@ -109,7 +109,10 @@ static int start_read(sox_format_t * ft)
 static size_t read_samples(sox_format_t * ft, sox_sample_t * buf, size_t len)
 {
   priv_t * p = (priv_t *)ft->priv;
-  size_t i, actual = WavpackUnpackSamples(p->codec, buf, (uint32_t) len / ft->signal.channels) * ft->signal.channels;
+  size_t i, actual;
+  if (ft->sox_errno)
+    return 0;
+  actual = WavpackUnpackSamples(p->codec, buf, (uint32_t) len / ft->signal.channels) * ft->signal.channels;
   for (i = 0; i < actual; ++i) switch (ft->encoding.bits_per_sample) {
     SOX_SAMPLE_LOCALS;
     case  8: buf[i] = SOX_SIGNED_8BIT_TO_SAMPLE(buf[i],); break;
@@ -127,8 +130,8 @@ static int stop_read(sox_format_t * ft)
 {
   priv_t * p = (priv_t *)ft->priv;
   WavpackFreeWrapper(p->codec);
-  WavpackCloseFile(p->codec);
-  return SOX_SUCCESS;
+  p->codec = WavpackCloseFile(p->codec);
+  return ft->sox_errno ? SOX_EOF : SOX_SUCCESS;
 }
 
 static int start_write(sox_format_t * ft)
@@ -153,6 +156,7 @@ static int start_write(sox_format_t * ft)
   size64 = ft->signal.length / ft->signal.channels;
   if (!WavpackSetConfiguration(p->codec, &config, size64 && size64 <= UINT_MAX ? (uint32_t)size64 : (uint32_t)-1)) {
     lsx_fail_errno(ft, SOX_EHDR, "%s", WavpackGetErrorMessage(p->codec));
+    p->codec = WavpackCloseFile(p->codec);
     return SOX_EOF;
   }
   WavpackPackInit(p->codec);
@@ -166,6 +170,8 @@ static size_t write_samples(sox_format_t * ft, const sox_sample_t * buf, size_t 
   int32_t * obuf;
   int result;
 
+  if (ft->sox_errno)
+    return 0;
   lsx_valloc(obuf, len);
   for (i = 0; i < len; ++i) switch (ft->encoding.bits_per_sample) {
     SOX_SAMPLE_LOCALS;
@@ -180,16 +186,18 @@ static size_t write_samples(sox_format_t * ft, const sox_sample_t * buf, size_t 
   }
   result = WavpackPackSamples(p->codec, obuf, (uint32_t) len / ft->signal.channels);
   free(obuf);
-  return result? len : 0;
+  if (!result && !ft->sox_errno)
+    lsx_fail_errno(ft, SOX_EINVAL, "%s", WavpackGetErrorMessage(p->codec));
+  return result && !ft->sox_errno ? len : 0;
 }
 
 static int stop_write(sox_format_t * ft)
 {
   priv_t * p = (priv_t *)ft->priv;
-  WavpackFlushSamples(p->codec);
-  if (!WavpackFlushSamples(p->codec)) {
-    lsx_fail_errno(ft, SOX_EINVAL, "%s", WavpackGetErrorMessage(p->codec));
-    return SOX_EOF;
+  if (ft->sox_errno || !WavpackFlushSamples(p->codec) || ft->sox_errno) {
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EINVAL, "%s", WavpackGetErrorMessage(p->codec));
+    goto fail;
   }
   if (ft->seekable && WavpackGetNumSamples(p->codec) != WavpackGetSampleIndex(p->codec) && p->first_block_size >= 4) {
     char * buf = lsx_malloc(p->first_block_size);
@@ -201,17 +209,19 @@ static int stop_write(sox_format_t * ft)
 
     lsx_rewind(ft);
     if (lsx_readchars(ft, buf, p->first_block_size)) {
-      lsx_fail_errno(ft, SOX_EOF, "cannot reread header");
+      if (!ft->sox_errno)
+        lsx_fail_errno(ft, SOX_EOF, "cannot reread header");
       free(buf);
-      return SOX_EOF;
+      goto fail;
     }
     if (!memcmp(buf, "wvpk", (size_t)4)) {
       WavpackUpdateNumSamples(p->codec, buf);
       lsx_rewind(ft);
       if (lsx_writebuf(ft, buf, p->first_block_size) != p->first_block_size) {
-        lsx_fail_errno(ft, SOX_EOF, "cannot rewrite header");
+        if (!ft->sox_errno)
+          lsx_fail_errno(ft, SOX_EOF, "cannot rewrite header");
         free(buf);
-        return SOX_EOF;
+        goto fail;
       }
     }
     fseek(ft->fp, o, SEEK_SET);
@@ -219,6 +229,10 @@ static int stop_write(sox_format_t * ft)
   }
   p->codec = WavpackCloseFile(p->codec);
   return SOX_SUCCESS;
+
+fail:
+  p->codec = WavpackCloseFile(p->codec);
+  return SOX_EOF;
 }
 
 static int seek(sox_format_t * ft, sox_uint64_t offset)
@@ -226,7 +240,7 @@ static int seek(sox_format_t * ft, sox_uint64_t offset)
   priv_t * p = (priv_t *)ft->priv;
 
   sox_uint64_t frame = offset / ft->signal.channels;
-  if (frame > UINT32_MAX)
+  if (ft->sox_errno || frame > UINT32_MAX)
     return SOX_EOF;
   return WavpackSeekSample(p->codec, (uint32_t)frame) ?
     SOX_SUCCESS : SOX_EOF;
