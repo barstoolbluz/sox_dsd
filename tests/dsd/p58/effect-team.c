@@ -35,7 +35,7 @@ int __wrap_pthread_create(pthread_t *t,const pthread_attr_t *a,void *(*fn)(void 
   }
   return rc;
 }
-int __real_pthread_join(pthread_t *,void **);
+int __real_pthread_join(pthread_t,void **);
 int __wrap_pthread_join(pthread_t t,void **ret)
 {
   int rc=__real_pthread_join(t,ret);
