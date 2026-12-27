@@ -1,3 +1,6 @@
+/* Exact stage-gain projection from unchanged historical rate.c.
+ * A 24-hour drift reserve is at most 64 working frames per lane;
+ * no coefficient materialization or audio processing. */
 #include <stdio.h>
 #include <inttypes.h>
 #include "rate-dry.c"
@@ -25,12 +28,13 @@ static int one(uint32_t in,uint32_t out,uint64_t *peak,uint64_t *neg,uint32_t *a
  wide delta=(a>b?a-b:b-a)*86400;
  uint64_t worst=delta/d+(delta%d!=0);
  uint32_t f=in;while(!(f&1))f>>=1;
- if((f==11025 || f==375) && worst)printf("family nonexact %u -> %u drift=%"PRIu64"\n",in,out,worst);
+ if((f==11025 || f==375) && worst){fprintf(stderr,"family nonexact %u -> %u drift=%"PRIu64"\n",in,out,worst);return 1;}
  if(a>b && worst>*peak){*peak=worst;*at=in;}
  if(a<b && worst>*neg){*neg=worst;*nat=in;}
  return 0;
 }
 int main(int argc,char **argv){
+ if(argc!=2)return 2;
  sox_globals.log2_dft_min_size=8;uint32_t out=atoi(argv[1]),at=0,nat=0;uint64_t peak=0,neg=0;
  for(uint32_t in=1;in<=out;in++)if(one(in,out,&peak,&neg,&at,&nat))return 1;
  /* Each binary normalization boundary, both sides; highest uint32. */
@@ -44,5 +48,5 @@ int main(int argc,char **argv){
  for(uint64_t f=375;f<=UINT32_MAX;f*=2)if(one(f,out,&peak,&neg,&at,&nat))return 1;
  for(uint64_t f=11025;f<=UINT32_MAX;f*=2)if(one(f,out,&peak,&neg,&at,&nat))return 1;
  printf("working=%u 24h positive=%"PRIu64" at=%u negative=%"PRIu64" at=%u\n",out,peak,at,neg,nat);
- return 0;
+ return peak>64 || neg>64;
 }
