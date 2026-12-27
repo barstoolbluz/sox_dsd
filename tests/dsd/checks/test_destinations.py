@@ -3,7 +3,7 @@
 
 A decode to FLAC, WavPack, AIFF or AU must give the samples, rate, channel
 count and precision of the same decode to WAV. A lossy codec (MP3, MP2,
-Vorbis) gets the rate that SoX substitutes for PCM input, with its warning,
+Vorbis, Opus) gets the rate that SoX substitutes for PCM input, with its warning,
 and the level of the decode. Every destination carries mono and stereo; a
 channel order that the destination cannot state is refused unless
 --dsd-layout-loss warn is given. Refusals give their reason and create no
@@ -81,15 +81,16 @@ def main():
     passed = failed = 0
     with tempfile.TemporaryDirectory(prefix='sox-dsd-dest-') as td:
         d = Path(td)
-        can = {e for e in ('flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg')
-               if writable(exe, d, e)}
+        can = {e for e in ('flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg',
+                           'opus') if writable(exe, d, e)}
         config = exe.parent / 'soxconfig.h'
         built = set()
         if config.is_file():
             text = config.read_text()
             built = {e for e, m in (('flac', 'HAVE_FLAC'), ('wv', 'HAVE_WAVPACK'),
                                     ('mp3', 'HAVE_LAME'), ('mp2', 'HAVE_TWOLAME'),
-                                    ('ogg', 'HAVE_OGG_VORBIS'))
+                                    ('ogg', 'HAVE_OGG_VORBIS'),
+                                    ('opus', 'HAVE_OPUSENC'))
                      if f'#define {m} 1' in text}
         two = fixtures.bits(FRAMES, 2, 'distinct')
         (d / 'stereo.dsf').write_bytes(fixtures.make_dsf(two))
@@ -221,7 +222,7 @@ def main():
                  lambda: refused(d / 'six.dsf', d / 'x.aiff', why=identity,
                                  flag=('--dsd-layout-loss', 'warn')))
 
-        for ext, rate in (('mp3', 48000), ('mp2', 48000)):
+        for ext, rate in (('mp3', 48000), ('mp2', 48000), ('opus', 48000)):
             if ext in can:
                 case(f'stereo DSF to {ext} at the substituted rate',
                      lambda ext=ext, rate=rate: lossy(ext, rate))
@@ -258,6 +259,23 @@ def main():
                           check(header(exe, d / 'y.ogg')[0] == '192000',
                                 'ogg rate')))
 
+        if 'opus' in can:
+            case('opus without comments (--comment "")',
+                 lambda: (run(exe, d / 'stereo.dsf', '--comment', '', d / 'nc.opus'),
+                          check(header(exe, d / 'nc.opus')[0] == '48000',
+                                'opus rate')))
+            case('opus with -b 16 is refused before output',
+                 lambda: refused(d / 'stereo.dsf', d / 'x.opus', '-b', '16',
+                                 why=b'unsupported by opus'))
+            case('9 channels are refused for opus before output',
+                 lambda: refused(d / 'stereo.dsf', d / 'x.opus',
+                                 why=b'opus encodes at most 8 channels',
+                                 post=('remix', '1', '2', '1', '2', '1', '2',
+                                       '1', '2', '1')))
+            case('5.1 DSF to opus needs --dsd-layout-loss warn',
+                 lambda: refused(d / 'six.dsf', d / 'x.opus', why=identity,
+                                 flag=('--dsd-layout-loss', 'warn')))
+
         case('stereo DSF to the null output',
              lambda: run(exe, d / 'stereo.dsf', '-n'))
         case('5.1 DSF to the null output needs --dsd-layout-loss warn',
@@ -265,7 +283,8 @@ def main():
                                             ok=False).stderr, 'null refusal'),
                       run(exe, '--dsd-layout-loss', 'warn', d / 'six.dsf', '-n')))
 
-    skipped = sorted({'flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg'} - can)
+    skipped = sorted({'flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg',
+                      'opus'} - can)
     print(json.dumps({'passed': passed, 'failed': failed,
                       'skipped_formats': skipped}))
     return 1 if failed else 0

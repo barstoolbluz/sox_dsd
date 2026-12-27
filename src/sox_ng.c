@@ -3007,13 +3007,15 @@ static void preflight_dsd(void)
     /* Codec limits that the writers check only when they start: FLAC's
      * STREAMINFO block holds at most 8 channels and a 20-bit rate (libFLAC
      * before 1.4 accepts at most 655350 Hz), libvorbis encodes at most
-     * 255 channels and 200000 Hz, and MPEG audio at most 2 channels. */
+     * 255 channels and 200000 Hz, MPEG audio at most 2 channels, and the
+     * Opus writer (mapping family 1 above 2 channels) at most 8. */
     {
       unsigned max_channels=0;
       double max_rate=0;
       if (!strcmp(kind,"flac")) {max_channels=8;max_rate=1048575;}
       else if (!strcmp(kind,"vorbis")) {max_channels=255;max_rate=200000;}
       else if (!strcmp(kind,"mp3") || !strcmp(kind,"mp2")) max_channels=2;
+      else if (!strcmp(kind,"opus")) max_channels=8;
       if ((max_channels && wanted>max_channels) ||
           (max_rate && active->output_rate>max_rate)) {
         if (max_channels && wanted>max_channels)

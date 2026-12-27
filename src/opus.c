@@ -238,6 +238,16 @@ static int stopread(sox_format_t * ft)
 
 /* Opus encoding */
 
+/* Release what startwrite has created, on its failure paths */
+static int startwrite_fail(priv_t * vb)
+{
+  if (vb->ope) ope_encoder_destroy(vb->ope);
+  if (vb->oe_comments) ope_comments_destroy(vb->oe_comments);
+  vb->ope = NULL;
+  vb->oe_comments = NULL;
+  return SOX_EOF;
+}
+
 static int startwrite(sox_format_t * ft)
 {
   priv_t * vb = (priv_t *) ft->priv;
@@ -246,9 +256,13 @@ static int startwrite(sox_format_t * ft)
 
   /* Make an empty comment structure */
   vb->oe_comments = ope_comments_create();
+  if (!vb->oe_comments) {
+    lsx_fail_errno(ft, SOX_ENOMEM, "can't create the comment structure");
+    return SOX_EOF;
+  }
 
-  /* Copy comments */
-  for (cp = (char **) ft->oob.comments; *cp; cp++) {
+  /* Copy comments; there are none with --comment "" */
+  for (cp = (char **) ft->oob.comments; cp && *cp; cp++) {
     /* Opus only handles NAME=VALUE pairs, which excludes the default
      * "Processed by SoX" comment */
     if (strchr(*cp, '=')) {
@@ -267,8 +281,9 @@ static int startwrite(sox_format_t * ft)
                                (int)ft->signal.channels > 2,
                                &error);
   if (!vb->ope) {
-      lsx_fail("encoder creation failed");
-      return SOX_EOF;
+    lsx_fail_errno(ft, SOX_EFMT, "encoder creation failed: %s",
+                   ope_strerror(error));
+    return startwrite_fail(vb);
   }
 
   if (ft->encoding.compression != HUGE_VAL) {
@@ -286,9 +301,10 @@ static int startwrite(sox_format_t * ft)
     int retval;
 
     if (bitrate_kbps < 6 || bitrate_kbps > 256) {
-      lsx_fail("invalid bitrate per channel of %gkbps; use 6 to 256",
-               bitrate_kbps);
-      return SOX_EOF;
+      lsx_fail_errno(ft, SOX_EINVAL,
+                     "invalid bitrate per channel of %gkbps; use 6 to 256",
+                     bitrate_kbps);
+      return startwrite_fail(vb);
     }
     if (dquality == 0) quality = 10;
     else quality =  round(dquality * 10);
@@ -298,22 +314,22 @@ static int startwrite(sox_format_t * ft)
     retval = ope_encoder_ctl(vb->ope,
                           OPUS_SET_BITRATE((opus_int32)(bitrate_kbps * 1000)));
     if (retval != OPUS_OK) {
-      lsx_fail("failed to set bitrate of %gkbps: %s", bitrate_kbps,
-               ope_strerror(retval));
-      return SOX_EOF;
+      lsx_fail_errno(ft, SOX_EINVAL, "failed to set bitrate of %gkbps: %s",
+                     bitrate_kbps, ope_strerror(retval));
+      return startwrite_fail(vb);
     }
     retval = ope_encoder_ctl(vb->ope, OPUS_SET_COMPLEXITY(quality));
     if (retval != OPUS_OK) {
-      lsx_fail("failed to set quality of %d: %s", quality,
-               ope_strerror(retval));
-      return SOX_EOF;
+      lsx_fail_errno(ft, SOX_EINVAL, "failed to set quality of %d: %s",
+                     quality, ope_strerror(retval));
+      return startwrite_fail(vb);
     }
     if (ft->encoding.compression >= 0) {
       retval = ope_encoder_ctl(vb->ope, OPUS_SET_VBR(0));
       if (retval != OPUS_OK) {
-        lsx_fail("failed to set CBR mode: %s",
-                 ope_strerror(retval));
-        return SOX_EOF;
+        lsx_fail_errno(ft, SOX_EINVAL, "failed to set CBR mode: %s",
+                       ope_strerror(retval));
+        return startwrite_fail(vb);
       }
     }
   }
@@ -359,7 +375,7 @@ static size_t write_samples(sox_format_t * ft, const sox_sample_t *buf, size_t l
     int retval = ope_encoder_write_float(vb->ope, vb->oe_input,
                                          len / ft->signal.channels);
     if (retval < 0) {
-      lsx_fail(ope_strerror(retval));
+      lsx_fail("%s", ope_strerror(retval));
       return 0;
     }
   }
@@ -385,13 +401,18 @@ static int stopwrite(sox_format_t UNUSED * ft)
   priv_t * vb = (priv_t *) ft->priv;
   unsigned char *page;
   opus_int32 size;
+  int result = SOX_SUCCESS;
+  int retval = ope_encoder_drain(vb->ope);
 
-  ope_encoder_drain(vb->ope);
-
-  while (ope_encoder_get_page(vb->ope, &page, &size, 1)) {
+  if (retval != OPE_OK) {
+    lsx_fail("can't finish the Opus stream: %s", ope_strerror(retval));
+    result = SOX_EOF;
+  }
+  while (result == SOX_SUCCESS &&
+         ope_encoder_get_page(vb->ope, &page, &size, 1)) {
     if (lsx_writebuf(ft, page, (size_t)size) != (size_t)size) {
       lsx_fail("error writing output file");
-      return 0;
+      result = SOX_EOF;
     }
   }
 
@@ -399,7 +420,7 @@ static int stopwrite(sox_format_t UNUSED * ft)
   ope_encoder_destroy(vb->ope);
   free(vb->oe_input);
 
-  return SOX_SUCCESS;
+  return result;
 }
 
 #endif /* HAVE_OPUSENC */
