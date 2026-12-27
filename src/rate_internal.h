@@ -19,6 +19,10 @@ sox_dsd_status_t lsx_rate_f64_create(const lsx_rate_f64_config *, lsx_rate_f64_t
 sox_dsd_status_t lsx_rate_f64_create_paced(const lsx_rate_f64_config *, lsx_rate_f64_t **);
 /* Legacy effect scheduling only: retain legacy phase arithmetic. */
 sox_dsd_status_t lsx_rate_f64_create_legacy_effect(const lsx_rate_f64_config *, lsx_rate_f64_t **);
+/* Maximum source zero frames (including the last complete batch) for
+ * a finite legacy job. Returns zero on unrepresentable arithmetic. */
+int lsx_rate_f64_legacy_padding(const lsx_rate_f64_t *,uint64_t accepted,
+    uint64_t target,uint64_t *frames);
 /* Job-owner serialized initialization/destruction; same pristine paced
  * configuration, independent mutable storage and shared immutable coefs. */
 sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *,lsx_rate_f64_t **);

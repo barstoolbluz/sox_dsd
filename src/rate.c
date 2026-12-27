@@ -1289,6 +1289,7 @@ struct lsx_rate_f64 {
   uint64_t fifo_epoch;
   uint64_t padding_limit; /* bounded support, private paced encoder */
   unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
+  unsigned legacy_padding; /* only the historical paced encoder */
   sox_dsd_status_t error;
 };
 
@@ -1332,6 +1333,96 @@ static int rate_f64_padding_limit(const rate_t *r,uint64_t *result)
   return 1;
 }
 
+/* Exact ceil(x*n/d) for the legacy stage clocks. Split both operands
+ * at d. Their remainders fit 32 bits, so the product fits uint64_t.
+ * No floating-point conversion or compiler-specific wide integer. */
+static int rate_legacy_ceil_muldiv(uint64_t x,uint64_t n,uint64_t d,uint64_t *out)
+{
+  uint64_t q,r,whole,tail,product;
+  if (!n || !d || d>(UINT64_C(1)<<32)) return 0;
+  q=x/d;r=x%d;
+  if (q>UINT64_MAX/n) return 0;
+  whole=q*n;
+  if (r && n/d>UINT64_MAX/r) return 0;
+  tail=r*(n/d);
+  product=r*(n%d);
+  q=product/d+(product%d!=0);
+  if (q>UINT64_MAX-tail) return 0;
+  tail+=q;
+  if (tail>UINT64_MAX-whole) return 0;
+  *out=whole+tail;
+  return 1;
+}
+
+/* Work backwards from the finite target. The support losses are the
+ * same conservative losses as the original one-output padding bound.
+ * Unlike ceil(inverse gain) per word, the actual inverse ratio is kept
+ * for each entire extent. The DFT loss covers the last incomplete
+ * transform and both remainder clocks; FIR loss includes lookahead and
+ * the initial/final fractional phase. Ignore initial zero preloads:
+ * they can only help. If the target is not reached, the paced drain
+ * exhausts every available stage before appending the next zero batch.
+ */
+static int rate_legacy_required_input(const rate_t *r,uint64_t target,uint64_t *out)
+{
+  uint64_t need=target;
+  for (int i=r->num_stages;i-->0;) {
+    const stage_t *s=&r->stages[i];
+    uint64_t n,d,loss,inv;
+    if (s->fn==dft_stage_fn) {
+      const dft_filter_t *f=&s->shared->dft_filter[s->dft_filter_num];
+      if (s->L<=0 || !s->step.parts.integer ||
+          s->step.parts.integer<=-32 || f->dft_length<=0) return 0;
+      d=(uint64_t)s->L;
+      n=s->step.parts.integer>0?(uint64_t)s->step.parts.integer:
+          UINT64_C(1)<<-s->step.parts.integer;
+      loss=(uint64_t)f->dft_length+n+d+4;
+    } else {
+      int half=0,rat=0,poly=0;
+      for (size_t j=0;j<array_length(half_firs);++j)
+        if (s->fn==half_firs[j].fn) half=1;
+      for (size_t j=0;j<array_length(poly_firs);++j)
+        for (size_t k=0;k<array_length(poly_firs[j].interp);++k)
+          if (s->fn && s->fn==poly_firs[j].interp[k].fn) {
+            poly=1;if (!k) rat=1;
+          }
+      if (s->use_hi_prec_clock || s->exact_den || (!half && !poly)) return 0;
+      if (half) {n=2;d=1;}
+      else if (rat) {
+        if (s->step.parts.integer<=0 || s->L<=0) return 0;
+        n=(uint64_t)s->step.parts.integer;d=(uint64_t)s->L;
+      } else {
+        if (s->step.all<=0 || s->L!=1) return 0;
+        n=(uint64_t)s->step.all;d=UINT64_C(1)<<32;
+      }
+      inv=n/d+(n%d!=0);
+      if (s->pre_post>UINT64_MAX-inv-2) return 0;
+      loss=(uint64_t)s->pre_post+inv+2;
+    }
+    if (!rate_legacy_ceil_muldiv(need,n,d,&need) ||
+        need>UINT64_MAX-loss) return 0;
+    need+=loss;
+  }
+  *out=need;
+  return 1;
+}
+
+/* The stored limit is the pre-batch threshold, as before. Report the
+ * maximum actual padding, including the full last 128-frame batch, for
+ * callers doing finite-job byte accounting. Never shrink the old cap. */
+int lsx_rate_f64_legacy_padding(const lsx_rate_f64_t *ctx,uint64_t accepted,
+    uint64_t target,uint64_t *frames)
+{
+  uint64_t need,limit;
+  if (!ctx || !frames || !ctx->legacy_padding) return 0;
+  if (ctx->identity || !target) {*frames=0;return 1;}
+  if (!rate_legacy_required_input(&ctx->rate,target,&need)) return 0;
+  limit=max(ctx->padding_limit,need>accepted?need-accepted:0);
+  if (limit>UINT64_MAX-128) return 0;
+  *frames=(limit/128+1)*128;
+  return 1;
+}
+
 static sox_dsd_status_t rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced,
     unsigned exact_encoder_clock)
@@ -1348,6 +1439,7 @@ static sox_dsd_status_t rate_f64_create(
   ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->paced = paced;
+  ctx->legacy_padding=!!paced && !exact_encoder_clock;
   ctx->padding_limit=65536;
   ctx->input_hz = cfg->input_hz;
   ctx->output_hz = cfg->output_hz;
@@ -1583,6 +1675,16 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (ctx->finishing && ctx->final_frames != final_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
+  if (!ctx->finishing && ctx->legacy_padding && !ctx->identity &&
+      ctx->delivered<final_frames) {
+    uint64_t frames;
+    /* If the conservative arithmetic cannot represent the full bound,
+     * keep the original cap; an already sufficient finish must still
+     * succeed. A later crossing is a checked permanent error, not a
+     * wrapped count or an unbounded padding loop. */
+    if (lsx_rate_f64_legacy_padding(ctx,ctx->accepted,final_frames,&frames) && frames)
+      ctx->padding_limit=frames-128;
+  }
   ctx->finishing = 1;
   ctx->final_frames = final_frames;
   if (ctx->identity || ctx->delivered >= final_frames) {
