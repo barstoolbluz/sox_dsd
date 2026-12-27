@@ -2,9 +2,11 @@
  * dsd_edge.c. They have the contracts of the AVX2 edge kernels
  * (dsd_kernels.h) with two lanes per vector: each lane is one of the scalar
  * code's independent sums or elements, computed with the same operations in
- * the same order and a separate multiply and add (no FMA), so the results
- * are bit-identical to the scalar code. Advanced SIMD is part of the aarch64
- * base architecture, so no run-time CPU check is needed. */
+ * the same order and a separate multiply and add, so the results are
+ * bit-identical to the scalar code. The one use of FMA is the exact error of
+ * a product in v_dd_mul, where it gives the same value as the scalar code's
+ * splitting. Advanced SIMD is part of the aarch64 base architecture, so no
+ * run-time CPU check is needed. */
 #if defined(__clang__)
 # pragma clang fp contract(off)
 #elif defined(__GNUC__)
@@ -101,7 +103,7 @@ static void edge_blocks(const double *y, size_t n, size_t k0, unsigned nlags,
 }
 
 /* ---- double-double on two lanes: dsd_edge.c's functions, operation for
- * operation ---- */
+ * operation except the product error in v_dd_mul ---- */
 
 static inline void v_two_sum(float64x2_t a, float64x2_t b, float64x2_t *hi, float64x2_t *lo)
 {
@@ -130,24 +132,15 @@ static inline void v_dd_add(float64x2_t xh, float64x2_t xl, float64x2_t yh, floa
   v_quick_two_sum(sh, sl, rh, rl);
 }
 
-static inline void v_split(float64x2_t a, float64x2_t *hi, float64x2_t *lo)
-{
-  const float64x2_t c = vmulq_f64(vdupq_n_f64(134217729.0), a);
-  *hi = vsubq_f64(c, vsubq_f64(c, a));
-  *lo = vsubq_f64(a, *hi);
-}
-
-/* (xh, xl) * (yh, yl): two_prod, then p.lo += x.hi * y.lo + x.lo * y.hi. */
+/* (xh, xl) * (yh, yl): two_prod, then p.lo += x.hi * y.lo + x.lo * y.hi.
+ * The rounding error of xh * yh is itself a binary64 value (barring overflow
+ * and underflow, which these operands do not approach), so the fused
+ * xh * yh - ph returns it exactly, as the scalar two_prod's splitting does. */
 static inline void v_dd_mul(float64x2_t xh, float64x2_t xl, float64x2_t yh, float64x2_t yl,
                             float64x2_t *rh, float64x2_t *rl)
 {
-  float64x2_t ph, pl, ah, al, bh, bl;
-  ph = vmulq_f64(xh, yh);
-  v_split(xh, &ah, &al);
-  v_split(yh, &bh, &bl);
-  pl = vaddq_f64(vaddq_f64(vaddq_f64(vsubq_f64(vmulq_f64(ah, bh), ph), vmulq_f64(ah, bl)),
-                           vmulq_f64(al, bh)),
-                 vmulq_f64(al, bl));
+  const float64x2_t ph = vmulq_f64(xh, yh);
+  float64x2_t pl = vfmaq_f64(vnegq_f64(ph), xh, yh);
   pl = vaddq_f64(pl, vaddq_f64(vmulq_f64(xh, yl), vmulq_f64(xl, yh)));
   v_quick_two_sum(ph, pl, rh, rl);
 }

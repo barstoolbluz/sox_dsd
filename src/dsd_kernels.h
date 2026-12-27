@@ -175,7 +175,9 @@ size_t lsx_dsd_edge_extrapolate_avx512(const double *r, unsigned m, double *y,
 #define HAVE_DSD_EDGE_NEON 1
 /* Edge prediction (dsd_edge.c) on aarch64 Advanced SIMD (dsd_edge_neon.c):
  * the contracts of the AVX2 edge kernels above, two lanes per vector,
- * bit-identical to the scalar code. lev_update processes
+ * bit-identical to the scalar code. One operation differs: the exact error
+ * of a double-double product comes from one fused multiply-add instead of
+ * Dekker's splitting; both give the same exact value. lev_update processes
  * j < 2 floor(floor(i/2) / 2) and returns that bound. */
 void lsx_dsd_edge_autocorr_neon(const double *y, size_t n, unsigned m,
                                 double *aut, double *autl);
