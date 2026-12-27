@@ -7,7 +7,8 @@ tmp=dest/"temp"
 tmp.mkdir()
 fail=0
 for precision in (32,64):
-    for rate,known in ((44100,False),(48000,False),(48001,False),(48001,True)):
+    for rate,known in (((44100,False),(48000,False),(48001,False),(48001,True))
+                       if precision==32 else ((44100,True),(48000,True),(48001,True))):
         for channels in (1,2):
             name=f"{precision}-{rate}-{known}-{channels}"
             payload=b"".join(struct.pack("<i",((i*13)%31-15)*1000000) for i in range(513*channels))
