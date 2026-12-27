@@ -1721,10 +1721,19 @@ Regular DSF and DFF outputs on Linux also reserve disk space before
 accepting each write, including the final storage padding. The message
 is \&"DSD output: disk reservation failed". Neither check bounds the
 memory charged for a temporary filesystem or the file cache. For native
-binary64 PCM-to-DSD AUTO with a checked known input extent, SoX first
-checks the entire spool against available disk before starting the encoder.
-This check does not allocate the entire spool; the per-block reservations
-remain in force if available disk changes.  Some legacy SoX paths accept non-seekable input, but
+binary64 PCM-to-DSD and DSD-to-DSD jobs with a checked known input extent,
+SoX checks the DSF or DFF file extent, including its header and padding,
+and the binary64 spool extent when AUTO is selected, before starting the
+encoder or transcode coordinator. On Linux, if both files are on the same
+filesystem, their separately rounded allocations must fit together.
+SoX reports \e"disk admission before encoder startup\e" or
+\e"disk admission before coordinator startup\e" on refusal.
+Before committing a native output, SoX checks available disk on the
+acquired output descriptor again, including the header for unknown
+lengths. These checks do not allocate the entire extent; per-block
+reservations remain in force if available disk changes. They do not
+establish a whole-job memory bound or account for all filesystem overhead.
+Some legacy SoX paths accept non-seekable input, but
 .B --precision 64
 still refuses piped WAV/FLAC inputs and WAV with unknown sample length;
 see the
