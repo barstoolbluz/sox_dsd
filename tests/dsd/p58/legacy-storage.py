@@ -24,7 +24,8 @@ def storage(exe,src,dst,minimum,frames,lanes,concurrent,auto,delivery_hold=0):
     if src==dst:
         assert len(rows)==1
         return dict(requested=lanes*ctx,positive_drift=0,negative_drift=0,gain=str(Fraction(1)),
-                    coefficient_bytes=0,raw_bytes=0,cache_bytes=0,cap_bytes=[],padding_limit=pad)
+                    coefficient_bytes=0,raw_bytes=0,cache_bytes=0,cap_bytes=[],padding_limit=pad,
+                    padding_frames=0,padding_count_ok=True,padding_work_bytes=0,padding_stack_bytes=0)
     stages=[]
     for row in rows[1:]:
         tag,kind,*values=row.split()
@@ -41,6 +42,41 @@ def storage(exe,src,dst,minimum,frames,lanes,concurrent,auto,delivery_hold=0):
     else:
         diff=(actual-nominal)*frames
         surplus=ceil(max(diff,0));deficit=ceil(max(-diff,0))
+    # Invert the real stage ratios through the finite target. The C
+    # implementation uses checked 64-bit division; Python integers
+    # independently retain the exact result. The old threshold allows
+    # the final complete 128-frame batch, including when equal to it.
+    padding_arithmetic_ok=True
+    if frames is None:
+        # Exact gain for an exempt unknown-length source. Each inverse
+        # ceil loses less than one word; twice the old support bound plus
+        # one nominal inverse step bounds all such rounding losses.
+        limit=2*pad+ceil(1/nominal)+2
+        padding_count_ok=None
+    elif not frames:
+        limit=0
+        padding_count_ok=True
+    else:
+        need=ceil(frames*nominal)
+        for kind,n,d,pre,post,D,taps,remL,remM in reversed(stages):
+            inv=ceil(Fraction(d,n))
+            loss=D+d+n+4 if kind=="dft" else post+inv+2
+            need=ceil(Fraction(need*d,n))+loss
+            padding_arithmetic_ok &= need<=U64
+        limit=max(pad,need-frames)
+        padding_arithmetic_ok &= limit<=U64-128
+        padding_count_ok=None  # set below using the complete last batch
+    padding_frames=(limit//128+1)*128 if limit else 0
+    if frames is not None:
+        padding_count_ok=padding_arithmetic_ok and frames+padding_frames<=I64
+    padding_work_bytes=lanes*padding_frames*8
+    # No full padding buffer exists. A zero block is submitted only after
+    # all available final FIFO words have been drained. For a deferred
+    # final DFT the drive has also exhausted its eligible transforms.
+    # Thus the same 128-frame stage recurrence covers *every* pad block,
+    # however many blocks the finite target needs. Charge its actual
+    # local double[128] separately (conservative if already in stack).
+    padding_stack_bytes=concurrent*128*8 if padding_frames else 0
     # Source role: positive drift persists until the caller's finite target.
     # Downstream clock is exact. delivery_hold covers external finite
     # target's independent rounding in the legacy composite.
@@ -87,10 +123,12 @@ def storage(exe,src,dst,minimum,frames,lanes,concurrent,auto,delivery_hold=0):
     # All lane FIFOs; during simultaneous reallocs each lane may have
     # one old allocation live. AUTO can retain both old/new coefficient
     # banks while replacing contexts, but never two complete context arrays.
-    requested=lanes*(sum(caps)+meta)+concurrent*max(caps)+(2 if auto and lanes>1 else 1)*coef+raw+cache
+    requested=lanes*(sum(caps)+meta)+concurrent*max(caps)+(2 if auto and lanes>1 else 1)*coef+raw+cache+padding_stack_bytes
     return dict(requested=requested,positive_drift=surplus,negative_drift=deficit,
         gain=str(actual),coefficient_bytes=coef,raw_bytes=raw,cache_bytes=cache,
-        cap_bytes=caps,padding_limit=pad)
+        cap_bytes=caps,padding_limit=pad,padding_frames=padding_frames,
+        padding_count_ok=padding_count_ok,padding_work_bytes=padding_work_bytes,
+        padding_stack_bytes=padding_stack_bytes)
 
 def job(exe,src,working,native,minimum,frames,lanes,concurrent,auto):
     assert (working,native) in ROLES and 1<=src<=0xffffffff
@@ -112,11 +150,14 @@ def job(exe,src,working,native,minimum,frames,lanes,concurrent,auto):
     dsf_data=None if native_frames is None else ceil(Fraction(native_frames,32768))*4096*lanes
     count_ok=None if frames is None else (frames*lanes<=U64 and native_frames*lanes<=U64
         and frames<=I64 and working_frames<=I64 and (not auto or frames*4<=I64)
-        and dsf_data+92<=I64)
+        and dsf_data+92<=I64 and a["padding_count_ok"] and b["padding_count_ok"])
     return dict(src=src,working=working,native=native,minimum=minimum,
         declared_unknown=originally_unknown,source_extent_bound=frames,
         lanes=lanes,concurrent_realloc_lanes=concurrent,source=a,interpolator=b,
-        requested_SRC_bytes=a["requested"]+b["requested"],spool_disk_bytes=spool,
+        requested_SRC_bytes=a["requested"]+b["requested"],
+        padding_work_bytes=a["padding_work_bytes"]+b["padding_work_bytes"],
+        padding_stack_bytes=a["padding_stack_bytes"]+b["padding_stack_bytes"],
+        spool_disk_bytes=spool,
         dsf_audio_disk_bytes=dsf_data,known_extent_arithmetic_ok=count_ok,
         whole_job_admitted=False,missing=["effects/controller heap and other allocations",
           "codec and writer buffers","allocator metadata and fragmentation","thread stack and TLS",
