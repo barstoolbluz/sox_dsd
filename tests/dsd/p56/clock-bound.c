@@ -34,8 +34,13 @@ static int one(uint32_t in,uint32_t out,uint64_t *peak,uint64_t *neg,uint32_t *a
  return 0;
 }
 int main(int argc,char **argv){
- if(argc!=2)return 2;
+ if(argc!=2 && argc!=3)return 2;
  sox_globals.log2_dft_min_size=8;uint32_t out=atoi(argv[1]),at=0,nat=0;uint64_t peak=0,neg=0;
+ if(argc==3){
+   if(one((uint32_t)strtoul(argv[2],NULL,10),out,&peak,&neg,&at,&nat))return 1;
+   printf("native role %s -> %u positive=%"PRIu64" negative=%"PRIu64"\n",argv[2],out,peak,neg);
+   return peak||neg;
+ }
  for(uint32_t in=1;in<=out;in++)if(one(in,out,&peak,&neg,&at,&nat))return 1;
  /* Each binary normalization boundary, both sides; highest uint32. */
  for(uint64_t base=out;base<=UINT32_MAX;base*=2){
