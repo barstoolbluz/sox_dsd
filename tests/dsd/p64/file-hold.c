@@ -45,6 +45,18 @@ int main(int argc,char **argv)
   lsx_dsd_memory_release(40960);
   lsx_dsd_job_memory_end();lsx_dsd_job_memory_end();
   CHECK(lsx_dsd_memory_used()==8192); /* output charge retained */
+  a=lsx_tmpfile();CHECK(a);
+  CHECK(!lsx_dsd_job_disk_admit_files(a,5000,1,path,5000));
+  CHECK(lsx_dsd_memory_used()==24576);
+  lsx_dsd_job_memory_end();
+  CHECK(lsx_dsd_memory_used()==8192);
+  CHECK(!fclose(a));
+  out=fopen(path,"w+b");CHECK(out);
+  CHECK(!lsx_dsd_output_check_extent(out,5000));
+  CHECK(lsx_dsd_job_disk_admit_files(NULL,0,0,path,5000)==-1 && errno==EBUSY);
+  lsx_dsd_job_memory_end();
+  CHECK(lsx_dsd_memory_used()==8192);
+  CHECK(!fclose(out) && !unlink(path));
   puts("known file hold, heap exclusion, descriptor recheck, live transfer, spool cleanup: PASS");
   return 0;
 }
