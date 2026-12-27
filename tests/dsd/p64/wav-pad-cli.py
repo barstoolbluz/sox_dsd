@@ -10,7 +10,7 @@ source.write_bytes(b"DSD "+struct.pack("<QQQ",28,92+4096,0)+
 good=True
 for mode in ("control","pad"):
     out=work/f"{mode}.wav"
-    r=subprocess.run([str(binary),"--precision","64","--single-threaded",str(source),
+    r=subprocess.run([str(binary),"--precision","64","--single-threaded","-D",str(source),
                       "-r","48000","-e","unsigned-integer","-b","8",str(out)],
                      env=dict(os.environ,P64_WAV_ERROR=mode),capture_output=True)
     ok=(r.returncode==0 and out.is_file()) if mode=="control" else r.returncode==2 and not out.exists()
