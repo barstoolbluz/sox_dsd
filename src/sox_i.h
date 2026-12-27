@@ -13,11 +13,14 @@
 #ifndef SOX_I_H
 #define SOX_I_H
 
-#include "soxomp.h"  /* Note: soxomp.h includes soxconfig.h */
+#include "soxconfig.h"
 
-#if defined HAVE_FMEMOPEN
+/* Set feature macros before OpenMP or other headers can include libc. */
+#if defined HAVE_FMEMOPEN && !defined _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+
+#include "soxomp.h"
 
 #include "sox_ng.h"
 #include "util.h"
