@@ -24,6 +24,7 @@
 #if defined(__linux__)
   #include <fcntl.h>
   #include <sys/stat.h>
+  #include <sys/statvfs.h>
 #endif
 
 #ifdef HAVE_IO_H
@@ -251,6 +252,33 @@ int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
   }
 #else
   (void)ft;
+  (void)bytes;
+#endif
+  return 0;
+}
+
+/* Initial known-extent admission, not a reservation. In particular, do
+ * not eagerly allocate the complete file on tmpfs: that could consume
+ * memory before the first PCM block. The actual per-block allocation still
+ * checks the filesystem after this snapshot, including other writers. */
+int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
+{
+#if defined(__linux__)
+  struct statvfs st;
+  uint64_t block;
+  if (!bytes) return 0;
+  if (fstatvfs(fileno(fp),&st)) return -1;
+  block=st.f_frsize?st.f_frsize:st.f_bsize;
+  if (!block || st.f_bavail==(fsblkcnt_t)-1) {
+    errno=EIO;
+    return -1;
+  }
+  if (bytes/block+!!(bytes%block)>(uint64_t)st.f_bavail) {
+    errno=ENOSPC;
+    return -1;
+  }
+#else
+  (void)fp;
   (void)bytes;
 #endif
   return 0;

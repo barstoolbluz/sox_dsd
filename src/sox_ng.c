@@ -4943,6 +4943,30 @@ static int dsd_run_native_encode(void)
     lsx_fail("native PCM-to-DSD: invalid explicit headroom multiplier");
     return rc;
   }
+  /* Native PCM admission enforces the declared frame extent with
+   * pcm_f64_advance, not just a header estimate. Check the entire known
+   * AUTO spool against available disk before starting any encoder or
+   * allocating its DSP buffers, without eagerly allocating it.
+   * Unknown extents retain the checked per-block reservation. */
+  if (auto_headroom) {
+    if (format.length_known &&
+        format.total_frames>(uint64_t)INT64_MAX/(channels*sizeof(double))) {
+      lsx_fail("native PCM-to-DSD: known binary64 spool extent exceeds signed file offsets");
+      goto done;
+    }
+    if (lsx_dsd_f64_spool_open(&spool,source_hz,channels)!=PCM_F64_OK) {
+      lsx_fail("native PCM-to-DSD: cannot open source-rate binary64 spool");
+      goto done;
+    }
+    if (format.length_known &&
+        lsx_dsd_spool_check_extent(spool.file,format.total_frames*channels*sizeof(double))) {
+      if (errno==ENOSPC)
+        lsx_fail("native PCM-to-DSD: known source-rate binary64 spool exceeds available disk before encoder startup");
+      else
+        lsx_fail("native PCM-to-DSD: cannot check known binary64 spool disk before encoder startup: %s",strerror(errno));
+      goto done;
+    }
+  }
   max_factors=plan->step_count+1;
   factors=calloc(max_factors,sizeof(*factors));
   input=malloc(bytes);converted=malloc(bytes);bits=malloc(bit_bytes);
@@ -5009,8 +5033,7 @@ static int dsd_run_native_encode(void)
   }
 #endif
   if (auto_headroom) {
-    if (lsx_dsd_f64_spool_open(&spool,source_hz,channels)!=PCM_F64_OK ||
-        lsx_dsd_f64_encode_scan_begin(&encoder)!=SOX_DSD_OK) {
+    if (lsx_dsd_f64_encode_scan_begin(&encoder)!=SOX_DSD_OK) {
       lsx_fail("native PCM-to-DSD: cannot begin source-rate binary64 scan");
       goto done;
     }
