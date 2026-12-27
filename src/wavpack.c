@@ -44,17 +44,20 @@ typedef struct {
 } priv_t;
 
 static int32_t ft_read_b_buf(void * ft, void * buf, int32_t len) {
-  return (int32_t)lsx_read_b_buf((sox_format_t *)ft, buf, (size_t)len);}
+  return ((sox_format_t *)ft)->sox_errno ? 0 :
+    (int32_t)lsx_read_b_buf((sox_format_t *)ft, buf, (size_t)len);}
 static wavpack_off_t ft_tell(void * ft) {
   return lsx_tell((sox_format_t *)ft);}
 static int ft_seek_abs(void * ft, wavpack_off_t offset) {
-  return lsx_seeki((sox_format_t *)ft, (off_t)offset, SEEK_SET);}
+  return ((sox_format_t *)ft)->sox_errno ? -1 :
+    lsx_seeki((sox_format_t *)ft, (off_t)offset, SEEK_SET);}
 static int ft_seek_rel(void * ft, wavpack_reloff_t offset, int mode) {
-  return lsx_seeki((sox_format_t *)ft, (off_t)offset, mode);}
+  return ((sox_format_t *)ft)->sox_errno ? -1 :
+    lsx_seeki((sox_format_t *)ft, (off_t)offset, mode);}
 static int ft_unreadb(void * ft, int b) {
   return lsx_unreadb((sox_format_t *)ft, (unsigned)b);}
 static wavpack_off_t ft_filelength(void * ft) {
-  return (uint32_t)lsx_filelength((sox_format_t *)ft);}
+  return (wavpack_off_t)lsx_filelength((sox_format_t *)ft);}
 static int ft_is_seekable(void *ft) {
   return ((sox_format_t *)ft)->seekable;}
 static int32_t ft_write_b_buf(void * ft, void * buf, int32_t len) {
@@ -87,7 +90,8 @@ static int start_read(sox_format_t * ft)
   p->codec = WavpackOpenFileInputEx(&io_fns, ft, NULL, msg, 
                                     OPEN_NORMALIZE | OPEN_WRAPPER, 0);
   if (!p->codec) {
-    lsx_fail_errno(ft, SOX_EHDR, "%s", msg);
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "%s", msg);
     return SOX_EOF;
   }
   ft->encoding.bits_per_sample = WavpackGetBytesPerSample(p->codec) << 3;
@@ -100,7 +104,12 @@ static int start_read(sox_format_t * ft)
   ft->encoding.encoding = (WavpackGetMode(p->codec) & MODE_FLOAT)?
     SOX_ENCODING_WAVPACKF : SOX_ENCODING_WAVPACK;
 
-  if (ft->seekable) WavpackSeekTrailingWrapper(p->codec);
+  if (ft->seekable && !ft->sox_errno) WavpackSeekTrailingWrapper(p->codec);
+  if (ft->sox_errno) {
+    WavpackFreeWrapper(p->codec);
+    p->codec = WavpackCloseFile(p->codec);
+    return SOX_EOF;
+  }
   ft->data_start = WavpackGetWrapperBytes(p->codec);
 
   return SOX_SUCCESS;

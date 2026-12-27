@@ -66,14 +66,16 @@ typedef struct {
 static size_t callback_read(void* ptr, size_t size, size_t nmemb, void* ft_data)
 {
   sox_format_t* ft = (sox_format_t*)ft_data;
-  size_t ret = lsx_readbuf(ft, ptr, size * nmemb);
+  size_t ret;
+  if (ft->sox_errno || !size) return 0;
+  ret = lsx_readbuf(ft, ptr, size * nmemb);
   return ret / size;
 }
 
 static int callback_seek(void* ft_data, ogg_int64_t off, int whence)
 {
   sox_format_t* ft = (sox_format_t*)ft_data;
-  int ret = ft->seekable ? lsx_seeki(ft, (off_t)off, whence) : -1;
+  int ret = ft->seekable && !ft->sox_errno ? lsx_seeki(ft, (off_t)off, whence) : -1;
 
   if (ret == EBADF)
     ret = -1;
@@ -128,6 +130,8 @@ static int startread_vorbis(sox_format_t * ft)
     return (SOX_EOF);
   }
 
+  if (ft->sox_errno) goto failed_open;
+
   /* Get info about the Ogg Vorbis stream */
   vi = ov_info(vb->vf, -1);
   vc = ov_comment(vb->vf, -1);
@@ -144,6 +148,8 @@ static int startread_vorbis(sox_format_t * ft)
   if (ft->seekable)
     ft->signal.length = ov_pcm_total(vb->vf, -1) * ft->signal.channels;
 
+  if (ft->sox_errno) goto failed_open;
+
   /* Record comments */
   for (i = 0; i < vc->comments; i++)
     sox_append_comment(&ft->oob.comments, vc->user_comments[i]);
@@ -159,6 +165,12 @@ static int startread_vorbis(sox_format_t * ft)
   vb->current_section = -1;
 
   return (SOX_SUCCESS);
+
+failed_open:
+  ov_clear(vb->vf);
+  free(vb->vf);
+  vb->vf = NULL;
+  return SOX_EOF;
 }
 
 
