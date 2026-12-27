@@ -2194,7 +2194,8 @@ static sox_dsd_layout_t *dsd_default_layout(unsigned channels)
 /* FLAC and WavPack carry lossless PCM under their own encoding names, so
  * they accept none of the plain PCM encodings that preflight tries first.
  * Take the codec's integer encoding at the first precision that it writes,
- * in the same order: 24, 32, 16, 8 bits. */
+ * in the same order: 24, 32, 16, 8 bits.  Failing that, take a lossy codec
+ * (MPEG audio, Vorbis, Opus), which has no sample precision. */
 static sox_bool dsd_codec_encoding(sox_format_handler_t const *handler,
     sox_encoding_t *encoding, unsigned *bits)
 {
@@ -2213,23 +2214,53 @@ static sox_bool dsd_codec_encoding(sox_format_handler_t const *handler,
         return sox_true;
       }
     }
+  for (i=0;formats && formats[i];) {
+    unsigned e=formats[i++];
+    sox_bool precise=formats[i]!=0;
+    while (formats[i]) i++;
+    i++;
+    if (!precise && (e==SOX_ENCODING_MP2 || e==SOX_ENCODING_MP3 ||
+        e==SOX_ENCODING_VORBIS || e==SOX_ENCODING_OPUS)) {
+      *encoding=(sox_encoding_t)e;
+      *bits=0;
+      return sox_true;
+    }
+  }
   return sox_false;
 }
 
+/* The rate that the format layer substitutes for one that the handler
+ * cannot write (formats.c, set_output_format): the lowest higher rate in
+ * its list, else the highest. */
+static sox_rate_t dsd_write_rate(sox_format_handler_t const *handler,
+    sox_rate_t given)
+{
+  sox_rate_t r, pick=HUGE_VAL, max=0;
+  size_t i;
+  for (i=0;(r=handler->write_rates[i]);i++) {
+    if (r==given) return given;
+    if (r>given && r<pick) pick=r;
+    if (r>max) max=r;
+  }
+  return pick==HUGE_VAL? max: pick;
+}
+
 /* The speaker mask of the channel order that a destination without a layout
- * field implies for a channel count, 0 when it implies none.  FLAC has a
- * default order for each channel count (RFC 9639, channel bits of the frame
- * header), and SoX writes no channel-mask tag: these are the masks that
- * libFLAC 1.5 assigns on decoding (side, not back, left and right for 5 and
- * 6 channels; 7 channels need back centre, which has no role).  The WavPack
- * writer writes FC for mono, FL FR for stereo, else the mask
- * (1 << channels) - 1. */
+ * field implies for a channel count, 0 when it implies none.  Mono and
+ * stereo (left, right) are the convention of every destination, raw PCM
+ * included.  FLAC has a default order for each channel count (RFC 9639,
+ * channel bits of the frame header), and SoX writes no channel-mask tag:
+ * these are the masks that libFLAC 1.5 assigns on decoding (side, not back,
+ * left and right for 5 and 6 channels; 7 channels need back centre, which
+ * has no role).  The WavPack writer writes the mask (1 << channels) - 1
+ * for more than 2 channels. */
 static uint32_t dsd_implied_mask(char const *kind, unsigned channels)
 {
   static uint32_t const flac[9]={0,0x4,0x3,0x7,0x33,0x607,0x60f,0,0x63f};
+  if (channels==1) return 0x4;
+  if (channels==2) return 0x3;
   if (!strcmp(kind,"flac")) return channels<9? flac[channels]:0;
-  if (!strcmp(kind,"wv"))
-    return channels==1? 0x4: channels==2? 0x3: channels<32? (1U<<channels)-1: 0;
+  if (!strcmp(kind,"wv")) return channels<32? (1U<<channels)-1: 0;
   return 0;
 }
 
@@ -2870,7 +2901,11 @@ static void preflight_dsd(void)
   /* DSD endpoints always follow the executable plan, including in explicit
    * legacy mode.  Only PCM-only commands take the ordinary SoX path above.
    * In particular, reporting must never switch native pulses from the
-   * historical sample-rate path to planned reconstruction/modulation. */
+   * historical sample-rate path to planned reconstruction/modulation.
+   * A handler with a list of rates (MPEG audio) gets the rate that the
+   * format layer would substitute, as if given with -r: the plan is built
+   * a second time. */
+ replan:
   if (spec.combine==LSX_DSD_COMBINE_SEQUENCE && input_count>1 &&
       (current_input==0 || dsd_plan_only)) {
     lsx_dsd_plan_spec part=spec;
@@ -2905,6 +2940,18 @@ static void preflight_dsd(void)
       lsx_fail("DSD routing: %s",error);
       lsx_dsd_plan_free(&plan);free(input);free(effect);exit(2);
     }
+  }
+  if (handler->write_rates && !spec.requested_output_rate &&
+      !spec.output_is_null && active->output_rate &&
+      dsd_write_rate(handler,active->output_rate)!=active->output_rate) {
+    sox_rate_t given=active->output_rate;
+    spec.requested_output_rate=dsd_write_rate(handler,given);
+    lsx_warn("%s can't encode at %gHz; using %gHz",kind,given,
+        spec.requested_output_rate);
+    if (series) dsd_free_sequence(series,segments);
+    else lsx_dsd_plan_free(&plan);
+    series=NULL;segments=0;active=&plan;
+    goto replan;
   }
   /* An explicit profile cannot be silently ignored by native repacking,
    * DoP, or a conversion that has no matching reconstruction/encoding. */
@@ -3010,7 +3057,7 @@ static void preflight_dsd(void)
   if (has_dsd_input || active->output_domain==LSX_DOP_TRANSPORT || active->encode_count) {
     if (active->output_domain==LSX_PCM_AUDIO &&
         !ofile_encoding_options.encoding && !ofile_encoding_options.bits_per_sample &&
-        active->output_bits!=24 && !spec.output_is_null)
+        active->output_bits && active->output_bits!=24 && !spec.output_is_null)
       lsx_warn("P05: signed 24-bit unavailable; selecting %u-bit PCM encoding %u",
           active->output_bits,(unsigned)active->output_encoding);
     ofile->signal.rate=active->output_rate;
