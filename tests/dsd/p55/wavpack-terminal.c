@@ -1,7 +1,10 @@
 /* Physical file controls, through the real WavPack 5 library. */
 #include <fcntl.h>
 #include <unistd.h>
-#include "../../../src/wavpack.c"
+#ifndef P55_WAVPACK_SOURCE
+#define P55_WAVPACK_SOURCE "../../../src/wavpack.c"
+#endif
+#include P55_WAVPACK_SOURCE
 #define C(x) do{if(!(x)){fprintf(stderr,"line %d: %s\n",__LINE__,#x);return 2;}}while(0)
 #define N 262144
 static sox_sample_t input[N];
@@ -17,11 +20,27 @@ static int replace(FILE *fp,const char *path,int mode)
   int fd=open(path,mode);if(fd<0)return -1;
   int rc=dup2(fd,fileno(fp));close(fd);return rc<0?-1:0;
 }
+/* Replace the descriptor only during the first real flush; later calls
+ * would have a usable file again. No fake library return status. */
+static FILE *fault_stream;
+static unsigned flush_calls;
+int __real_WavpackFlushSamples(WavpackContext *);
+int __wrap_WavpackFlushSamples(WavpackContext *codec)
+{
+  if(!fault_stream)return __real_WavpackFlushSamples(codec);
+  ++flush_calls;
+  if(flush_calls!=1)return __real_WavpackFlushSamples(codec);
+  int saved=dup(fileno(fault_stream));
+  if(saved<0 || replace(fault_stream,"/dev/full",O_WRONLY))abort();
+  int rc=__real_WavpackFlushSamples(codec);
+  if(rc || dup2(saved,fileno(fault_stream))<0 || close(saved))abort();
+  return rc;
+}
 int main(void)
 {
   unsigned rng=1;int failures=0;
   for(unsigned i=0;i<N;i++){rng=rng*1664525u+1013904223u;input[i]=(int32_t)(rng&0xffff0000u);}
-  for(int k=0;k<5;k++){
+  for(int k=0;k<7;k++){
     FILE *fp=tmpfile();sox_format_t ft;priv_t p;int rc,err;
     C(fp && !setvbuf(fp,NULL,_IONBF,0));init(&ft,&p,fp,'w');
     if(k==3){
@@ -31,11 +50,21 @@ int main(void)
       if(rc!=SOX_EOF || !ft.sox_errno || p.codec)++failures;
     }else{
       C(start_write(&ft)==SOX_SUCCESS);
-      C(write_samples(&ft,input,k==1?512:N)==(size_t)(k==1?512:N));
+      if(k==6){
+        C(!replace(fp,"/dev/full",O_WRONLY));
+        C(write_samples(&ft,input,N)==0 && ft.sox_errno==ENOSPC);
+        C(!replace(fp,"/dev/null",O_RDONLY));
+      }else C(write_samples(&ft,input,(k==1||k==5)?512:N)==(size_t)((k==1||k==5)?512:N));
       if(k==1) C(!replace(fp,"/dev/full",O_WRONLY));
+      if(k==5){fault_stream=fp;flush_calls=0;}
       rc=stop_write(&ft);err=ft.sox_errno;
+      if(k==5){
+        printf("first-only flush calls=%u\n",flush_calls);
+        if(flush_calls!=1)++failures;
+        fault_stream=NULL;
+      }
       printf("case=%d writer-close=%d error=%d released=%d\n",k,rc,err,p.codec==NULL);
-      if(k==1){if(rc!=SOX_EOF || err!=ENOSPC || p.codec)++failures;}
+      if(k==1||k==5||k==6){if(rc!=SOX_EOF || err!=ENOSPC || p.codec)++failures;}
       else{
         C(rc==SOX_SUCCESS && !err && !p.codec);
         C(!fseeko(fp,0,SEEK_SET));init(&ft,&p,fp,'r');
