@@ -2491,12 +2491,28 @@ static void open_output_file(void)
     expand_fn = lsx_strdup(ofile->filename);
   {
     sox_dsd_layout_t *layout=dsd_plan_output(expand_fn,ofile->filetype);
+    struct stat st;
+    /* A DSD conversion that fails here creates no file: a writer can refuse
+     * an option only when it starts.  Remove the empty regular file that
+     * this open created; lstat, so that a symbolic link is never followed
+     * or removed. */
+#ifdef _WIN32
+#define dsd_lstat(path, buf) lsx_stat(path, buf)
+#else
+#define dsd_lstat(path, buf) lstat(path, buf)
+#endif
+    sox_bool created = dsd_runtime_active && strcmp(expand_fn, "-") &&
+        dsd_lstat(expand_fn, &st) != 0;
     ofile->ft = layout ?
         sox_open_write_dsd(expand_fn, &ofile->signal, &ofile->encoding,
             ofile->filetype, &oob, overwrite_permitted, layout) :
         sox_open_write(expand_fn, &ofile->signal, &ofile->encoding,
             ofile->filetype, &oob, overwrite_permitted);
     sox_dsd_layout_free(layout);
+    if (!ofile->ft && created && dsd_lstat(expand_fn, &st) == 0 &&
+        IS_REGULAR_FILE(st) && st.st_size == 0)
+      lsx_unlink(expand_fn);
+#undef dsd_lstat
   }
   sox_delete_comments(&oob.comments);
   free(expand_fn);
@@ -2917,19 +2933,6 @@ static void preflight_dsd(void)
         lsx_fail("DSD routing, segment %lu: %s",(unsigned long)i,error);
         dsd_free_sequence(series,segments);free(input);free(effect);exit(2);
       }
-      if (i && output_method!=sox_multiple &&
-          (series[i].output_rate!=series[0].output_rate ||
-           series[i].output_channels!=series[0].output_channels ||
-           series[i].output_bits!=series[0].output_bits ||
-           series[i].output_encoding!=series[0].output_encoding)) {
-        lsx_fail("DSD sequence segments need matching output rates and formats; select compatible inputs or separate outputs");
-        dsd_free_sequence(series,segments);free(input);free(effect);exit(2);
-      }
-      if (!series[i].executable && !dsd_plan_only) {
-        lsx_fail("DSD routing, segment %lu: %s; no output created",(unsigned long)i,
-            series[i].unavailable_reason?series[i].unavailable_reason:"unimplemented DSP");
-        dsd_free_sequence(series,segments);free(input);free(effect);exit(2);
-      }
     }
     active=&series[0];
   } else {
@@ -2952,6 +2955,22 @@ static void preflight_dsd(void)
     else lsx_dsd_plan_free(&plan);
     series=NULL;segments=0;active=&plan;
     goto replan;
+  }
+  /* Segments are compared after a substituted rate applies to all. */
+  for (i=0;series && i<segments;i++) {
+    if (i && output_method!=sox_multiple &&
+        (series[i].output_rate!=series[0].output_rate ||
+         series[i].output_channels!=series[0].output_channels ||
+         series[i].output_bits!=series[0].output_bits ||
+         series[i].output_encoding!=series[0].output_encoding)) {
+      lsx_fail("DSD sequence segments need matching output rates and formats; select compatible inputs or separate outputs");
+      dsd_free_sequence(series,segments);free(input);free(effect);exit(2);
+    }
+    if (!series[i].executable && !dsd_plan_only) {
+      lsx_fail("DSD routing, segment %lu: %s; no output created",(unsigned long)i,
+          series[i].unavailable_reason?series[i].unavailable_reason:"unimplemented DSP");
+      dsd_free_sequence(series,segments);free(input);free(effect);exit(2);
+    }
   }
   /* An explicit profile cannot be silently ignored by native repacking,
    * DoP, or a conversion that has no matching reconstruction/encoding. */
@@ -2985,10 +3004,30 @@ static void preflight_dsd(void)
     }
     if (handler->write_rates) for (k=0;handler->write_rates[k];k++)
       if (handler->write_rates[k]==active->output_rate) rate_ok=sox_true;
-    /* FLAC's STREAMINFO block holds at most 8 channels and a 20-bit rate;
-     * the encoder would fail only after creating the file. */
-    if (!strcmp(kind,"flac") &&
-        (active->output_rate>1048575 || wanted>8)) rate_ok=sox_false;
+    /* Codec limits that the writers check only when they start: FLAC's
+     * STREAMINFO block holds at most 8 channels and a 20-bit rate (libFLAC
+     * before 1.4 accepts at most 655350 Hz), libvorbis encodes at most
+     * 255 channels and 200000 Hz, and MPEG audio at most 2 channels. */
+    {
+      unsigned max_channels=0;
+      double max_rate=0;
+      if (!strcmp(kind,"flac")) {max_channels=8;max_rate=1048575;}
+      else if (!strcmp(kind,"vorbis")) {max_channels=255;max_rate=200000;}
+      else if (!strcmp(kind,"mp3") || !strcmp(kind,"mp2")) max_channels=2;
+      if ((max_channels && wanted>max_channels) ||
+          (max_rate && active->output_rate>max_rate)) {
+        if (max_channels && wanted>max_channels)
+          lsx_fail("%s encodes at most %u channels; this decode has %u",
+              kind,max_channels,wanted);
+        else
+          lsx_fail("%s encodes at most %.0f Hz; this decode has %.0f Hz%s",
+              kind,max_rate,active->output_rate,
+              ofile_signal_options.rate?"":" (give -r)");
+        if (series) dsd_free_sequence(series,segments);
+        else lsx_dsd_plan_free(&plan);
+        free(input);free(effect);exit(2);
+      }
+    }
     if (!rate_ok || ((handler->flags & SOX_FILE_CHANS) &&
         !((wanted==1 && (handler->flags & SOX_FILE_MONO)) ||
           (wanted==2 && (handler->flags & SOX_FILE_STEREO)) ||
