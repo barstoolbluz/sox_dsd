@@ -20,7 +20,7 @@ for precision in (32,64):
                     if reject: env["P59_TEST_DISK_LIMIT"]="128"
                     r=subprocess.run([str(binary),"--precision",str(precision),"--single-threaded",
                                       str(src),"-r","dsd64",str(out)],env=env,capture_output=True)
-                    good=(r.returncode==2 and not out.exists() and b"disk reservation failed" in r.stderr) if reject else (
+                    good=(r.returncode==2 and not out.exists() and b"disk reservation failed" in r.stderr and b"Unknown error -1" not in r.stderr) if reject else (
                         r.returncode==0 and out.is_file())
                     digest=hashlib.sha256(out.read_bytes()).hexdigest() if out.is_file() else "-"
                     print(name,reject,r.returncode,digest,"PASS" if good else "FAIL",flush=True)
