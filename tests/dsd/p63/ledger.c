@@ -42,6 +42,22 @@ int main(void)
   CHECK(lsx_dsd_memory_used()==2*used);
   lsx_rate_f64_destroy(r);lsx_rate_f64_destroy(s);
   CHECK(!lsx_dsd_memory_used());
-  puts("transient overlap, concurrent budget claims, legacy batch per lane, cleanup: PASS");
+  {
+    lsx_rate_f64_checkpoint *saved=NULL;
+    double input[513]={0},output[2048];
+    size_t n=513,m=2048;
+    cfg.output_hz=96000;
+    CHECK(lsx_rate_f64_create_legacy_effect(&cfg,&r)==SOX_DSD_OK);
+    CHECK(lsx_rate_f64_clone_pristine(r,&s)==SOX_DSD_OK);
+    CHECK(lsx_rate_f64_save(r,&saved));
+    CHECK(lsx_rate_f64_process(r,input,&n,output,&m)==SOX_DSD_OK);
+    CHECK(lsx_rate_f64_restore_ready(r,saved));
+    lsx_rate_f64_restore(r,saved);
+    lsx_rate_f64_checkpoint_destroy(saved);
+    lsx_rate_f64_destroy(r);lsx_rate_f64_destroy(s);
+    clear_fft_cache();
+    CHECK(!lsx_dsd_memory_used());
+  }
+  puts("transient overlap, concurrent budget claims, legacy batch per lane, real SRC checkpoint and cleanup: PASS");
   return 0;
 }
