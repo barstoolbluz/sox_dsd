@@ -1256,6 +1256,18 @@ void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
   free(p->ring);free(p);
 }
 
+/* A 24-hour source duration bounds the non-exact legacy SRC clock's
+ * accumulated surplus without changing its arithmetic. Standard 44.1/48
+ * kHz families (integer rates related by powers of two) and known-length
+ * input do not have this policy limit. The uint32 clock times 86400 fits
+ * in uint64, including UINT32_MAX. */
+#define LEGACY_UNKNOWN_SECONDS UINT64_C(86400)
+static int legacy_standard_family(uint32_t hz)
+{
+  while (!(hz & 1u)) hz >>= 1;
+  /* 44100 = 11025*4; 48000 = 375*128. */
+  return hz==11025 || hz==375;
+}
 static int effect_start(sox_effect_t *e,int candidate)
 {
   lsx_pcmdsd_private *p=e->priv;
@@ -1284,6 +1296,10 @@ static int effect_start(sox_effect_t *e,int candidate)
       p->options.reference==LSX_DSD_REF_DSD?1.:
       p->resolved_reference?p->resolved_reference:.5;
   p->resolved_reference=scale;
+  p->legacy_frame_limit=0;
+  if (!candidate && (e->in_signal.length==SOX_UNKNOWN_LEN ||
+      e->in_signal.length==SOX_UNSPEC) && !legacy_standard_family(source))
+    p->legacy_frame_limit=LEGACY_UNKNOWN_SECONDS*source;
   if (candidate && !profile->sdm12 && !profile->sdm7 && !profile->sdm256_r5 && !profile->sdm1024)
     rc=lsx_pcmdsd_candidate_create(source,profile->native_hz,scale,(unsigned)e->flow,
         NULL,profile->bounds,&p->encoder);
@@ -1507,6 +1523,15 @@ int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
   size_t available=*ni,capacity=*no,used=0,produced=0;
   *ni=*no=0;
   if (p->scan_failed) return LSX_EFF_FATAL;
+  /* An offered block consists of real source frames. Refuse a crossing
+   * block before DSP or spool writes, even if only part of it could be
+   * processed in this call. No output from that block is published. */
+  if (p->legacy_frame_limit && (p->scan_frames>p->legacy_frame_limit ||
+      (uint64_t)available>p->legacy_frame_limit-p->scan_frames)) {
+    p->scan_failed=1;
+    lsx_fail("pcmdsd: unknown-length legacy input exceeds the 24-hour storage limit; use known-length input or --precision 64");
+    return LSX_EFF_FATAL;
+  }
   if (p->scan_file) {
     if (scan_flow(e,in,available)!=SOX_SUCCESS) {
       p->scan_failed=1;return LSX_EFF_FATAL;
@@ -1533,6 +1558,7 @@ int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
       return effect_failure(e);
     }
   } while (!produced && used<available);
+  if (p->legacy_frame_limit) p->scan_frames+=(uint64_t)used;
   *ni=used;*no=produced;return SOX_SUCCESS;
 }
 

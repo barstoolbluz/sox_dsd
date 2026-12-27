@@ -1602,6 +1602,24 @@ DSD1024 profile. Binary64
 transcoding from any DSD64 to DSD1024 source to a supported encoder can read DSF or uncompressed DSDIFF from a pipe; this does not
 relax the separate WAV/FLAC source restrictions.  Ineligible binary64
 graphs and sources fail instead of silently falling back to integer PCM.
+The legacy PCM-to-DSD effect retains its historical SRC phase clock.
+To bound accumulated SRC storage for unknown-length input at other
+source rates, the effect accepts at most 24 hours of source frames
+(86400 times the integer source rate, per channel).
+At the highest admitted integer source rate, 4294967295 Hz,
+this is 371085174288000 frames per channel, still 24 hours.
+A block that would cross the limit fails before any input from that
+block is encoded or added to an auto-headroom spool, with exit status 2:
+.br
+pcmdsd: unknown-length legacy input exceeds the 24-hour storage limit;
+use known-length input or --precision 64
+.br
+The binary64 alternative is subject to the source restrictions above.
+Known-length input and the integer 44.1 kHz and 48 kHz rate families
+(rates related to either by powers of two, including 44.1/48, 88.2/96,
+176.4/192 and 352.8/384 kHz) are exempt from this limit.
+Auto-headroom applies the limit only to the scan, not again to replay.
+This is a clock-surplus storage limit, not a disk-capacity guarantee.
 .TP
 .B \-\-dsd\-level preserve|sacd
 Select the reconstruction amplitude convention.  The default
