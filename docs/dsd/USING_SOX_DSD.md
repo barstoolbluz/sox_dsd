@@ -1,8 +1,8 @@
-# Using SoX DSD 1.1.4
+# Using SoX DSD 1.1.5
 
 **A practical guide to native DSD, reconstruction, mastering encoding, DoP, and DSD diagnostics**
 
-> **Scope.** This guide covers the DSD-specific behavior of **SoX DSD 1.1.4**, as implemented in the 1.1.4 source. It assumes the ordinary SoX command structure and does not repeat general SoX-NG documentation for PCM editing, resampling, audio devices, or codecs. Examples use a POSIX-style shell. The source code and the 1.1.4, 1.1.3 and 1.1.2 release notes govern operational behavior; a separate, historical noise-shaper bench provides measured comparisons with stated limits.
+> **Scope.** This guide covers the DSD-specific behavior of **SoX DSD 1.1.5**, as implemented in the 1.1.5 source. It assumes the ordinary SoX command structure and does not repeat general SoX-NG documentation for PCM editing, resampling, audio devices, or codecs. Examples use a POSIX-style shell. The source code and the 1.1.5, 1.1.4, 1.1.3 and 1.1.2 release notes govern operational behavior; a separate, historical noise-shaper bench provides measured comparisons with stated limits.
 >
 > **Important:** A DSD output file can contain clipped or otherwise altered audio even when the command succeeds. In particular, the normal PCM-to-DSD encoder warns and clips excess interpolated peaks. Read the [headroom chapter](#5-encoding-levels-clipping-and-headroom) before encoding a loud master.
 
@@ -151,7 +151,7 @@ SoX DSD supports three native DSD file formats. All three store one-bit DSD audi
 
 SoX DSD can produce DoP WAV files using `--dop`. See [Section 6](#6-preserve-native-dsd-change-rates-or-use-dop) for commands, carrier rates, and playback restrictions.
 
-The read/write rates in the table describe SoX DSD 1.1.4 capabilities, not guaranteed compatibility with every DSD player or DAC.
+The read/write rates in the table describe SoX DSD 1.1.5 capabilities, not guaranteed compatibility with every DSD player or DAC.
 
 ## 3. Reconstruct DSD to PCM
 
@@ -237,7 +237,7 @@ The passband edge marks the last frequency covered by the specified flat-respons
 
 Compared with earlier releases, the default reconstruction filter may have a different passband. Record the product release and the selected decoder when comparing rendered PCM.
 
-### 4.2 Selecting a decoder in 1.1.4
+### 4.2 Selecting a decoder in 1.1.5
 
 | Request | Result |
 |---|---|
@@ -625,12 +625,13 @@ For encoding, choose the clipping/headroom policy **before** running the convers
 
 ### Authoritative references and scope of validation
 
-The source of truth for 1.1.4 behavior is the checked-in implementation. The key files and supporting documents are:
+The source of truth for 1.1.5 behavior is the checked-in implementation. The key files and supporting documents are:
 
 - `src/sox_ng.c`: CLI syntax, selector defaults, headroom, plans, and reporting.
 - `src/dsd.c`: **mastering and wideband decoder banks**, passband/stopband edges and clocks.
 - `src/pcmdsd.c`: **mastering encoder profiles at all five rates**, rate-specific high-rate SDM-8 tables, and the default 0.9 gain in both clip modes.
 - `src/dsd_plan.c`, `src/dsdpcm.c`, `src/sdm.c`, `src/dsdstat.c`: route planning, explicit reconstruction, low-level legacy modulation, and native statistics.
+- [1.1.5 release notes](RELEASE_NOTES_1.1.5.md): decodes to FLAC, WavPack and lossy codecs, and the layouts that each destination carries.
 - [1.1.4 release notes](RELEASE_NOTES_1.1.4.md): the edge continuation, `lut` at every DSD rate, the `rate` edge fixes and the AVX512VL requirement.
 - [1.1.3 release notes](RELEASE_NOTES_1.1.3.md): the `lut` reconstruction tier and the ACT and FFmpeg input fixes.
 - [1.1.2 release notes](RELEASE_NOTES_1.1.2.md): current bandwidths, default-rate changes, and evidence limits.
@@ -640,11 +641,11 @@ The source of truth for 1.1.4 behavior is the checked-in implementation. The key
 - [DSD design](DSD_DESIGN.md) and [qualification](QUALIFICATION.md): architecture, response design, and test context. Historical design proposals do not override current release behavior.
 - [Real-chain noise-shaper benchmark (2026-11-07; updated 2026-11-10)](NOISE_SHAPER_BENCH_2026-11-07.md): experimental methods, measured in-band and ultrasonic performance, results, and limitations. It is a measurement study, not part of the release specification.
 
-**Validation boundary:** This guide describes the 1.1.4 source and distinguishes the new round03 high-rate measurements from older research. The original benchmark inputs and detailed outputs are provided separately in the handoff; the dated noise-shaper report remains unchanged. No listening tests, analog output measurements, every-device DoP checks, or exhaustive level-stability proof are claimed.
+**Validation boundary:** This guide describes the 1.1.5 source and distinguishes the new round03 high-rate measurements from older research. The original benchmark inputs and detailed outputs are provided separately in the handoff; the dated noise-shaper report remains unchanged. No listening tests, analog output measurements, every-device DoP checks, or exhaustive level-stability proof are claimed.
 
 For ordinary PCM operations, consult the existing SoX/SoX-NG manuals. This document deliberately covers **only SoX DSD-specific functionality**.
 
 
 ---
 
-*Guide: SoX DSD 1.1.4. DSD-focused edition, updated December 26, 2026.*
+*Guide: SoX DSD 1.1.5. DSD-focused edition, updated December 27, 2026.*
