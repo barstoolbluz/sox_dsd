@@ -440,9 +440,19 @@ int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* 
   size_t max_flows = 0;
   sox_bool draining = sox_true;
 
+  /* These private buffers can be exchanged with il_buf below. All use
+   * the same ownership and allocation-time accounting. Do not begin flow
+   * until every buffer has been admitted. */
+  if (sox_globals.bufsiz > SIZE_MAX / sizeof(sox_sample_t)) {
+    lsx_fail_impl("DSD memory admission: effects buffer size overflow");
+    return LSX_EFF_FATAL;
+  }
   for (e = 0; e < chain->length; ++e) {
     sox_effect_t *effp = chain->effects[e];
-    lsx_revalloc(effp->obuf, sox_globals.bufsiz);
+    sox_sample_t *buf = lsx_dsd_realloc(effp->obuf,
+        sox_globals.bufsiz * sizeof(*buf));
+    if (!buf) return LSX_EFF_FATAL;
+    effp->obuf = buf;
       /* Memory will be freed by sox_delete_effect() later. */
       /* Possibly there was already a buffer, if this is a used effect;
          it may still contain samples in that case. */
@@ -453,10 +463,11 @@ int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* 
       }
     max_flows = max(max_flows, effp->flows);
   }
-  if (max_flows > 1) /* might need interleave buffer */
-    lsx_valloc(chain->il_buf, sox_globals.bufsiz);
-  else
-    chain->il_buf = NULL;
+  chain->il_buf = NULL;
+  if (max_flows > 1) { /* might need interleave buffer */
+    chain->il_buf = lsx_dsd_malloc(sox_globals.bufsiz * sizeof(*chain->il_buf));
+    if (!chain->il_buf) return LSX_EFF_FATAL;
+  }
 
   /* Go through the effects, and if there are samples in one of the
      buffers, deinterleave it (if necessary).  */
@@ -523,7 +534,8 @@ int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* 
     }
   }
 
-  free(chain->il_buf);
+  lsx_dsd_free(chain->il_buf);
+  chain->il_buf = NULL;
   return flow_status;
 }
 
@@ -600,7 +612,7 @@ void sox_delete_effect(sox_effect_t *effp)
     free(effp->priv);
   for (f = 0; f < effp->flows; ++f)
     free(effp[f].priv);
-  free(effp->obuf);
+  lsx_dsd_free(effp->obuf);
   free(effp);
 }
 

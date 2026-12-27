@@ -1334,9 +1334,13 @@ sdm_t *sdm_init(const char *filter_name,
     return NULL;
   }
 
-  p = aligned_alloc((size_t)32, sizeof(*p));
-  if (!p)
+  if (!lsx_dsd_memory_claim(sizeof(*p)))
     return NULL;
+  p = aligned_alloc((size_t)32, sizeof(*p));
+  if (!p) {
+    lsx_dsd_memory_release(sizeof(*p));
+    return NULL;
+  }
 
   memset(p, 0, sizeof(*p));
 
@@ -1344,6 +1348,7 @@ sdm_t *sdm_init(const char *filter_name,
   if (!p->filter) {
     lsx_fail("invalid filter name `%s'", filter_name);
     aligned_free(p);
+    lsx_dsd_memory_release(sizeof(*p));
     return NULL;
   }
 
@@ -1392,6 +1397,7 @@ void sdm_close(sdm_t *p)
     lsx_warn("failed to converge %"PRId64" times", p->conv_fail);
 
   aligned_free(p);
+  lsx_dsd_memory_release(sizeof(*p));
 }
 
 typedef struct sdm_effect {

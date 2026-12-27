@@ -25,6 +25,7 @@
 #include "sox_ng.h"
 #include "sox_dsd.h"
 #include "dsd.h"
+#include "dsd_decode.h"
 #include "dsd_coremath_gain.h"
 #include "dsd_f64_decode.h"
 #include "dsd_packed.h"
@@ -740,24 +741,29 @@ static void dsd_adapter_destroy(file_t *f)
     lsx_warn("P08: '%s' adapter clipped %" PRIu64
         " graph samples (max magnitude %.9g)",f->filename,a->clips,a->peak);
   sox_dsd_decoder_destroy(a->decoder);
-  free(a->native);
-  free(a->pcm);
-  free(a);
+  lsx_dsd_free(a->native);
+  lsx_dsd_free(a->pcm);
+  lsx_dsd_free(a);
   f->dsd_adapter=NULL;
 }
 
-static void dsd_adapter_start(file_t *f)
+static int dsd_adapter_start(file_t *f)
 {
   dsd_input_adapter_t *a;
   sox_dsd_decode_options_t opt;
   sox_dsd_status_t rc;
   uint32_t native_hz;
-  if (!f->dsd_target_hz) return;
+  if (!f->dsd_target_hz) return SOX_SUCCESS;
   dsd_adapter_destroy(f);
   if (!lsx_dsd_integer_rate(f->ft->signal.rate,&native_hz)) {
-    lsx_fail("P08: noninteger native rate in input adapter");exit(2);
+    lsx_fail("P08: noninteger native rate in input adapter");return SOX_EOF;
   }
-  a=lsx_calloc(1,sizeof(*a));
+  if (!f->ft->signal.channels ||
+      f->ft->signal.channels>LSX_DSD_RECONSTRUCTION_MAX_CHANNELS) {
+    lsx_fail("P08: invalid input adapter channel count");return SOX_EOF;
+  }
+  a=lsx_dsd_calloc(1,sizeof(*a));
+  if (!a) return SOX_EOF;
   a->channels=f->ft->signal.channels;
   /* Format readers use zero for an unknown length.  Only a declared,
    * positive native length can diagnose an unexpected physical EOF. */
@@ -767,7 +773,7 @@ static void dsd_adapter_start(file_t *f)
     a->native_expected=f->ft->signal.length/a->channels;
     if (a->native_expected*a->channels!=f->ft->signal.length) {
       lsx_fail("P08: incomplete channel frame count in '%s'",f->filename);
-      free(a);exit(2);
+      lsx_dsd_free(a);return SOX_EOF;
     }
   }
   /* Explicitly opt-in. Keep the P14 native observation/report path on its
@@ -779,8 +785,12 @@ static void dsd_adapter_start(file_t *f)
   if (a->use_packed)
     lsx_debug("P16: native packed input enabled for '%s'",f->filename);
   else
-    a->native=lsx_malloc(DSD_ADAPTER_NATIVE_FRAMES*a->channels*sizeof(*a->native));
-  a->pcm=lsx_malloc(DSD_ADAPTER_PCM_FRAMES*a->channels*sizeof(*a->pcm));
+    a->native=lsx_dsd_malloc(DSD_ADAPTER_NATIVE_FRAMES*a->channels*sizeof(*a->native));
+  a->pcm=lsx_dsd_malloc(DSD_ADAPTER_PCM_FRAMES*a->channels*sizeof(*a->pcm));
+  if ((!a->use_packed && !a->native) || !a->pcm) {
+    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);
+    return SOX_EOF;
+  }
   sox_dsd_decode_options_init(&opt);
   opt.native_hz=native_hz;
   opt.output_hz=f->dsd_target_hz;
@@ -791,9 +801,10 @@ static void dsd_adapter_start(file_t *f)
   rc=sox_dsd_decoder_create(&opt,&a->decoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("P08: unable to create input decoder for '%s' (%d)",f->filename,(int)rc);
-    free(a->native);free(a->pcm);free(a);exit(2);
+    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);return SOX_EOF;
   }
   f->dsd_adapter=a;
+  return SOX_SUCCESS;
 }
 
 static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
@@ -893,7 +904,7 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
   return total;
 }
 
-static void progress_to_next_input_file(file_t * f, sox_effect_t * effp)
+static int progress_to_next_input_file(file_t * f, sox_effect_t * effp)
 {
   uint64_t native_frames;
   read_wide_samples = 0;
@@ -902,7 +913,7 @@ static void progress_to_next_input_file(file_t * f, sox_effect_t * effp)
   if (f->dsd_target_hz && f->ft->signal.length != SOX_UNKNOWN_LEN &&
       !lsx_dsd_count_convert(native_frames,(uint32_t)f->ft->signal.rate,
           f->dsd_target_hz,&input_wide_samples)) {
-    lsx_fail("P08: effective input length overflow");exit(2);
+    lsx_fail("P08: effective input length overflow");return SOX_EOF;
   }
   if (show_progress && (sox_globals.verbosity < 3 ||
                         (is_serial(combine_method) && input_count > 1)))
@@ -914,7 +925,7 @@ static void progress_to_next_input_file(file_t * f, sox_effect_t * effp)
   if (effp && f->volume != floor(f->volume))
     effp->out_signal.precision = SOX_SAMPLE_PRECISION;
   f->ft->sox_errno = errno = 0;
-  dsd_adapter_start(f);
+  return dsd_adapter_start(f);
 }
 
 /* Lengths and return values here are *effective* wide frames, while native
@@ -952,26 +963,46 @@ typedef struct {
   size_t *         ilen;
 } input_combiner_t;
 
+static void combiner_release(input_combiner_t *z)
+{
+  size_t i;
+  if (z->ibuf) {
+    for (i=0;i<input_count;i++) lsx_dsd_free(z->ibuf[i]);
+    lsx_dsd_free(z->ibuf);
+    z->ibuf=NULL;
+  }
+  lsx_dsd_free(z->ilen);z->ilen=NULL;
+  for (i=0;i<input_count;i++) dsd_adapter_destroy(files[i]);
+}
+
 static int combiner_start(sox_effect_t *effp)
 {
   input_combiner_t * z = (input_combiner_t *) effp->priv;
   uint64_t ws;
   size_t i;
 
-  if (is_serial(combine_method))
-    progress_to_next_input_file(files[current_input], effp);
-  else {
+  if (is_serial(combine_method)) {
+    if (progress_to_next_input_file(files[current_input],effp)!=SOX_SUCCESS)
+      goto failed;
+  } else {
     ws = 0;
-    lsx_valloc(z->ibuf, input_count);
+    z->ibuf=lsx_dsd_calloc(input_count,sizeof(*z->ibuf));
+    if (!z->ibuf) goto failed;
     for (i = 0; i < input_count; i++) {
-      lsx_valloc(z->ibuf[i], sox_globals.bufsiz);
-      progress_to_next_input_file(files[i], effp);
+      z->ibuf[i]=lsx_dsd_calloc(sox_globals.bufsiz,sizeof(*z->ibuf[i]));
+      if (!z->ibuf[i] ||
+          progress_to_next_input_file(files[i],effp)!=SOX_SUCCESS)
+        goto failed;
       ws = max(ws, input_wide_samples);
     }
     input_wide_samples = ws; /* Output length is that of longest input file. */
   }
-  lsx_valloc(z->ilen, input_count);
+  z->ilen=lsx_dsd_calloc(input_count,sizeof(*z->ilen));
+  if (!z->ilen) goto failed;
   return SOX_SUCCESS;
+failed:
+  combiner_release(z);
+  return SOX_EOF;
 }
 
 static sox_bool can_segue(size_t i)
@@ -1002,7 +1033,9 @@ static int combiner_drain(sox_effect_t *effp, sox_sample_t * obuf, size_t * osam
         if (++current_input < input_count) {
           if (combine_method == sox_sequence && !can_segue(current_input))
             break;
-          progress_to_next_input_file(files[current_input], NULL);
+          if (progress_to_next_input_file(files[current_input],NULL)!=SOX_SUCCESS) {
+            *osamp=0;return LSX_EFF_FATAL;
+          }
           continue;
         }
       }
@@ -1062,18 +1095,7 @@ static int combiner_drain(sox_effect_t *effp, sox_sample_t * obuf, size_t * osam
 
 static int combiner_stop(sox_effect_t *effp)
 {
-  input_combiner_t * z = (input_combiner_t *) effp->priv;
-  size_t i;
-
-  if (is_parallel(combine_method)) {
-    /* Free input buffers now that they are not used */
-    for (i = 0; i < input_count; i++)
-      free(z->ibuf[i]);
-    free(z->ibuf);
-  }
-  free(z->ilen);
-  for (i=0;i<input_count;i++) dsd_adapter_destroy(files[i]);
-
+  combiner_release(effp->priv);
   return SOX_SUCCESS;
 }
 
@@ -1675,7 +1697,7 @@ static void dsd_prepare_explicit_encoder(sox_effects_chain_t *chain,
   *guard=-1;
 }
 
-static void add_effects(sox_effects_chain_t *chain)
+static int add_effects(sox_effects_chain_t *chain)
 {
   sox_signalinfo_t signal = combiner_signal;
   int guard = is_guarded - 1;
@@ -1695,7 +1717,8 @@ static void add_effects(sox_effects_chain_t *chain)
    * add it only if its not there from a previous run.  */
   if (chain->length == 0) {
     effp = sox_create_effect(input_combiner_effect_fn());
-    sox_add_effect(chain, effp, &signal, &ofile->ft->signal);
+    if (sox_add_effect(chain, effp, &signal, &ofile->ft->signal)!=SOX_SUCCESS)
+      return LSX_EFF_FATAL;
     free(effp);
   }
 
@@ -1826,6 +1849,7 @@ static void add_effects(sox_effects_chain_t *chain)
           "unknown length"
         );
   }
+  return SOX_SUCCESS;
 }
 
 static int advance_eff_chain(void)
@@ -5921,7 +5945,7 @@ static int process(void)
   if (!effects_chain)
     effects_chain = sox_create_effects_chain(&combiner_encoding,
                                              &ofile->ft->encoding);
-  add_effects(effects_chain);
+  if (add_effects(effects_chain)!=SOX_SUCCESS) return LSX_EFF_FATAL;
 
   if (very_first_effchain)
     optimize_trim();
