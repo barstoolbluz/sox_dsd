@@ -21,7 +21,7 @@ int main(void)
   pthread_t p,q;
   unsigned char *ptr;
   lsx_rate_f64_t *r=NULL,*s=NULL;
-  lsx_rate_f64_config cfg={48000,48000,50,95.,180.};
+  lsx_rate_f64_config cfg={48000,48000,180.,95.,50};
   uint64_t used;
   CHECK(lsx_dsd_memory_begin && lsx_dsd_memory_used && lsx_dsd_malloc);
   CHECK(!setenv("P63_MEM_KB","1024",1));
