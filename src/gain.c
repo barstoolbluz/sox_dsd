@@ -115,9 +115,9 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
     if (fwrite(ibuf, sizeof(*ibuf), *isamp, p->tmp_file) != *isamp) {
       lsx_fail("error writing temporary file: %s", strerror(errno));
       if (lsx_dsd_memory_active()) {
-      p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
-    }
-    return SOX_EOF;
+        p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+      }
+      return SOX_EOF;
     }
     if (p->do_balance && !p->do_normalize)
       for (len = *isamp; len; --len, ++ibuf) {
