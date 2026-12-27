@@ -128,7 +128,75 @@ def job(exe,src,working,native,minimum,frames,lanes,concurrent,auto):
 REQUIRED=("non_SRC_heap", "allocator_overhead", "thread_stack_TLS",
           "cgroup_file_cache", "other_cgroup_charge", "output_metadata_disk",
           "disk_available", "simultaneous_threads", "physical_cores")
+def compose_p60(report, external):
+    """Conditional bounds only: tmpfs storage is not regular file cache."""
+    missing=[]
+    def integer(obj,key,path=""):
+        value=obj.get(key)
+        if value is None:
+            missing.append(path+key);return 0
+        if type(value) is not int or value<0:raise ValueError(path+key)
+        return value
+    memory=integer(report,"requested_SRC_bytes","report.")
+    for key in ("non_SRC_heap","codec_heap","writer_heap","allocator_overhead",
+                "other_cgroup_charge","regular_file_cache"):
+        memory+=integer(external,key)
+    budget=integer(external,"memory_available")
+    cores=integer(external,"physical_cores")
+    groups=external.get("threads")
+    threads=0
+    if groups is None:missing.append("threads")
+    elif not isinstance(groups,list):raise ValueError("threads")
+    else:
+        for i,group in enumerate(groups):
+            if not isinstance(group,dict):raise ValueError("threads")
+            path=f"threads[{i}]."
+            count=integer(group,"count",path)
+            threads+=count
+            memory+=count*sum(integer(group,k,path) for k in ("stack","guard","tls"))
+    spool=integer(report,"spool_disk_bytes","report.")
+    output=integer(report,"dsf_audio_disk_bytes","report.")+integer(external,"output_metadata_disk")
+    counts=report.get("known_extent_arithmetic_ok")
+    if counts is None:missing.append("finite disk extent or enforced streaming byte quotas")
+    elif type(counts) is not bool:raise ValueError("known_extent_arithmetic_ok")
+    fs=external.get("filesystems")
+    if fs is None:missing.append("filesystems");fs={}
+    if not isinstance(fs,dict):raise ValueError("filesystems")
+    allocations={}
+    for role,amount in (("spool",spool),("output",output)):
+        name=external.get(role+"_fs")
+        if name is None and role=="spool" and report.get("spool_disk_bytes")==0:
+            continue
+        if not isinstance(name,str) or name not in fs:
+            missing.append(role+"_fs");continue
+        record=fs[name];path=f"filesystems.{name}."
+        block=integer(record,"block_bytes",path)
+        if block==0:
+            if record.get("block_bytes") is not None:raise ValueError(path+"block_bytes")
+            continue
+        # Each file costs an independently rounded allocation.
+        allocations[name]=allocations.get(name,0)+((amount+block-1)//block)*block
+    disks={}
+    for name,record in fs.items():
+        path=f"filesystems.{name}."
+        required=allocations.get(name,0)+integer(record,"other_disk_bytes",path)
+        available=integer(record,"available_bytes",path)
+        backed=record.get("memory_backed")
+        if backed is None:missing.append(path+"memory_backed")
+        elif type(backed) is not bool:raise ValueError(path+"memory_backed")
+        elif backed:memory+=required
+        disks[name]=dict(required_bytes=required,available_bytes=available,
+                         within=required<=available)
+    if missing:return dict(status="INCOMPLETE",missing=sorted(set(missing)))
+    checks=dict(counts=counts,memory=memory<=min(budget,32*1024**3),
+        disk=all(d["within"] for d in disks.values()),threads=1<=threads<=48,
+        cores=1<=cores<=16)
+    return dict(status="WITHIN_DECLARED_BOUNDS" if all(checks.values()) else "OVER_OR_INVALID",
+        memory_bytes=memory,filesystems=disks,simultaneous_threads=threads,checks=checks,
+        note="Conditional arithmetic only; no runtime admission or independently established bounds")
+
 def compose_budget(report,external):
+    if external.get("schema")=="p60":return compose_p60(report,external)
     absent=[k for k in REQUIRED if k not in external or external[k] is None]
     if absent:return dict(status="INCOMPLETE",missing=absent)
     for k in REQUIRED:
