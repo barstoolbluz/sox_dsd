@@ -101,6 +101,9 @@ pcm_f64_progress lsx_wav_native_write(sox_format_t *, pcm_f64_input);
  * seekable outputs. This is not part of libSoX's public ABI or CLI. */
 pcm_f64_status lsx_wav_native_sparse_zero_frames(sox_format_t *, uint64_t);
 
+pcm_f64_status lsx_wav_native_admit_scratch(sox_format_t *,unsigned);
+void lsx_wav_native_discard_scratch(sox_format_t *);
+int lsx_wav_native_reserve_header(sox_format_t *,uint64_t);
 pcm_f64_status lsx_wav_native_prepare_write(sox_format_t *, uint64_t, bool length_known, bool keep_mask, uint32_t);
 
 #endif

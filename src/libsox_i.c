@@ -201,6 +201,8 @@ void lsx_close_tmpfile(FILE *fp)
 static atomic_flag dsd_mem_lock=ATOMIC_FLAG_INIT;
 static uint64_t dsd_mem_limit=UINT64_MAX,dsd_mem_used;
 static int dsd_mem_active;
+static uint64_t dsd_spool_hold,dsd_output_hold;
+static int dsd_job_admitted;
 static void mem_lock(void) {while (atomic_flag_test_and_set(&dsd_mem_lock)) {}}
 static void mem_unlock(void) {atomic_flag_clear(&dsd_mem_lock);}
 
@@ -303,8 +305,8 @@ int lsx_dsd_memory_claim(uint64_t bytes)
 void lsx_dsd_memory_release(uint64_t bytes)
 {
   mem_lock();
-  if (bytes>dsd_mem_used) {
-    assert(bytes<=dsd_mem_used);
+  if (bytes>dsd_mem_used-dsd_spool_hold-dsd_output_hold) {
+    assert(bytes<=dsd_mem_used-dsd_spool_hold-dsd_output_hold);
     dsd_mem_limit=0; /* fail closed if ownership accounting is damaged */
   } else dsd_mem_used-=bytes;
   mem_unlock();
@@ -315,6 +317,65 @@ uint64_t lsx_dsd_memory_used(void)
   uint64_t result;
   mem_lock();result=dsd_mem_used;mem_unlock();
   return result;
+}
+
+int lsx_dsd_memory_active(void)
+{
+  int active;
+  mem_lock();active=dsd_mem_active;mem_unlock();
+  return active;
+}
+
+/* Held bytes already appear in used. A live file claim consumes only
+ * its own role's hold and must charge any extra before growing the file. */
+static int dsd_file_claim(uint64_t bytes,int output)
+{
+  uint64_t *hold=output?&dsd_output_hold:&dsd_spool_hold,covered,extra;
+  int ok;
+  mem_lock();
+  covered=bytes<*hold?bytes:*hold;
+  extra=bytes-covered;
+  ok=dsd_mem_used<=dsd_mem_limit && extra<=dsd_mem_limit-dsd_mem_used;
+  if (ok) {*hold-=covered;dsd_mem_used+=extra;}
+  mem_unlock();
+  return ok?1:mem_refuse();
+}
+
+static int dsd_job_hold(uint64_t spool,uint64_t output)
+{
+  int ok=0,duplicate=0;
+  mem_lock();
+  if (dsd_job_admitted || dsd_spool_hold || dsd_output_hold) duplicate=1;
+  else if (spool<=UINT64_MAX-output && dsd_mem_used<=dsd_mem_limit &&
+      spool+output<=dsd_mem_limit-dsd_mem_used) {
+    dsd_spool_hold=spool;dsd_output_hold=output;
+    dsd_mem_used+=spool+output;dsd_job_admitted=1;ok=1;
+  }
+  mem_unlock();
+  if (duplicate) {errno=EBUSY;return 0;}
+  return ok?1:mem_refuse();
+}
+
+/* Release only bytes never transferred to a live file. The output remains
+ * charged, and anonymous spool closes release their actual allocations. */
+void lsx_dsd_job_memory_end(void)
+{
+  mem_lock();
+  dsd_mem_used-=dsd_spool_hold+dsd_output_hold;
+  dsd_spool_hold=dsd_output_hold=0;dsd_job_admitted=0;
+  mem_unlock();
+}
+
+static int dsd_output_hold_extent(uint64_t bytes)
+{
+  uint64_t extra;
+  int ok;
+  mem_lock();
+  extra=bytes>dsd_output_hold?bytes-dsd_output_hold:0;
+  ok=dsd_mem_used<=dsd_mem_limit && extra<=dsd_mem_limit-dsd_mem_used;
+  if (ok) {dsd_output_hold+=extra;dsd_mem_used+=extra;}
+  mem_unlock();
+  return ok?1:mem_refuse();
 }
 
 /* Charge the complete new allocation while the old allocation is live.
@@ -390,7 +451,7 @@ static int dsd_memory_fd_size(int fd,uint64_t bytes,uint64_t *out)
  * This helper is only for sequential writes to seekable regular files.
  * A failed write after successful reservation remains an ordinary I/O error;
  * callers discard the job and close the spool on either failure. */
-static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const char *what)
+static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const char *what,int output)
 {
   if (!bytes) return 0;
 #if defined(__linux__)
@@ -406,7 +467,7 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
       if (!dsd_memory_fd_size(fileno(fp),(uint64_t)end,&required)) rc=errno?errno:EIO;
       else {
         if (required>*charged) delta=required-*charged;
-        if (!lsx_dsd_memory_claim(delta)) rc=ENOMEM;
+        if (!dsd_file_claim(delta,output)) rc=ENOMEM;
         else {
           do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
           /* A failed filesystem reservation may have allocated part of
@@ -428,13 +489,14 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
   (void)fp;
   (void)what;
   (void)charged;
+  (void)output;
 #endif
   return 0;
 }
 
 int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes,uint64_t *charged)
 {
-  return dsd_disk_reserve(fp,bytes,charged,"DSD headroom spool");
+  return dsd_disk_reserve(fp,bytes,charged,"DSD headroom spool",0);
 }
 
 /* Release only storage known to disappear on a successful close. */
@@ -460,7 +522,8 @@ void lsx_dsd_output_target_capture(lsx_dsd_output_target *target,
 #if defined(__linux__)
   struct stat opened,entry;
   if (!ft || (strcmp(ft->handler.names[0],"dsf") &&
-      strcmp(ft->handler.names[0],"dff"))) return;
+      strcmp(ft->handler.names[0],"dff") &&
+      (!lsx_dsd_memory_active() || strcmp(ft->handler.names[0],"wav")))) return;
   target->active=1;
   if (!ft->fp || ft->fp==stdout || ft->io_type!=lsx_io_file ||
       !ft->filename || !*ft->filename ||
@@ -509,7 +572,7 @@ int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes,uint64_t *charged)
   /* Device files and other special streams retain their existing I/O
    * contract; only regular files support a checked disk reservation. */
   if (!S_ISREG(st.st_mode)) return 0;
-  if (dsd_disk_reserve((FILE *)ft->fp,bytes,charged,"DSD output")) {
+  if (dsd_disk_reserve((FILE *)ft->fp,bytes,charged,"DSD output",1)) {
     int rc=errno;
     lsx_fail_errno(ft,rc,"DSD output: disk reservation failed: %s",strerror(rc));
     return -1;
@@ -526,7 +589,7 @@ int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes,uint64_t *charged)
  * not eagerly allocate the complete file on tmpfs: that could consume
  * memory before the first PCM block. The actual per-block allocation still
  * checks the filesystem after this snapshot, including other writers. */
-int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
+static int dsd_file_check_extent(FILE *fp,uint64_t bytes,int output)
 {
 #if defined(__linux__)
   struct statvfs st;
@@ -538,17 +601,24 @@ int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
     errno=EIO;
     return -1;
   }
-  if (!dsd_memory_fd_size(fileno(fp),bytes,&charge) || !lsx_dsd_memory_check(charge)) return -1;
+  if (!dsd_memory_fd_size(fileno(fp),bytes,&charge)) return -1;
   if (bytes/block+!!(bytes%block)>(uint64_t)st.f_bavail) {
     errno=ENOSPC;
     return -1;
   }
+  if (output? !dsd_output_hold_extent(charge): !lsx_dsd_memory_check(charge)) return -1;
 #else
   (void)fp;
   (void)bytes;
+  (void)output;
 #endif
   return 0;
 }
+
+int lsx_dsd_spool_check_extent(FILE *fp,uint64_t bytes)
+{return dsd_file_check_extent(fp,bytes,0);}
+int lsx_dsd_output_check_extent(FILE *fp,uint64_t bytes)
+{return dsd_file_check_extent(fp,bytes,1);}
 
 #if defined(__linux__)
 static int disk_blocks(const struct statvfs *st,uint64_t bytes,
@@ -572,9 +642,10 @@ static int disk_blocks(const struct statvfs *st,uint64_t bytes,
  * A newly created output requires its own rounded allocation, even when
  * it shares a filesystem with the spool. Do not count an existing target's
  * occupied blocks as available before the destructive commit. This is a
- * snapshot: live reservations remain authoritative if space changes. */
-int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
-    unsigned spool_files,const char *output,uint64_t output_bytes)
+ * snapshot: live disk reservations remain authoritative if space changes.
+ * Admission also holds the separately rounded memory-backed extents. */
+static int dsd_job_disk_files(FILE *spool,uint64_t spool_bytes,
+    unsigned spool_files,const char *output,uint64_t output_bytes,int admit)
 {
 #if defined(__linux__)
   struct stat a={0},b={0};
@@ -618,7 +689,7 @@ int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
     if ((!strcmp(output,"-")?fstatfs(fileno(stdout),&ofs):statfs(parent?parent:output,&ofs)) ||
         !dsd_memory_file_size(&ofs,output_bytes,&bm)) goto done;
     if (am && spool_files>(UINT64_MAX-bm)/am) {errno=EOVERFLOW;goto done;}
-    if (!lsx_dsd_memory_check(am*spool_files+bm)) goto done;
+    if (!admit && !lsx_dsd_memory_check(am*spool_files+bm)) goto done;
   }
   if (created && ov.f_files && ov.f_favail==0) {errno=ENOSPC;goto done;}
   if (spool && a.st_dev==b.st_dev) {
@@ -628,6 +699,7 @@ int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
     if (aa<ba) ba=aa;
     if (ab>ba || bb>ba-ab) {errno=ENOSPC;goto done;}
   } else if ((spool && ab>aa) || bb>ba) {errno=ENOSPC;goto done;}
+  if (admit && dsd_mem_active && !dsd_job_hold(am*spool_files,bm)) goto done;
   rc=0;
 done:
   {
@@ -637,10 +709,20 @@ done:
   }
   return rc;
 #else
-  (void)spool;(void)spool_bytes;(void)spool_files;(void)output;(void)output_bytes;
+  (void)spool;(void)spool_bytes;(void)spool_files;(void)output;(void)output_bytes;(void)admit;
   return 0;
 #endif
 }
+
+int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
+    unsigned spool_files,const char *output,uint64_t output_bytes)
+{return dsd_job_disk_files(spool,spool_bytes,spool_files,output,output_bytes,0);}
+int lsx_dsd_job_disk_admit_files(FILE *spool,uint64_t spool_bytes,
+    unsigned spool_files,const char *output,uint64_t output_bytes)
+{return dsd_job_disk_files(spool,spool_bytes,spool_files,output,output_bytes,1);}
+int lsx_dsd_job_disk_admit(FILE *spool,uint64_t spool_bytes,
+    const char *output,uint64_t output_bytes)
+{return lsx_dsd_job_disk_admit_files(spool,spool_bytes,spool?1u:0u,output,output_bytes);}
 
 int lsx_dsd_job_disk_check(FILE *spool,uint64_t spool_bytes,
     const char *output,uint64_t output_bytes)

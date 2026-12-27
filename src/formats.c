@@ -1722,6 +1722,8 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
   lsx_wav_native_sizes_t planned;
   uint64_t samples;
   bool stdout_pipe = false;
+  lsx_dsd_output_target target={0};
+  int account=lsx_dsd_memory_active();
   bool prefer_layout_mask = false;
   lsx_pcm_f64_wav_facts source_facts;
   lsx_pcm_f64_flac_facts flac_facts;
@@ -1982,6 +1984,14 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
     goto failure;
   }
 
+  if (account) {
+    if (!stdout_pipe && lsx_dsd_output_check_extent(stream,planned.file_bytes)) {
+      lsx_fail("native WAV: disk or memory admission on acquired descriptor: %s",strerror(errno));
+      goto failure;
+    }
+    if (lsx_wav_native_admit_scratch(ft,align)!=PCM_F64_OK) goto failure;
+  }
+
   /* COMMIT boundary: no pre-commit failure above can destroy existing bytes.
    * Shell > redirection may already have truncated stdout's target. */
   if (!stdout_path && existed) {
@@ -1991,21 +2001,28 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
     }
   }
   committed=sox_true;
+  if (account) {
+    lsx_dsd_output_target_capture(&target,ft);
+    if (!stdout_pipe && lsx_wav_native_reserve_header(ft,planned.header_bytes)) goto failure;
+  }
   if (ft->handler.startwrite && ft->handler.startwrite(ft)!=SOX_SUCCESS) {
     lsx_fail("native WAV: header write failed after commit: %s",ft->sox_errstr);
     goto failure;
   }
+  lsx_dsd_output_target_release(&target,0);
   return ft;
 
 failure:
   if (stream && stream!=stdout) { fclose(stream); stream=NULL; ft->fp=NULL; }
   else if (fd>=0 && !stdout_path) close(fd);
+  lsx_dsd_output_target_release(&target,committed);
   if (created && !committed && !lstat(path,&current_link) &&
       S_ISREG(current_link.st_mode) && same_object(&current_link,&after))
     unlink(path); /* only an empty exclusive-creation path still owned by us */
   if (ft) {
     lsx_dsd_layout_state_t *st=lsx_dsd_layout_state(ft);
     if (st) sox_dsd_layout_free(st->layout);
+    if (account && ft->priv) lsx_wav_native_discard_scratch(ft);
     free(ft->priv);
     free(ft->filetype);
     free(ft->filename);
@@ -2217,7 +2234,7 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
       lsx_fail("native DSD: disk admission: output extent is unrepresentable");
       goto fail;
     }
-    if (lsx_dsd_spool_check_extent(stream,extent)) {
+    if (lsx_dsd_output_check_extent(stream,extent)) {
       lsx_fail("native DSD: disk admission on acquired output descriptor: %s",strerror(errno));
       goto fail;
     }

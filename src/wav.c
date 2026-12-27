@@ -133,6 +133,7 @@ typedef struct {
      * twice, so keep warning state in the format instance rather than
      * emitting duplicate advisories from wavwritehdr(). */
     lsx_wav_warning_state_t sizeWarnings;
+    uint64_t native_memory_file_bytes;
 } priv_t;
 
 static char *wav_format_str(unsigned wFormatTag);
@@ -1641,7 +1642,7 @@ static int startread_wav(sox_format_t *ft)
     int result = startread_wav_impl(ft);
     if (result != SOX_SUCCESS) {
         priv_t *wav = (priv_t *)ft->priv;
-        free(wav->native_ds64_table_used);
+        lsx_dsd_free(wav->native_ds64_table_used);
         wav->native_ds64_table_used = NULL;
     }
     return result;
@@ -1662,8 +1663,8 @@ static int stopread_wav(sox_format_t * ft)
     free(wav->lsx_ms_adpcm_i_coefs);
     free(wav->ms_adpcm_data);
     free(wav->comment);
-    free(wav->native_scratch);
-    free(wav->native_ds64_table_used);
+    lsx_dsd_free(wav->native_scratch);
+    lsx_dsd_free(wav->native_ds64_table_used);
     wav->native_ds64_table_used = NULL;
     wav->native_scratch = NULL;
     wav->comment = NULL;
@@ -2244,7 +2245,8 @@ static int stopwrite_wav(sox_format_t * ft)
               result=SOX_EOF;
             }
             if (result==SOX_SUCCESS && (ns.data_bytes & 1) &&
-                lsx_padbytes(ft,1)!=SOX_SUCCESS)
+                ((lsx_dsd_memory_active() && lsx_dsd_output_reserve(ft,1,&wav->native_memory_file_bytes)) ||
+                 lsx_padbytes(ft,1)!=SOX_SUCCESS))
               result=SOX_EOF;
             if (result==SOX_SUCCESS && do_rewrite) {
               off_t end=-1;
@@ -2273,7 +2275,7 @@ static int stopwrite_wav(sox_format_t * ft)
               if (result!=SOX_SUCCESS)
                 lsx_fail_errno(ft, SOX_EOF,"native WAV header/finalization failure");
             }
-            free(wav->native_scratch);
+            lsx_dsd_free(wav->native_scratch);
             wav->native_scratch=NULL;
             return result;
         }
@@ -2301,7 +2303,7 @@ static int stopwrite_wav(sox_format_t * ft)
         free(wav->packet);
         free(wav->samples);
         free(wav->lsx_ms_adpcm_i_coefs);
-        free(wav->native_scratch);
+        lsx_dsd_free(wav->native_scratch);
         wav->native_scratch = NULL;
         if (pad_result != SOX_SUCCESS) return SOX_EOF;
 
@@ -2499,7 +2501,7 @@ static int native_rf64_ancillary_size(sox_format_t *ft,
     goto restore;
   if (!w->native_ds64_table_used) {
     size_t bytes = (size_t)count/8 + ((count & 7u) != 0);
-    w->native_ds64_table_used = calloc(bytes, 1);
+    w->native_ds64_table_used = lsx_dsd_calloc(bytes, 1);
     if (!w->native_ds64_table_used) goto restore;
   }
   for (i=0; i<count; ++i) {
@@ -2666,13 +2668,26 @@ static pcm_f64_status native_scratch(sox_format_t *ft, priv_t *w, unsigned align
   if (w->native_scratch) return PCM_F64_OK;
   if (!align || align > 512) return PCM_F64_LIMIT;
   n = (65536 / align) * (size_t)align;
-  w->native_scratch = malloc(n);
+  w->native_scratch = lsx_dsd_malloc(n);
   if (!w->native_scratch) {
     lsx_fail_errno(ft, SOX_ENOMEM, "native WAV scratch allocation failed");
     return PCM_F64_IO;
   }
   w->native_scratch_capacity = n;
   return PCM_F64_OK;
+}
+
+pcm_f64_status lsx_wav_native_admit_scratch(sox_format_t *ft,unsigned align)
+{return native_scratch(ft,(priv_t *)ft->priv,align);}
+void lsx_wav_native_discard_scratch(sox_format_t *ft)
+{
+  priv_t *w=ft->priv;
+  lsx_dsd_free(w->native_scratch);w->native_scratch=NULL;
+}
+int lsx_wav_native_reserve_header(sox_format_t *ft,uint64_t bytes)
+{
+  priv_t *w=ft->priv;
+  return lsx_dsd_output_reserve(ft,bytes,&w->native_memory_file_bytes);
 }
 
 static pcm_f64_progress native_failed(sox_format_t *ft, priv_t *w,
@@ -2893,7 +2908,11 @@ pcm_f64_progress lsx_wav_native_write(sox_format_t *ft, pcm_f64_input in)
       native_put_word(w->native_scratch+i*bytes,word,(unsigned)bytes,f.big_endian);
     }
     {
-      size_t written=lsx_writebuf(ft,w->native_scratch,take*align);
+      size_t written;
+      if (lsx_dsd_memory_active() &&
+          lsx_dsd_output_reserve(ft,take*align,&w->native_memory_file_bytes))
+        {w->native_failed=true;p.status=PCM_F64_IO;return p;}
+      written=lsx_writebuf(ft,w->native_scratch,take*align);
       size_t full=written/align;
       w->numSamples+=full;
       w->native_frames_done+=full;

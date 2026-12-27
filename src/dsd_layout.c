@@ -26,7 +26,7 @@ sox_dsd_layout_t *sox_dsd_layout_new(unsigned count)
   unsigned i;
   if (!count || count > MAX_LAYOUT_CHANNELS)
     return NULL;
-  p = calloc(1, sizeof(*p) + (size_t)count * sizeof(p->channel[0]));
+  p = lsx_dsd_calloc(1, sizeof(*p) + (size_t)count * sizeof(p->channel[0]));
   if (!p) return NULL;
   p->channels = count;
   for (i=0; i<count; ++i) {
@@ -43,7 +43,7 @@ sox_dsd_layout_t *sox_dsd_layout_copy(const sox_dsd_layout_t *src)
   memcpy(p,src,sizeof(*p) + (size_t)src->channels * sizeof(src->channel[0]));
   return p;
 }
-void sox_dsd_layout_free(sox_dsd_layout_t *p) { free(p); }
+void sox_dsd_layout_free(sox_dsd_layout_t *p) { lsx_dsd_free(p); }
 unsigned sox_dsd_layout_channels(const sox_dsd_layout_t *p) { return p ? p->channels : 0; }
 
 sox_dsd_status_t sox_dsd_layout_channel(const sox_dsd_layout_t *p,

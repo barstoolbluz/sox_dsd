@@ -33,6 +33,7 @@
 #include "sdm.h"
 #include "dsd_stats.h"
 #include "pcm_f64_io.h"
+#include "wav-size.h"
 #include "dsd_layout_query.h"
 #include "util.h"
 #include "softvol.h"
@@ -410,6 +411,7 @@ static int close_output_checked(void)
   }
   free(regular_path);
   lsx_dsd_output_target_release(&dsd_cleanup_target,result!=SOX_SUCCESS);
+  lsx_dsd_job_memory_end();
   return result;
 }
 
@@ -501,6 +503,7 @@ already_closed:
   }
 
   free(files);
+  lsx_dsd_job_memory_end();
 
 #ifdef HAVE_TERMIOS_H
   if (original_termios_saved)
@@ -2578,7 +2581,7 @@ static int legacy_dsd_disk_admission(const char *path,
     probe=lsx_tmpfile();
     if (!probe) return -1;
   }
-  rc=lsx_dsd_job_disk_check_files(probe,spool_bytes,lanes,path,output_bytes);
+  rc=lsx_dsd_job_disk_admit_files(probe,spool_bytes,lanes,path,output_bytes);
   saved=errno;
   if (probe && lsx_close_tmpfile_checked(probe) && !rc) return -1;
   errno=saved;
@@ -4238,9 +4241,9 @@ static int dsd_run_native_pcm(void)
     return rc;
   }
   max_factors=plan->step_count+1;
-  factors=calloc(max_factors,sizeof(*factors));
-  input=malloc(bytes);
-  output=malloc(bytes);
+  factors=lsx_dsd_calloc(max_factors,sizeof(*factors));
+  input=lsx_dsd_malloc(bytes);
+  output=lsx_dsd_malloc(bytes);
   if (dsd_input) {
     use_packed=getenv("SOX_DSD_PACKED_INPUT") &&
         !strcmp(getenv("SOX_DSD_PACKED_INPUT"),"1") &&
@@ -4249,7 +4252,7 @@ static int dsd_run_native_pcm(void)
         source->signal.length!=SOX_UNSPEC &&
         source->signal.length!=SOX_UNKNOWN_LEN;
     sox_dsd_packed_block_init(&packed);
-    if (!use_packed) native=malloc(capacity*channels*sizeof(*native));
+    if (!use_packed) native=lsx_dsd_malloc(capacity*channels*sizeof(*native));
   }
   if (!factors || !input || !output || (dsd_input && !use_packed && !native)) {
     lsx_fail("native PCM64: bounded stream allocation failed");
@@ -4314,6 +4317,23 @@ static int dsd_run_native_pcm(void)
   free(dsd_output_permutation);
   dsd_output_permutation=NULL;
   dsd_output_permutation_count=0;
+  if (dsd_input && input_format.length_known && strcmp(ofile->filename,"-")) {
+    const char *type=ofile->filetype?ofile->filetype:
+        lsx_find_file_extension(ofile->filename);
+    int classic=type && !strcasecmp(type,"wavpcm");
+    int ext=!classic && (layout || ((plan->output_encoding==SOX_ENCODING_SIGN2 ||
+        plan->output_encoding==SOX_ENCODING_UNSIGNED) &&
+        (plan->output_bits>16 || channels>2)));
+    int floating=plan->output_encoding==SOX_ENCODING_FLOAT;
+    lsx_wav_native_sizes_t sizes;
+    if (!lsx_wav_native_sizes(input_format.total_frames,channels*(plan->output_bits/8),
+        ext?40:floating?18:16,ext||floating,
+        ofile->encoding.reverse_bytes==MACHINE_IS_LITTLEENDIAN,&sizes) ||
+        lsx_dsd_job_disk_admit(NULL,0,ofile->filename,sizes.file_bytes)) {
+      lsx_fail("native PCM64: WAV disk or memory admission before decoder: %s",strerror(errno));
+      goto done;
+    }
+  }
   if (dsd_input) {
     sox_dsd_status_t decode_status=lsx_dsd_f64_decode_init(&decoder,&decode_opt,
         input_format.length_known,
@@ -4613,7 +4633,7 @@ done:
   lsx_dsd_f64_decode_destroy(&decoder);
   lsx_dsd_f64_destroy(&engine);
   sox_dsd_layout_free(layout);
-  free(factors);free(input);free(output);free(native);
+  lsx_dsd_free(factors);lsx_dsd_free(input);lsx_dsd_free(output);lsx_dsd_free(native);
   return rc;
 }
 
@@ -5049,7 +5069,7 @@ static int dsd_run_native_encode(void)
       lsx_fail("native PCM-to-DSD: disk admission: output extent is unrepresentable");
       goto done;
     }
-    if (lsx_dsd_job_disk_check(spool.file,
+    if (lsx_dsd_job_disk_admit(spool.file,
         auto_headroom?format.total_frames*channels*sizeof(double):0,
         ofile->filename,output_bytes)) {
       lsx_fail("native PCM-to-DSD: disk admission before encoder startup: %s",strerror(errno));
@@ -5581,7 +5601,7 @@ static int dsd_run_native_transcode(void)
       lsx_fail("native DSD transcode: disk admission: output extent is unrepresentable");
       goto cleanup;
     }
-    if (lsx_dsd_job_disk_check(spool.file,
+    if (lsx_dsd_job_disk_admit(spool.file,
         auto_headroom?pcm_total*channels*sizeof(double):0,
         ofile->filename,output_bytes)) {
       lsx_fail("native DSD transcode: disk admission before coordinator startup: %s",strerror(errno));

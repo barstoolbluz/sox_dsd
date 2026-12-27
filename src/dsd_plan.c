@@ -2,6 +2,7 @@
  * call an effect's start(): those functions can allocate state and change I/O.
  * The returned plan owns only its arrays and borrows static effect names.
  */
+#include "sox_i.h"
 #include "dsd.h"
 #include "dsd_coremath_gain.h"
 #include "dsd_kernels.h"
@@ -95,7 +96,7 @@ static int append_pcm_output_auto(lsx_dsd_plan *p, lsx_dsd_domain domain,
 void lsx_dsd_plan_free(lsx_dsd_plan *p)
 {
   if (p) {
-    free(p->inputs); free(p->steps);
+    lsx_dsd_free(p->inputs); lsx_dsd_free(p->steps);
     memset(p,0,sizeof(*p));
   }
 }
@@ -289,9 +290,9 @@ int lsx_dsd_plan_build(lsx_dsd_plan_spec const *spec, lsx_dsd_plan *p,
   if (spec->input_count > (SIZE_MAX / sizeof(*p->inputs)) ||
       spec->effect_count > (SIZE_MAX - spec->input_count - 12) / 3)
     return fail(error,n,"planner input exceeds allocation bounds");
-  p->inputs=calloc(spec->input_count,sizeof(*p->inputs));
+  p->inputs=lsx_dsd_calloc(spec->input_count,sizeof(*p->inputs));
   p->step_capacity=spec->effect_count*3+spec->input_count+12;
-  p->steps=calloc(p->step_capacity,sizeof(*p->steps));
+  p->steps=lsx_dsd_calloc(p->step_capacity,sizeof(*p->steps));
   if (!p->inputs || !p->steps) {
     lsx_dsd_plan_free(p);
     return fail(error,n,"out of memory allocating preflight plan");

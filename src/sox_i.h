@@ -71,6 +71,8 @@ int    lsx_close_tmpfile_checked(FILE *);
 int    lsx_dsd_spool_reserve(FILE *, uint64_t bytes,uint64_t *charged);
 int    lsx_dsd_spool_close(FILE *,uint64_t *charged);
 void lsx_dsd_memory_begin(void);
+int lsx_dsd_memory_active(void);
+void lsx_dsd_job_memory_end(void);
 int lsx_dsd_memory_check(uint64_t);
 int lsx_dsd_memory_claim(uint64_t);
 void lsx_dsd_memory_release(uint64_t);
@@ -80,6 +82,9 @@ void *lsx_dsd_calloc(size_t,size_t);
 void *lsx_dsd_realloc(void *,size_t);
 void lsx_dsd_free(void *);
 int    lsx_dsd_spool_check_extent(FILE *, uint64_t bytes);
+int    lsx_dsd_output_check_extent(FILE *,uint64_t bytes);
+int    lsx_dsd_job_disk_admit_files(FILE *,uint64_t,unsigned,const char *,uint64_t);
+int    lsx_dsd_job_disk_admit(FILE *,uint64_t,const char *,uint64_t);
 int    lsx_dsd_job_disk_check_files(FILE *spool, uint64_t spool_bytes,
     unsigned spool_files, const char *output, uint64_t output_bytes);
 int    lsx_dsd_job_disk_check(FILE *spool, uint64_t spool_bytes,
