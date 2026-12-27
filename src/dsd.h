@@ -267,6 +267,12 @@ int lsx_dsd_dsf_extent(uint64_t frames, unsigned channels,
     uint32_t block_size, uint64_t *payload_bytes);
 int lsx_dsd_dff_extent(uint64_t frames, unsigned channels,
     uint64_t *payload_bytes, uint64_t *chunk_span);
+#define LSX_DSD_DSF_HEADER_BYTES 92u
+#define LSX_DSD_DSF_BLOCK_BYTES 4096u
+#define LSX_DSD_DFF_CMPR_NAME "not compressed"
+int lsx_dsd_output_file_extent(const char *kind, uint64_t frames,
+    unsigned channels, int lsco, uint64_t *bytes);
+uint64_t lsx_dsd_dff_header_bytes(unsigned channels, int lsco);
 
 lsx_dsd_rate const *lsx_dsd_rate_find(uint64_t hz);
 int lsx_dsd_rate_name_parse(char const *name, uint32_t *hz);

@@ -4967,6 +4967,23 @@ static int dsd_run_native_encode(void)
       goto done;
     }
   }
+  layout=dsd_plan_output(ofile->filename,ofile->filetype);
+  if (format.length_known) {
+    const sox_format_handler_t *handler=sox_write_handler(
+        ofile->filename,ofile->filetype,NULL);
+    uint64_t output_bytes;
+    if (!handler || !lsx_dsd_output_file_extent(handler->names[0],expected,
+        channels,sox_dsd_layout_dff_lsco(layout,NULL),&output_bytes)) {
+      lsx_fail("native PCM-to-DSD: disk admission: output extent is unrepresentable");
+      goto done;
+    }
+    if (lsx_dsd_job_disk_check(spool.file,
+        auto_headroom?format.total_frames*channels*sizeof(double):0,
+        ofile->filename,output_bytes)) {
+      lsx_fail("native PCM-to-DSD: disk admission before encoder startup: %s",strerror(errno));
+      goto done;
+    }
+  }
   max_factors=plan->step_count+1;
   factors=calloc(max_factors,sizeof(*factors));
   input=malloc(bytes);converted=malloc(bytes);bits=malloc(bit_bytes);
@@ -5000,7 +5017,6 @@ static int dsd_run_native_encode(void)
       goto done;
     }
   }
-  layout=dsd_plan_output(ofile->filename,ofile->filetype);
   if (dsd_output_permutation_count) {
     if (dsd_output_permutation_count!=channels) {
       lsx_fail("native PCM-to-DSD: output role map size mismatch");goto done;

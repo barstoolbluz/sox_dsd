@@ -109,6 +109,37 @@ int lsx_dsd_dff_extent(uint64_t frames, unsigned channels,
   return 1;
 }
 
+/* The DFF header includes FRM8/type, FVER, PROP/type, FS, CHNL,
+ * optional LSCO, CMPR (with even-byte pad), and the DSD chunk header. */
+uint64_t lsx_dsd_dff_header_bytes(unsigned channels, int lsco)
+{
+  uint64_t cmpr=4+1+sizeof(LSX_DSD_DFF_CMPR_NAME)-1;
+  return 16+16+12+4+16+12+2+4*(uint64_t)channels+
+      (lsco?14:0)+12+cmpr+(cmpr&1u)+12;
+}
+
+int lsx_dsd_output_file_extent(const char *kind,uint64_t frames,
+    unsigned channels,int lsco,uint64_t *bytes)
+{
+  uint64_t payload,span,header;
+  if (!kind || !bytes || !channels || frames>UINT64_MAX/channels) return 0;
+  if (!strcmp(kind,"dsf")) {
+    if (channels>LSX_DSD_DSF_MAX_CHANNELS ||
+        !lsx_dsd_dsf_extent(frames,channels,LSX_DSD_DSF_BLOCK_BYTES,&payload))
+      return 0;
+    header=LSX_DSD_DSF_HEADER_BYTES;
+  } else if (!strcmp(kind,"dff")) {
+    if (channels>LSX_DSD_DFF_MAX_CHANNELS ||
+        !lsx_dsd_dff_extent(frames,channels,&payload,&span) ||
+        payload>UINT64_MAX/8u) return 0;
+    header=lsx_dsd_dff_header_bytes(channels,lsco);
+    payload=span-12; /* includes the external even-byte pad */
+  } else return 0;
+  if (payload>(uint64_t)INT64_MAX-header) return 0;
+  *bytes=header+payload;
+  return 1;
+}
+
 lsx_dsd_rate const *lsx_dsd_rate_find(uint64_t hz)
 {
   size_t i;

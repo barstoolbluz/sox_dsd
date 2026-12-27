@@ -466,7 +466,7 @@ static int dff_stopread(sox_format_t *ft)
 }
 
 #define DFF_MAX_CHANNELS LSX_DSD_DFF_MAX_CHANNELS
-#define DFF_CMPR_NAME		"not compressed"
+#define DFF_CMPR_NAME LSX_DSD_DFF_CMPR_NAME
 
 /* Chunk sizes exclude their headers and external even-byte padding. */
 static int dff_chunk_span(uint64_t size, uint64_t *span)

@@ -55,7 +55,7 @@ struct dsf {
 #define FMT_TAG  TAG('f', 'm', 't', ' ')
 #define DATA_TAG TAG('d', 'a', 't', 'a')
 
-#define HEADER_SIZE (28 + 52 + 12)
+#define HEADER_SIZE LSX_DSD_DSF_HEADER_BYTES
 #define DSF_MAX_BLOCK_SIZE 65536U
 
 /* Normalize MSB-first storage only when a block is loaded, not per DSD bit. */
@@ -441,7 +441,7 @@ static int dsf_startwrite(sox_format_t *ft)
 	dsf->chan_num = ft->signal.channels;
 	dsf->sfreq = rate;
 	dsf->bps = ft->encoding.bits_per_sample;
-	dsf->block_size = 4096;
+	dsf->block_size = LSX_DSD_DSF_BLOCK_BYTES;
 
 	dsf->block = lsx_calloc(dsf->chan_num, (size_t)dsf->block_size);
 	if (!dsf->block)

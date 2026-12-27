@@ -283,3 +283,84 @@ int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
 #endif
   return 0;
 }
+
+#if defined(__linux__)
+static int disk_blocks(const struct statvfs *st,uint64_t bytes,
+    uint64_t *unit,uint64_t *blocks,uint64_t *available)
+{
+  *unit=st->f_frsize?st->f_frsize:st->f_bsize;
+  if (!*unit || st->f_bavail==(fsblkcnt_t)-1 ||
+      bytes>(uint64_t)INT64_MAX || (off_t)bytes<0 ||
+      (uint64_t)(off_t)bytes!=bytes) {
+    errno=EIO;
+    return -1;
+  }
+  *blocks=bytes/ *unit+!!(bytes% *unit);
+  *available=(uint64_t)st->f_bavail;
+  return 0;
+}
+#endif
+
+/* Non-destructive initial disk admission. File identities come from the
+ * actual spool descriptor and the existing destination or its parent.
+ * A newly created output requires its own rounded allocation, even when
+ * it shares a filesystem with the spool. Do not count an existing target's
+ * occupied blocks as available before the destructive commit. This is a
+ * snapshot: live reservations remain authoritative if space changes. */
+int lsx_dsd_job_disk_check(FILE *spool,uint64_t spool_bytes,
+    const char *output,uint64_t output_bytes)
+{
+#if defined(__linux__)
+  struct stat a={0},b={0};
+  struct statvfs sv,ov;
+  uint64_t au=0,ab=0,aa=0,bu,bb,ba;
+  char *parent=NULL,*slash;
+  int rc=-1,created=0;
+  if (!output || (spool_bytes && !spool)) {errno=EINVAL;return -1;}
+  if (spool && (fstat(fileno(spool),&a) || fstatvfs(fileno(spool),&sv) ||
+      disk_blocks(&sv,spool_bytes,&au,&ab,&aa))) return -1;
+  if (!strcmp(output,"-")) {
+    if (fstat(fileno(stdout),&b)) return -1;
+    if (!S_ISREG(b.st_mode)) {errno=EINVAL;return -1;}
+    if (fstatvfs(fileno(stdout),&ov)) return -1;
+  } else if (!stat(output,&b)) {
+    if (!S_ISREG(b.st_mode)) {errno=EINVAL;return -1;}
+    if (statvfs(output,&ov)) return -1;
+  } else {
+    if (errno!=ENOENT) return -1;
+    /* A dangling symlink is not a new path. Leave the original intact. */
+    if (!lstat(output,&b)) {errno=EINVAL;return -1;}
+    if (errno!=ENOENT) return -1;
+    parent=strdup(output);
+    if (!parent) return -1;
+    slash=strrchr(parent,'/');
+    if (slash) {
+      if (slash==parent) slash[1]='\0';
+      else *slash='\0';
+    } else {free(parent);parent=strdup(".");if (!parent)return -1;}
+    if (stat(parent,&b) || statvfs(parent,&ov)) goto done;
+    if (!S_ISDIR(b.st_mode)) {errno=ENOTDIR;goto done;}
+    created=1;
+  }
+  if (disk_blocks(&ov,output_bytes,&bu,&bb,&ba)) goto done;
+  if (created && ov.f_files && ov.f_favail==0) {errno=ENOSPC;goto done;}
+  if (spool && a.st_dev==b.st_dev) {
+    if (au!=bu) {errno=EIO;goto done;}
+    /* Compare against the smaller of the two available-block snapshots.
+     * Subtract only after checking the first charge, avoiding overflow. */
+    if (aa<ba) ba=aa;
+    if (ab>ba || bb>ba-ab) {errno=ENOSPC;goto done;}
+  } else if ((spool && ab>aa) || bb>ba) {errno=ENOSPC;goto done;}
+  rc=0;
+done:
+  {
+    int saved=errno;
+    free(parent);
+    errno=saved;
+  }
+  return rc;
+#else
+  (void)spool;(void)spool_bytes;(void)output;(void)output_bytes;
+  return 0;
+#endif
+}
