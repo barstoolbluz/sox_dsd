@@ -963,6 +963,24 @@ static FILE * xfopen(char const * identifier, char const * mode, lsx_io_type * i
   return f;
 }
 
+/* The public format handle has ordinary malloc ownership (including third
+ * party format handlers). Charge the requested handle, metadata and stdio
+ * buffer before acquisition, conservatively retaining these charges until
+ * CLI exit. Do not change library ownership or the ordinary PCM path. */
+static int format_claim(uint64_t bytes)
+{
+  return !lsx_dsd_memory_active() || lsx_dsd_memory_claim(bytes);
+}
+static int format_claim_metadata(const char *path,const char *type,size_t priv)
+{
+  return format_claim(strlen(path)+UINT64_C(1)) &&
+      format_claim(strlen(type)+UINT64_C(1)) && format_claim(priv);
+}
+static int format_claim_stream(size_t bytes)
+{
+  return format_claim(bytes>BUFSIZ?bytes:BUFSIZ);
+}
+
 static sox_format_t * open_read(
     char               const * path,
     void                     * buffer UNUSED,
@@ -972,13 +990,15 @@ static sox_format_t * open_read(
     char               const * filetype,
     bool native_wav_rf64_table)
 {
-  sox_format_t * ft = lsx_calloc(1, sizeof(*ft));
+  sox_format_t * ft;
   sox_format_handler_t const * handler;
   /* Decode lsx_io_type values to strings for error reporting */
   char const * const io_types[] = {"file", "pipe", "URL"};
   char const * type = "";
   size_t   input_bufsiz = sox_globals.input_bufsiz?
       sox_globals.input_bufsiz : sox_globals.bufsiz;
+  if (!format_claim(sizeof(*ft))) return NULL;
+  ft=lsx_calloc(1,sizeof(*ft));
   ft->pending_count = 0;
 
   if (filetype) {
@@ -990,6 +1010,7 @@ static sox_format_t * open_read(
   }
 
   if (!(ft->handler.flags & SOX_FILE_NOSTDIO)) {
+    if (!format_claim_stream(input_bufsiz)) goto error;
     if (!strcmp(path, "-")) { /* Use stdin if the filename is "-" */
       if (sox_globals.stdin_in_use_by) {
         lsx_fail("`-' (stdin) already in use by `%s'", sox_globals.stdin_in_use_by);
@@ -1066,6 +1087,7 @@ static sox_format_t * open_read(
     }
     ft->handler.flags |= LSX_WAV_NATIVE_RF64_TABLE;
   }
+  if (!format_claim_metadata(path,filetype,ft->handler.priv_size)) goto error;
   ft->mode = 'r';
   ft->filetype = lsx_strdup(filetype);
   ft->filename = lsx_strdup(path);
@@ -1428,10 +1450,12 @@ static sox_format_t * open_write(
     sox_bool           (*overwrite_permitted)(const char *filename),
     sox_dsd_layout_t const * layout)
 {
-  sox_format_t * ft = lsx_calloc(sizeof(*ft), 1);
+  sox_format_t * ft;
   sox_format_handler_t const * handler;
   lsx_dsd_output_target target={0};
 
+  if (!format_claim(sizeof(*ft))) return NULL;
+  ft=lsx_calloc(sizeof(*ft),1);
   if (!path || !signal) {
     lsx_fail("to write files, specify the file name and signal parameters");
     goto error;
@@ -1489,13 +1513,13 @@ static sox_format_t * open_write(
       if (!type) { lsx_fail("DSF cannot encode this channel identity"); goto error; }
     } else if (!strcmp(kind,"wav") &&
                sox_dsd_layout_wav_mask(layout,&mask,NULL,0)==SOX_DSD_OK) {
-      order = malloc(layout->channels * sizeof(*order));
+      order = lsx_dsd_malloc(layout->channels * sizeof(*order));
       if (!order) goto error;
       if (sox_dsd_layout_wav_mask(layout,&mask,order,layout->channels)!=SOX_DSD_OK) {
-        free(order); goto error;
+        lsx_dsd_free(order); goto error;
       }
       for (i=0;i<layout->channels;i++) if (order[i]!=i) break;
-      free(order);
+      lsx_dsd_free(order);
       if (i!=layout->channels) {
         lsx_fail("WAV requires actual audio channels in ascending speaker-mask order");
         goto error;
@@ -1503,7 +1527,9 @@ static sox_format_t * open_write(
     }
   }
 
+  if (!format_claim_metadata(path,filetype,ft->handler.priv_size)) goto error;
   if (!(ft->handler.flags & SOX_FILE_NOSTDIO)) {
+    if (!format_claim_stream(sox_globals.bufsiz)) goto error;
     if (!strcmp(path, "-")) { /* Use stdout if the filename is "-" */
       if (sox_globals.stdout_in_use_by) {
         lsx_fail("`-' (stdout) already in use by `%s'", sox_globals.stdout_in_use_by);
@@ -1837,6 +1863,9 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
   }
   stdout_path = !strcmp(path,"-");
   handler = lsx_wav_format_fn();
+  if (!format_claim(sizeof(*ft)) ||
+      !format_claim_metadata(path,filetype?filetype:"wav",handler->priv_size) ||
+      !format_claim_stream(sox_globals.bufsiz)) return NULL;
   ft = lsx_calloc(1,sizeof(*ft));
   ft->handler = *handler;
   ft->mode = 'w';
@@ -1866,13 +1895,13 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
     uint32_t mask;
     if (!st) { lsx_fail("native WAV: layout state unavailable"); goto failure; }
     if (sox_dsd_layout_wav_mask(layout,&mask,NULL,0)==SOX_DSD_OK) {
-      order=malloc(layout->channels*sizeof(*order));
+      order=lsx_dsd_malloc(layout->channels*sizeof(*order));
       if (!order) goto failure;
       if (sox_dsd_layout_wav_mask(layout,&mask,order,layout->channels)!=SOX_DSD_OK) {
-        free(order); goto failure;
+        lsx_dsd_free(order); goto failure;
       }
       for (i=0;i<layout->channels && order[i]==i;++i) {}
-      free(order);
+      lsx_dsd_free(order);
       if (i!=layout->channels) {
         lsx_fail("native WAV: channel order differs from channel mask"); goto failure;
       }
@@ -2116,6 +2145,9 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     lsx_fail("native DSD: cancelled before output commit");return NULL;
   }
   stdout_path=!strcmp(path,"-");
+  if (!format_claim(sizeof(*ft)) ||
+      !format_claim_metadata(path,resolved_type,handler->priv_size) ||
+      !format_claim_stream(sox_globals.bufsiz)) return NULL;
   ft=lsx_calloc(1,sizeof(*ft));
   ft->handler=*handler;
   ft->mode='w';

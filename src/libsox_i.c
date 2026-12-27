@@ -278,6 +278,14 @@ void lsx_dsd_memory_begin(void)
   if (!found) limit=0;
   dsd_cgroup_limit(&limit);
 #endif
+  /* Local admission reserve, not a measured resident-memory upper bound:
+   * 512 MiB stack envelope (64 x 8 MiB), 128 MiB TLS,
+   * 384 MiB allocator/runtime overhead and 1024 MiB kernel charges.
+   * Subtract after taking the minimum of the host and visible cgroup limits. */
+  {
+    uint64_t reserve=UINT64_C(2048)*1024*1024;
+    limit=limit>reserve?limit-reserve:0;
+  }
   mem_lock();
   if (!dsd_mem_active) {dsd_mem_limit=limit;dsd_mem_active=1;}
   mem_unlock();
