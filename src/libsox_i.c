@@ -21,6 +21,10 @@
 
 #include "sox_i.h"
 
+#if defined(__linux__)
+  #include <fcntl.h>
+#endif
+
 #ifdef HAVE_IO_H
   #include <io.h>
 #endif
@@ -182,4 +186,39 @@ int lsx_close_tmpfile_checked(FILE *fp)
 void lsx_close_tmpfile(FILE *fp)
 {
   (void)lsx_close_tmpfile_checked(fp);
+}
+
+/* Linux allocation is a kernel/filesystem reservation, not a sampled free
+ * space estimate. The filesystem arbitrates simultaneous channel spools.
+ * Use the actual logical write position (includes pending stdio bytes),
+ * rather than a source-frame count or an untrusted input length.
+ * This helper is only for disposable, sequential, seekable spool files.
+ * A failed write after successful reservation remains an ordinary I/O error;
+ * callers discard the job and close the spool on either failure. */
+int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
+{
+  if (!bytes) return 0;
+#if defined(__linux__)
+  {
+    off_t pos=ftello(fp), end;
+    int rc;
+    if (pos<0) rc=errno;
+    else if (bytes>(uint64_t)INT64_MAX-(uint64_t)pos ||
+        (end=(off_t)((uint64_t)pos+bytes))<0 ||
+        (uint64_t)end!=(uint64_t)pos+bytes) rc=EFBIG;
+    else {
+      do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
+    }
+    if (rc) {
+      lsx_fail("DSD headroom spool: disk reservation failed: %s",strerror(rc));
+      errno=rc;
+      return -1;
+    }
+  }
+#else
+  /* No equivalent reservation has been qualified on this platform. Retain
+   * the existing checked-write path; do not claim resource admission. */
+  (void)fp;
+#endif
+  return 0;
 }

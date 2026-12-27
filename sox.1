@@ -1712,7 +1712,13 @@ function; its directory is selected by the C library/platform (commonly
 /tmp on Linux), not by SoX's
 .B TMPDIR
 environment handling.  A memory-backed temporary filesystem consumes
-memory or swap.  Some legacy SoX paths accept non-seekable input, but
+memory or swap.  On Linux, SoX reserves disk space for each source-rate
+spool write before admitting that block. If reservation fails, SoX reports
+\&"DSD headroom spool: disk reservation failed", exits with status 2 and
+discards the failed output and spool. The check is in bytes, not hours,
+and also applies to known-length input and the standard rate families.
+It does not bound the memory charged for a temporary filesystem or the
+output file.  Some legacy SoX paths accept non-seekable input, but
 .B --precision 64
 still refuses piped WAV/FLAC inputs and WAV with unknown sample length;
 see the

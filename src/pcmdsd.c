@@ -1406,6 +1406,8 @@ static int scan_flow(sox_effect_t *e,const sox_sample_t *in,size_t count)
     lsx_fail("pcmdsd: headroom input spool extent exceeds signed file offsets");
     return LSX_EFF_FATAL;
   }
+  if (lsx_dsd_spool_reserve(p->scan_file,(uint64_t)count*sizeof(*in)))
+    return LSX_EFF_FATAL;
   if (count && fwrite(in,sizeof(*in),count,p->scan_file)!=count) {
     lsx_fail("pcmdsd: cannot spool headroom input: %s",strerror(errno));
     return LSX_EFF_FATAL;

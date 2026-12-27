@@ -190,6 +190,8 @@ pcm_f64_status lsx_dsd_f64_spool_append(lsx_dsd_f64_spool *s,
     if (pcm_f64_classify(words+i,&cls)!=PCM_F64_OK ||
         cls!=PCM_F64_WORD_FINITE)return spool_latch(s,PCM_F64_NUMERIC);
   }
+  if (lsx_dsd_spool_reserve(s->file,(uint64_t)count*sizeof(double)))
+    return spool_latch(s,PCM_F64_IO);
   if (count && fwrite(words,sizeof(double),count,s->file)!=count)
     return spool_latch(s,PCM_F64_IO);
   s->frames+=(uint64_t)frames;
