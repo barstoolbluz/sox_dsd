@@ -231,6 +231,50 @@ int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
   return dsd_disk_reserve(fp,bytes,"DSD headroom spool");
 }
 
+/* Resolve the actual target once, while the output descriptor is retained.
+ * Never follow a later symlink to decide which file to remove. */
+void lsx_dsd_output_target_capture(lsx_dsd_output_target *target,
+    const sox_format_t *ft)
+{
+  lsx_dsd_output_target_release(target,0);
+#if defined(__linux__)
+  struct stat opened,entry;
+  if (!ft || (strcmp(ft->handler.names[0],"dsf") &&
+      strcmp(ft->handler.names[0],"dff"))) return;
+  target->active=1;
+  if (!ft->fp || ft->fp==stdout || ft->io_type!=lsx_io_file ||
+      !ft->filename || !*ft->filename ||
+      fstat(fileno((FILE *)ft->fp),&opened) || !S_ISREG(opened.st_mode))
+    return;
+  target->path=realpath(ft->filename,NULL);
+  if (!target->path) return;
+  if (lstat(target->path,&entry) || !S_ISREG(entry.st_mode) ||
+      opened.st_dev!=entry.st_dev || opened.st_ino!=entry.st_ino) {
+    free(target->path);target->path=NULL;
+    return;
+  }
+  target->device=opened.st_dev;
+  target->inode=opened.st_ino;
+#else
+  (void)ft;
+#endif
+}
+
+void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
+{
+#if defined(__linux__)
+  struct stat entry;
+  if (failed && target->path && !lstat(target->path,&entry) &&
+      S_ISREG(entry.st_mode) && (uintmax_t)entry.st_dev==target->device &&
+      (uintmax_t)entry.st_ino==target->inode && unlink(target->path))
+    lsx_warn("cannot remove failed DSD output: %s",strerror(errno));
+#else
+  (void)failed;
+#endif
+  free(target->path);
+  memset(target,0,sizeof(*target));
+}
+
 int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
 {
 #if defined(__linux__)

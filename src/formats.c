@@ -1430,6 +1430,7 @@ static sox_format_t * open_write(
 {
   sox_format_t * ft = lsx_calloc(sizeof(*ft), 1);
   sox_format_handler_t const * handler;
+  lsx_dsd_output_target target={0};
 
   if (!path || !signal) {
     lsx_fail("to write files, specify the file name and signal parameters");
@@ -1589,26 +1590,13 @@ static sox_format_t * open_write(
     if (!state || !(state->layout=sox_dsd_layout_copy(layout))) goto error;
   }
   /* Read and write starters can change their formats. */
+  lsx_dsd_output_target_capture(&target,ft);
   if (ft->handler.startwrite && (ft->handler.startwrite)(ft) != SOX_SUCCESS){
     lsx_fail("can't open output file `%s': %s", ft->filename, ft->sox_errstr);
-#if defined(__linux__)
-    /* Legacy w+b already committed the truncation. On a DSF/DFF header
-     * error, remove only the regular pathname still identifying our opened
-     * descriptor. Never unlink stdout, a memory stream, a device or a
-     * retargeted/symlink entry. */
-    if (ft->fp && ft->fp!=stdout && path && *path &&
-        (!strcmp(ft->handler.names[0],"dsf") ||
-         !strcmp(ft->handler.names[0],"dff"))) {
-      struct stat opened,entry;
-      if (!fstat(fileno((FILE *)ft->fp),&opened) &&
-          !lstat(path,&entry) && S_ISREG(entry.st_mode) &&
-          S_ISREG(opened.st_mode) && opened.st_dev==entry.st_dev &&
-          opened.st_ino==entry.st_ino)
-        unlink(path);
-    }
-#endif
+    lsx_dsd_output_target_release(&target,1);
     goto error;
   }
+  lsx_dsd_output_target_release(&target,0);
 
   if (sox_checkformat(ft) != SOX_SUCCESS) {
     lsx_fail("bad format for output file `%s': %s", ft->filename, ft->sox_errstr);
@@ -2045,6 +2033,7 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
   sox_bool stdout_path,existed=sox_false,created=sox_false,committed=sox_false;
   int fd=-1,flags;
   FILE *stream=NULL;
+  lsx_dsd_output_target target={0};
   uint32_t native_hz;
   if (!path || !signal || !encoding || !source ||
       !lsx_dsd_integer_rate(signal->rate,&native_hz) ||
@@ -2241,20 +2230,28 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     goto fail;
   }
   committed=sox_true;
+  lsx_dsd_output_target_capture(&target,ft);
   if (ft->handler.startwrite && ft->handler.startwrite(ft)!=SOX_SUCCESS) {
     lsx_fail("native DSD: cannot write header: %s",ft->sox_errstr);
     goto fail;
   }
   if (stdout_path) sox_globals.stdout_in_use_by="native DSD output";
+  lsx_dsd_output_target_release(&target,0);
   return ft;
 fail:
+  lsx_dsd_output_target_release(&target,committed);
   if (stream && stream!=stdout) {fclose(stream);stream=NULL;ft->fp=NULL;}
   else if (fd>=0 && !stdout_path) close(fd);
-  /* A newly created entry belongs to this attempt before and after
-   * commit. An existing direct regular entry is removable only after the
-   * destructive commit. Revalidate the exact identity; never unlink an
-   * unrelated replacement, symlink or redirected stdout. */
-  if (!stdout_path && (created || committed) && !lstat(path,&current_link) &&
+  /* Linux committed output uses the captured target. A newly created
+   * entry can also be removed before commit. Other platforms retain
+   * the earlier direct-entry cleanup. */
+  if (!stdout_path &&
+#if defined(__linux__)
+      created && !committed &&
+#else
+      (created || committed) &&
+#endif
+      !lstat(path,&current_link) &&
       S_ISREG(current_link.st_mode) && same_object(&current_link,&after))
     unlink(path);
   if (ft) {

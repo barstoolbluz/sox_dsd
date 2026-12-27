@@ -74,6 +74,14 @@ int    lsx_dsd_job_disk_check_files(FILE *spool, uint64_t spool_bytes,
     unsigned spool_files, const char *output, uint64_t output_bytes);
 int    lsx_dsd_job_disk_check(FILE *spool, uint64_t spool_bytes,
     const char *output, uint64_t output_bytes);
+/* Identity of a regular DSD destination captured while its stream is open. */
+typedef struct {
+  char *path;
+  uintmax_t device,inode;
+  int active;
+} lsx_dsd_output_target;
+void lsx_dsd_output_target_capture(lsx_dsd_output_target *,const sox_format_t *);
+void lsx_dsd_output_target_release(lsx_dsd_output_target *,int failed);
 int    lsx_dsd_output_reserve(sox_format_t *, uint64_t bytes);
 
 void lsx_debug_more_impl(char const * fmt, ...) LSX_PRINTF12;

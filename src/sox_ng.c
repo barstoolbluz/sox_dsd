@@ -345,11 +345,13 @@ static sox_bool dsd_native_pcm_active = sox_false; /* 05A PCM-only strict64 */
 static size_t *dsd_decode_before;
 static size_t *dsd_encode_before; /* planned step index + 1, not a guessed encoder */
 static sox_bool dsd_consume_leading;
+static lsx_dsd_output_target dsd_cleanup_target;
 static void dsd_report_observe_output(const sox_format_t *ft)
 {
   struct stat st;
   const char *kind="uninspectable", *seek="unknown seekability";
   int fd;
+  lsx_dsd_output_target_capture(&dsd_cleanup_target,ft);
   if (!dsd_report_active || !ft) return;
   if (ft->io_type!=lsx_io_file || !ft->fp) {
     snprintf(dsd_report_actual_descriptor,sizeof(dsd_report_actual_descriptor),
@@ -396,7 +398,7 @@ static int close_output_checked(void)
 {
   sox_format_t *ft = ofile->ft;
   struct stat st;
-  char *regular_path = ft->io_type == lsx_io_file &&
+  char *regular_path = !dsd_cleanup_target.active && ft->io_type == lsx_io_file &&
       !lsx_stat(ft->filename, &st) && IS_REGULAR_FILE(st) ?
       lsx_strdup(ft->filename) : NULL;
   dsd_output_clip_total=ft->clips;
@@ -407,6 +409,7 @@ static int close_output_checked(void)
     if (regular_path) lsx_unlink(regular_path);
   }
   free(regular_path);
+  lsx_dsd_output_target_release(&dsd_cleanup_target,result!=SOX_SUCCESS);
   return result;
 }
 
@@ -476,7 +479,7 @@ static void cleanup(void)
 
   if (file_count) {
     if (ofile->ft) {
-      if (!success && ofile->ft->io_type == lsx_io_file) {   /* If we failed part way through */
+      if (!success && !dsd_cleanup_target.active && ofile->ft->io_type == lsx_io_file) {   /* If we failed part way through */
         struct stat st;                  /* writing a normal file, remove it. */
         if (!lsx_stat(ofile->ft->filename, &st) && IS_REGULAR_FILE(st)) {
           /* Don't assume we can unlink a file before closing it
@@ -492,6 +495,7 @@ static void cleanup(void)
       sox_close(ofile->ft);
     }
 already_closed:
+    lsx_dsd_output_target_release(&dsd_cleanup_target,!success);
     free(ofile->filename);
     free(ofile);
   }
