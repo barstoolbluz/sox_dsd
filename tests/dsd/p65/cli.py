@@ -12,11 +12,13 @@ for route in ('normal','auto','mix'):
     for low in (False,True):
         tag=f'{route}-{low}'
         tmp=work/tag;tmp.mkdir()
-        out=work/(tag+'.dsf')
+        out=work/(tag+('.wav' if route=='mix' else '.dsf'))
         cmd=[str(binary),'--precision','32','--single-threaded','--buffer','8388608','--temp',str(tmp)]
         if route=='auto':cmd+=['--auto-headroom']
-        if route=='mix':cmd+=['-m',str(source)]
-        cmd += [str(source),'-r','dsd64',str(out)]
+        if route=='mix':
+            ds=work/'normal-False.dsf'
+            cmd+=['--combine','mix',str(ds),str(ds),str(out),'dsdpcm','96000']
+        else:cmd += [str(source),'-r','dsd64',str(out)]
         r=subprocess.run(cmd,capture_output=True,env=dict(os.environ,P63_MEM_KB='65536' if low else '1048576'))
         ok=(r.returncode==2 and not out.exists() and b'memory admission' in r.stderr) if low else r.returncode==0 and out.exists()
         ok &= not any(tmp.iterdir())
