@@ -140,6 +140,27 @@ static char *wav_format_str(unsigned wFormatTag);
 
 static int wavwritehdr(sox_format_t *, int);
 
+/* The legacy graph can also consume DSD. Its uncompressed WAV writer
+ * shares the live file ledger, but ordinary non-DSD WAV stays sparse. */
+static int graph_wav_admitted(const sox_format_t *ft, const priv_t *wav)
+{
+    return !wav->native_writer && lsx_dsd_memory_active() &&
+        (wav->formatTag==WAVE_FORMAT_PCM ||
+         wav->formatTag==WAVE_FORMAT_IEEE_FLOAT) &&
+        ft->encoding.bits_per_sample && !(ft->encoding.bits_per_sample & 7);
+}
+
+static int graph_wav_reserve(sox_format_t *ft, priv_t *wav, uint64_t bytes)
+{
+    if (!graph_wav_admitted(ft,wav)) return 0;
+    if (lsx_dsd_output_reserve(ft,bytes,&wav->native_memory_file_bytes)) {
+        wav->native_failed=true;
+        return -1;
+    }
+    return 0;
+}
+
+
 static const char write_error_msg[] = "write error";
 #define write_error() { \
     lsx_fail_errno(ft, SOX_EOF, write_error_msg); \
@@ -2014,6 +2035,12 @@ static int wavwritehdr(sox_format_t * ft, int second_header)
         (uint32_t)((uint64_t)wBlockAlign * dwSamplesPerSecond) :
         (wBlockAlign*lrint(ft->signal.rate)) / wSamplesPerBlock;
 
+    /* 12-byte RIFF/WAVE, fmt header/body, optional fact header/body,
+     * and the data header. The seek-back header uses the same extent. */
+    if (!second_header &&
+        graph_wav_reserve(ft,wav,28u+wFmtSize+(writesFact?8u+dwFactSize:0u)))
+      return SOX_EOF;
+
     /* figured out header info, so write it */
 
     /* If user specified opposite swap than we think, assume they are
@@ -2170,7 +2197,8 @@ static size_t write_samples_wav(sox_format_t * ft, const sox_sample_t *buf, size
 {
         priv_t *   wav = (priv_t *) ft->priv;
         ptrdiff_t total_len = len;
-        if (wav->native_access == 2 || wav->native_failed) {
+        if (wav->native_failed) return 0;
+        if (wav->native_access == 2) {
             lsx_fail_errno(ft, SOX_EFMT, "mixed legacy/native WAV writer access");
             return 0;
         }
@@ -2206,7 +2234,17 @@ static size_t write_samples_wav(sox_format_t * ft, const sox_sample_t *buf, size
             break;
 
         default:
+            if (graph_wav_admitted(ft,wav)) {
+                unsigned bytes=ft->encoding.bits_per_sample/8;
+                if (len>UINT64_MAX/bytes) {
+                    lsx_fail_errno(ft,SOX_EFMT,"graph WAV output block size overflow");
+                    wav->native_failed=true;return 0;
+                }
+                if (graph_wav_reserve(ft,wav,(uint64_t)len*bytes)) return 0;
+            }
             len = lsx_rawwrite(ft, buf, len);
+            if (len!=(size_t)total_len && graph_wav_admitted(ft,wav))
+                wav->native_failed=true;
             wav->numSamples += (len/ft->signal.channels);
             return len;
         }
@@ -2279,6 +2317,12 @@ static int stopwrite_wav(sox_format_t * ft)
             wav->native_scratch=NULL;
             return result;
         }
+        if (wav->native_failed && graph_wav_admitted(ft,wav)) {
+            /* A refused payload must not be followed by padding or a
+             * successful header rewrite. Preserve the first error. */
+            lsx_dsd_free(wav->native_scratch);wav->native_scratch=NULL;
+            return SOX_EOF;
+        }
         ft->sox_errno = SOX_SUCCESS;
 
         /* Call this to flush out any remaining data. */
@@ -2297,8 +2341,10 @@ static int stopwrite_wav(sox_format_t * ft)
 
         /* Add a pad byte if the number of data bytes is odd.
            See wavwritehdr() above for the calculation. */
-        if (wav->formatTag != WAVE_FORMAT_GSM610)
-          pad_result = lsx_padbytes(ft, (size_t)((wav->numSamples + wav->samplesPerBlock - 1)/wav->samplesPerBlock*wav->blockAlign) % 2);
+        if (wav->formatTag != WAVE_FORMAT_GSM610) {
+          size_t pad=(size_t)((wav->numSamples + wav->samplesPerBlock - 1)/wav->samplesPerBlock*wav->blockAlign) % 2;
+          pad_result=graph_wav_reserve(ft,wav,pad)?SOX_EOF:lsx_padbytes(ft,pad);
+        }
 
         free(wav->packet);
         free(wav->samples);
