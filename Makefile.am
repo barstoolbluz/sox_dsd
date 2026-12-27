@@ -323,6 +323,7 @@ DSD_PHASE ?= P18
 DSD_RESULTS ?= $(abs_builddir)/.dsd-check-results/$(DSD_PHASE)
 check-dsd: all
 	$(MAKE) check-dsd-optimization
+	$(MAKE) check-dsd-destinations
 	$(MAKE) check-sdm-guard-policy
 	@if ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ); then \
 	  $(MAKE) -C test dsd_test_p14$(EXEEXT); \
@@ -766,6 +767,15 @@ check-dsd-edges: all
 	$(abs_builddir)/test/dsd_test_edge$(EXEEXT)
 	$(abs_builddir)/test/dsd_test_p40_edges$(EXEEXT) candidate > /dev/null
 	$(abs_builddir)/test/dsd_test_p40_public_edges$(EXEEXT) candidate > /dev/null
+
+# DSD decodes to destinations other than WAV: FLAC and WavPack give the
+# samples of the same decode to WAV; refusals create no file. Codec cases
+# are skipped in a build without the codec.
+EXTRA_DIST += tests/dsd/checks/test_destinations.py
+.PHONY: check-dsd-destinations
+check-dsd-destinations: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/checks/test_destinations.py" \
+	  --sox "$(abs_builddir)/src/sox"
 
 # Decoder optimization measurements; production policy remains unchanged.
 EXTRA_DIST += tests/dsd/benchmarks/bench_decode_optimization.py
