@@ -221,7 +221,14 @@ pcm_f64_progress lsx_dsd_f64_spool_read(lsx_dsd_f64_spool *s,
   take=(uint64_t)capacity>s->frames-s->read_frames?
     (size_t)(s->frames-s->read_frames):capacity;
   count=take*s->channels;
-  if (count && fread(output,sizeof(double),count,s->file)!=count) {
+  if ((count && fread(output,sizeof(double),count,s->file)!=count) ||
+      ferror(s->file)) {
+    p.status=spool_latch(s,PCM_F64_IO);return p;
+  }
+  /* The recorded count is not proof of physical EOF. Check before
+   * admitting the final block, including an empty spool. */
+  if (take==s->frames-s->read_frames &&
+      (fgetc(s->file)!=EOF || ferror(s->file) || !feof(s->file))) {
     p.status=spool_latch(s,PCM_F64_IO);return p;
   }
   s->read_frames+=take;
