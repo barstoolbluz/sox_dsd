@@ -15,11 +15,14 @@
 typedef struct {
   off_t         pos;
   FILE          * tmp_file;
+  uint64_t      charged;
+  sox_bool      spool_failed;
 } priv_t;
 
 static int start_reverse(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
+  p->charged=0;p->spool_failed=sox_false;
   p->pos = 0;
   p->tmp_file = lsx_tmpfile();
   if (p->tmp_file == NULL) {
@@ -33,8 +36,14 @@ static int flow_reverse(sox_effect_t * effp, const sox_sample_t * ibuf,
     sox_sample_t * obuf, size_t * isamp, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
+  if (p->spool_failed || lsx_dsd_effect_spool_reserve(p->tmp_file,*isamp,sizeof(*ibuf),&p->charged)) {
+    p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+  }
   if (fwrite(ibuf, sizeof(*ibuf), *isamp, p->tmp_file) != *isamp) {
     lsx_fail("error writing temporary file: %s", strerror(errno));
+    if (lsx_dsd_memory_active()) {
+      p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+    }
     return SOX_EOF;
   }
   (void)obuf, *osamp = 0; /* samples not output until drain */
@@ -46,6 +55,7 @@ static int drain_reverse(sox_effect_t * effp, sox_sample_t *obuf, size_t *osamp)
   priv_t * p = (priv_t *)effp->priv;
   int i, j;
 
+  if (p->spool_failed) {*osamp=0;return LSX_EFF_FATAL;}
   if (p->pos == 0) {
     fflush(p->tmp_file);
     p->pos = ftello(p->tmp_file);
@@ -72,8 +82,13 @@ static int drain_reverse(sox_effect_t * effp, sox_sample_t *obuf, size_t *osamp)
 static int stop_reverse(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  lsx_close_tmpfile(p->tmp_file);
-  return SOX_SUCCESS;
+  if (p->tmp_file) {
+    if (lsx_dsd_memory_active()) {
+      if (lsx_dsd_spool_close(p->tmp_file,&p->charged)) p->spool_failed=sox_true;
+    } else lsx_close_tmpfile(p->tmp_file);
+    p->tmp_file=NULL;
+  }
+  return p->spool_failed?SOX_EOF:SOX_SUCCESS;
 }
 
 sox_effect_handler_t const * lsx_reverse_effect_fn(void)

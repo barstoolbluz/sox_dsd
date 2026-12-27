@@ -475,7 +475,7 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
       if (!dsd_memory_fd_size(fileno(fp),(uint64_t)end,&required)) rc=errno?errno:EIO;
       else {
         if (required>*charged) delta=required-*charged;
-        if (!dsd_file_claim(delta,output)) rc=ENOMEM;
+        if (!(output<0?lsx_dsd_memory_claim(delta):dsd_file_claim(delta,output))) rc=ENOMEM;
         else {
           do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
           /* A failed filesystem reservation may have allocated part of
@@ -505,6 +505,14 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
 int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes,uint64_t *charged)
 {
   return dsd_disk_reserve(fp,bytes,charged,"DSD headroom spool",0);
+}
+
+/* Generic graph spools must not consume the native/AUTO spool hold. */
+int lsx_dsd_effect_spool_reserve(FILE *fp,size_t samples,size_t width,uint64_t *charged)
+{
+  if (!lsx_dsd_memory_active()) return 0;
+  if (width && samples>UINT64_MAX/width) {errno=EOVERFLOW;return -1;}
+  return dsd_disk_reserve(fp,(uint64_t)samples*width,charged,"DSD graph effect spool",-1);
 }
 
 /* Release only storage known to disappear on a successful close. */

@@ -31,6 +31,8 @@ typedef struct {
   off_t         num_samples;
   sox_sample_t  min, max;
   FILE          * tmp_file;
+  uint64_t      charged;
+  sox_bool      spool_failed;
 } priv_t;
 
 static int create_gain(sox_effect_t * effp, int argc, char * * argv)
@@ -69,6 +71,7 @@ static int create_gain(sox_effect_t * effp, int argc, char * * argv)
 static int start_gain(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
+  p->charged=0;p->spool_failed=sox_false;
 
   if (effp->flow == 0) {
     if (p->do_restore) {
@@ -106,9 +109,15 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
   size_t len;
 
   if (p->do_scan) {
+    if (p->spool_failed || lsx_dsd_effect_spool_reserve(p->tmp_file,*isamp,sizeof(*ibuf),&p->charged)) {
+      p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+    }
     if (fwrite(ibuf, sizeof(*ibuf), *isamp, p->tmp_file) != *isamp) {
       lsx_fail("error writing temporary file: %s", strerror(errno));
-      return SOX_EOF;
+      if (lsx_dsd_memory_active()) {
+      p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+    }
+    return SOX_EOF;
     }
     if (p->do_balance && !p->do_normalize)
       for (len = *isamp; len; --len, ++ibuf) {
@@ -206,6 +215,7 @@ static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
   size_t len;
   int result = SOX_SUCCESS;
 
+  if (p->spool_failed) {*osamp=0;return LSX_EFF_FATAL;}
   *osamp -= *osamp % effp->in_signal.channels;
 
   if (p->do_scan) {
@@ -231,9 +241,13 @@ static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
 static int stop_gain(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  if (p->do_scan)
-    lsx_close_tmpfile(p->tmp_file);
-  return SOX_SUCCESS;
+  if (p->do_scan && p->tmp_file) {
+    if (lsx_dsd_memory_active()) {
+      if (lsx_dsd_spool_close(p->tmp_file,&p->charged)) p->spool_failed=sox_true;
+    } else lsx_close_tmpfile(p->tmp_file);
+    p->tmp_file=NULL;
+  }
+  return p->spool_failed?SOX_EOF:SOX_SUCCESS;
 }
 
 sox_effect_handler_t const * lsx_gain_effect_fn(void)

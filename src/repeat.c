@@ -22,6 +22,8 @@ typedef struct {
   unsigned      num_repeats, remaining_repeats;
   uint64_t      num_samples, remaining_samples;
   FILE          * tmp_file;
+  uint64_t      charged;
+  sox_bool      spool_failed;
 } priv_t;
 
 static int create_repeat(sox_effect_t * effp, int argc, char * * argv)
@@ -40,6 +42,7 @@ static int create_repeat(sox_effect_t * effp, int argc, char * * argv)
 static int start_repeat(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
+  p->charged=0;p->spool_failed=sox_false;
   if (!p->num_repeats)
     return SOX_EFF_NULL;
 
@@ -62,9 +65,15 @@ static int flow_repeat(sox_effect_t * effp, const sox_sample_t * ibuf,
 {
   priv_t * p = (priv_t *)effp->priv;
   size_t len = min(*isamp, *osamp);
+  if (p->spool_failed || lsx_dsd_effect_spool_reserve(p->tmp_file,len,sizeof(*ibuf),&p->charged)) {
+    p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+  }
   memcpy(obuf, ibuf, len * sizeof(*obuf));
   if (fwrite(ibuf, sizeof(*ibuf), len, p->tmp_file) != len) {
     lsx_fail("error writing temporary file: %s", strerror(errno));
+    if (lsx_dsd_memory_active()) {
+      p->spool_failed=sox_true;*isamp=*osamp=0;return LSX_EFF_FATAL;
+    }
     return SOX_EOF;
   }
   p->num_samples += len;
@@ -77,6 +86,7 @@ static int drain_repeat(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp
   priv_t * p = (priv_t *)effp->priv;
   size_t odone = 0, n;
 
+  if (p->spool_failed) {*osamp=0;return LSX_EFF_FATAL;}
   *osamp -= *osamp % effp->in_signal.channels;
 
   while ((p->remaining_samples || p->remaining_repeats) && odone < *osamp) {
@@ -101,8 +111,13 @@ static int drain_repeat(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp
 static int stop_repeat(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  lsx_close_tmpfile(p->tmp_file);
-  return SOX_SUCCESS;
+  if (p->tmp_file) {
+    if (lsx_dsd_memory_active()) {
+      if (lsx_dsd_spool_close(p->tmp_file,&p->charged)) p->spool_failed=sox_true;
+    } else lsx_close_tmpfile(p->tmp_file);
+    p->tmp_file=NULL;
+  }
+  return p->spool_failed?SOX_EOF:SOX_SUCCESS;
 }
 
 sox_effect_handler_t const * lsx_repeat_effect_fn(void)

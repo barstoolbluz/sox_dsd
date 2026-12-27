@@ -70,6 +70,7 @@ int    lsx_close_tmpfile_checked(FILE *);
 /* Reserve the next sequential DSD spool write before admitting its input. */
 int    lsx_dsd_spool_reserve(FILE *, uint64_t bytes,uint64_t *charged);
 int    lsx_dsd_spool_close(FILE *,uint64_t *charged);
+int    lsx_dsd_effect_spool_reserve(FILE *,size_t,size_t,uint64_t *charged);
 void lsx_dsd_memory_begin(void);
 int lsx_dsd_memory_active(void);
 void lsx_dsd_job_memory_end(void);
