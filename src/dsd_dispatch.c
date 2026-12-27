@@ -140,16 +140,20 @@ static const char *sdm_auto_name(unsigned features, unsigned native_hz)
 #endif
 }
 
-/* Automatic reconstruction policy. The lut tier is preferred only where it
- * has decode qualification evidence (DSD64 and DSD128); higher clocks keep
- * the established conservative tier until they receive their own. Builds
+/* Automatic reconstruction policy. The lut tier is preferred at the five
+ * native clocks that its equivalence tests cover (DSD64 to DSD1024). Builds
  * with excess intermediate precision keep the scalar-family default because
  * the lut tables and composite edges are binary64 sums. A zero rate means a
  * rate-less caller and always yields the established choice. */
 static const char *fir_auto_name(unsigned features, unsigned native_hz)
 {
 #if !defined(__i386__) && FLT_EVAL_METHOD == 0
-  if (native_hz == 2822400u || native_hz == 5644800u) return "lut";
+  switch (native_hz) {
+    case 2822400u: case 5644800u: case 11289600u: case 22579200u: case 45158400u:
+      return "lut";
+    default:
+      break;
+  }
 #else
   (void)native_hz;
 #endif

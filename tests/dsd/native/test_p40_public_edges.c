@@ -1,6 +1,6 @@
 /* Public decoder edge exercise (ported from R7 P40B) across all supported
  * native rates, two output clocks, both level policies and packed/expanded
- * streaming, with the default FIR tier of each rate (lut at DSD64/128).
+ * streaming, with the default FIR tier of each rate (lut since 1.1.4).
  * Channels: exact periodic idle and a nonperiodic deterministic signal.
  * "candidate" also checks that the idle channel decodes to zero;
  * verify_p40_public_edges.py compares receipts of two builds. */

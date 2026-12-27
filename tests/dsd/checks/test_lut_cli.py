@@ -3,8 +3,8 @@
 
 Fixtures are authored from known bit chronology, not by the encoder. Checks:
   * the report's composite hash matches src/dsd_coeffs_lut.h
-  * automatic selection reports lut at DSD64/DSD128 and not at DSD256
-  * lut and scalar decodes agree to one int32 LSB at DSD64 and DSD128
+  * automatic selection reports lut at DSD64 to DSD1024
+  * lut and scalar decodes agree to one int32 LSB at DSD64 to DSD1024
   * DSF (LSB and MSB storage) and DSDIFF carriers of the same bits decode to
     identical bytes under lut
   * the packed input adapter and the expanded path give identical bytes
@@ -32,7 +32,7 @@ import tempfile
 from reference import fixtures
 
 ROOT = Path(__file__).resolve().parents[3]
-DSD64, DSD128, DSD256 = 2822400, 5644800, 11289600
+RATES = tuple(2822400 << k for k in range(5))  # DSD64 to DSD1024
 
 
 def run(sox, *args, env=None):
@@ -72,7 +72,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         files = {}
-        for rate, seconds in ((DSD64, 1.0), (DSD128, 0.5), (DSD256, 0.125)):
+        for rate, seconds in zip(RATES, (1.0, 0.5, 0.125, 0.0625, 0.03125)):
             # DSDIFF stores whole bytes, so the shared carrier timeline is
             # byte-aligned; a separate DSF ends mid-byte.
             frames = int(rate * seconds) // 8 * 8
@@ -83,27 +83,24 @@ def main():
             files[(tag, 'odd')].write_bytes(fixtures.make_dsf(timeline, rate))
             files[(tag, 'dsf')] = d / f'dsd{tag}.dsf'
             files[(tag, 'dsf')].write_bytes(fixtures.make_dsf(aligned, rate))
-            if rate != DSD256:
-                files[(tag, 'msb')] = d / f'dsd{tag}-msb.dsf'
-                files[(tag, 'msb')].write_bytes(fixtures.make_dsf(aligned, rate, bps=8))
-                files[(tag, 'dff')] = d / f'dsd{tag}.dff'
-                files[(tag, 'dff')].write_bytes(fixtures.make_dff(aligned, rate))
+            files[(tag, 'msb')] = d / f'dsd{tag}-msb.dsf'
+            files[(tag, 'msb')].write_bytes(fixtures.make_dsf(aligned, rate, bps=8))
+            files[(tag, 'dff')] = d / f'dsd{tag}.dff'
+            files[(tag, 'dff')].write_bytes(fixtures.make_dff(aligned, rate))
 
-        for tag, expect in ((64, True), (128, True), (256, False)):
+        tags = tuple(rate // 44100 for rate in RATES)
+        for tag in tags:
             rep = d / f'r{tag}.json'
             p = run(sox, '--report', rep, '-D', files[(tag, 'dsf')], '-b', '24', d / f'o{tag}.wav')
             require(p.returncode == 0, p.stderr[-600:])
             dec = json.loads(rep.read_text())['processing']['decoder'][0]
-            is_lut = dec['fir_kernel_actual'] == 'lut'
-            require(is_lut == expect, f'DSD{tag} automatic tier {dec["fir_kernel_actual"]}')
-            require(('bank_lut_composite_sha256' in dec['coefficients']) == is_lut,
-                    f'DSD{tag} composite hash presence')
-            if is_lut:
-                require(dec['coefficients']['bank_lut_composite_sha256'] == macro,
-                        'reported composite hash')
-        summary.append('auto=lut at DSD64/DSD128 only')
+            require(dec['fir_kernel_actual'] == 'lut',
+                    f'DSD{tag} automatic tier {dec["fir_kernel_actual"]}')
+            require(dec['coefficients'].get('bank_lut_composite_sha256') == macro,
+                    f'DSD{tag} reported composite hash')
+        summary.append('auto=lut at DSD64 to DSD1024')
 
-        for tag in (64, 128):
+        for tag in tags:
             outs = {}
             for kind in ('dsf', 'msb', 'dff'):
                 outs[kind] = decode_s32(sox, files[(tag, kind)], d / f'{kind}.raw', 'lut')

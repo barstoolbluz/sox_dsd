@@ -13,7 +13,7 @@
  *     interleaved byte layouts reproduce the expanded lut output bit for bit.
  *  4. Noncanonical input: the error prefix matches the oracle exactly.
  *  5. Tail-kernel invariance: every available block tier is bit-identical.
- *  6. Public decoder: all admitted PCM clocks at DSD64 and DSD128.
+ *  6. Public decoder: all admitted PCM clocks at every native clock.
  *  7. Selection policy and allocation-failure cleanup. */
 #include <stddef.h>
 #include <stdint.h>
@@ -336,7 +336,7 @@ static void tail_kernels(void)
 static void public_decoder(void)
 {
   unsigned r, o, p;
-  for (r = 0; r < 2; ++r) for (o = 0; o < 10; ++o) for (p = 0; p < 2; ++p) {
+  for (r = 0; r < 5; ++r) for (o = 0; o < 10; ++o) for (p = 0; p < 2; ++p) {
     const size_t n = 60013; const unsigned ch = 2;
     uint8_t *bits = make_bits(n, ch);
     sox_sample_t *x = expand(bits, n, ch);
@@ -400,19 +400,18 @@ static void policy(void)
   for (r = 0; r < 5; ++r) {
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features(NULL, all, natives[r], &k));
 #if !defined(__i386__) && FLT_EVAL_METHOD == 0
-#if defined(HAVE_DSD_SSE2)
-    REQUIRE(!strcmp(k->name, r < 2 ? "lut" : "sse2"));
-#else
-    REQUIRE(!strcmp(k->name, r < 2 ? "lut" : "scalar"));
-#endif
+    REQUIRE(!strcmp(k->name, "lut"));
 #endif
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features("auto", 0, natives[r], &k));
 #if !defined(__i386__) && FLT_EVAL_METHOD == 0
-    REQUIRE(!strcmp(k->name, r < 2 ? "lut" : "scalar"));
+    REQUIRE(!strcmp(k->name, "lut"));
 #endif
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features("lut", 0, natives[r], &k) && k == &lsx_dsd_kernel_lut);
     REQUIRE(!lsx_dsd_kernel_select_fir_rate_features("scalar", all, natives[r], &k) && k == &lsx_dsd_kernel_scalar);
   }
+  /* A clock outside the covered list, or none, does not select lut. */
+  REQUIRE(!lsx_dsd_kernel_select_fir_rate_features(NULL, all, 3072000, &k) && strcmp(k->name, "lut"));
+  REQUIRE(!lsx_dsd_kernel_select_fir_rate_features(NULL, all, 0, &k) && strcmp(k->name, "lut"));
   /* Rate-less entry points keep the established automatic choice. */
   REQUIRE(!lsx_dsd_kernel_select_features(LSX_DSD_FIR, NULL, all, &k) && strcmp(k->name, "lut"));
   REQUIRE(!lsx_dsd_kernel_select_features(LSX_DSD_FIR, "lut", 0, &k) && k == &lsx_dsd_kernel_lut);

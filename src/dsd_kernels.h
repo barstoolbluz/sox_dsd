@@ -93,7 +93,7 @@ int lsx_dsd_kernel_select(enum lsx_dsd_kernel_family family,
  * not an ISA: the first three half-bands become one composite FIR applied
  * from packed bytes through lookup tables, and the remaining stages run as
  * block decimators whose lanes keep the scalar arithmetic order. Automatic
- * selection chooses it at DSD64 and DSD128 only; any rate accepts it when
+ * selection chooses it at DSD64 to DSD1024; any rate accepts it when
  * forced. The rate-less entry points keep their established auto choice. */
 int lsx_dsd_kernel_select_fir_rate(const char *requested,
     unsigned native_hz, const lsx_dsd_kernel **out);

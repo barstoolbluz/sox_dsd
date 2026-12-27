@@ -50,7 +50,7 @@
  * the AVX-512F tier when that is available too; on aarch64 in Advanced SIMD
  * (NEON). The kernels give bit-identical results (dsd_kernels.h).
  * SOX_DSD_KERNEL_FIR (else its alias LSX_DSD_FIR_KERNEL) caps the level:
- * unset, "auto", "avx512" or "lut" (the automatic tier at DSD64 and DSD128)
+ * unset, "auto", "avx512" or "lut" (the automatic tier)
  * allow all, "avx2" stops at AVX2 (on aarch64: Advanced SIMD), any other
  * value selects the scalar code. Returns 0 (scalar), 1 (AVX2 or Advanced
  * SIMD) or 2 (AVX2 and AVX-512F). */
