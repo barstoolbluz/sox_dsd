@@ -699,6 +699,8 @@ A VM with AVX2/AVX-512 CPUID disabled can validate instruction isolation and AVX
 
 ## 8.5 Memory and threading
 
+See [Outstanding issues](OUTSTANDING_ISSUES.md) for the resource and threading work deferred past 2.0.0.
+
 Allocate internal rings/scratch with 64-byte alignment using a portable allocation/free pair. Pad allocation size to the allocator's requirement; do not assume C11 `aligned_alloc` accepts arbitrary sizes. External pointers may be unaligned. Kernels may not over-read caller tails merely because an unaligned vector load is convenient. Keep bounded halo storage under the context's ownership.
 
 Reuse SoX per-channel flows/OpenMP. Do not create a nested thread pool inside each decoder/modulator. Each channel has independent history and counters; immutable coefficient banks can be shared. Input adapters can parallelize independent channels under the same existing threading setting, but may not oversubscribe an already parallel effect chain. Merge diagnostics in a deterministic channel order after a block/end, not with atomics in every recurrence.
