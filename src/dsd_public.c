@@ -18,6 +18,7 @@
  * all channels' SRCs see the same input counts and run in lock step; the
  * legacy dsdpcm path, with one decoder per channel, requires that.
  */
+#include "sox_i.h"
 #include "dsd_decode.h"
 #include "dsd_packed.h"
 #include "rate_internal.h"
@@ -90,14 +91,14 @@ void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
     for (c = 0; c < ctx->cfg.channels; ++c)
       lsx_rate_f64_destroy(ctx->src[c]);
   lsx_dsd_reconstruction_destroy(ctx->front);
-  free(ctx->src);
-  free(ctx->queue);
-  free(ctx->tmp);
-  free(ctx->qhead);
-  free(ctx->qlen);
-  free(ctx->trim);
-  free(ctx->intermediate);
-  free(ctx);
+  lsx_dsd_free(ctx->src);
+  lsx_dsd_free(ctx->queue);
+  lsx_dsd_free(ctx->tmp);
+  lsx_dsd_free(ctx->qhead);
+  lsx_dsd_free(ctx->qlen);
+  lsx_dsd_free(ctx->trim);
+  lsx_dsd_free(ctx->intermediate);
+  lsx_dsd_free(ctx);
 }
 
 sox_dsd_status_t sox_dsd_decoder_create(
@@ -137,18 +138,18 @@ sox_dsd_status_t sox_dsd_decoder_create(
       .475 * fmin((double)profile->intermediate_hz,
                   (double)resolved.output_hz) + 1e-9 < profile->pass_hz)
     return SOX_DSD_UNSUPPORTED;
-  ctx = calloc(1, sizeof(*ctx));
+  ctx = lsx_dsd_calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->cfg = resolved;
   ctx->intermediate_hz = profile->intermediate_hz;
   ctx->pass_hz = lsx_dsd_effective_bandwidth(profile->pass_hz,
       profile->intermediate_hz, resolved.output_hz);
   ctx->gain = resolved.level == SOX_DSD_LEVEL_SACD ? 2. : 1.;
-  ctx->src = calloc(resolved.channels, sizeof(*ctx->src));
-  ctx->intermediate = calloc(resolved.channels, sizeof(double));
-  ctx->qhead = calloc(resolved.channels, sizeof(unsigned));
-  ctx->qlen = calloc(resolved.channels, sizeof(unsigned));
-  ctx->trim = calloc(resolved.channels, sizeof(uint64_t));
+  ctx->src = lsx_dsd_calloc(resolved.channels, sizeof(*ctx->src));
+  ctx->intermediate = lsx_dsd_calloc(resolved.channels, sizeof(double));
+  ctx->qhead = lsx_dsd_calloc(resolved.channels, sizeof(unsigned));
+  ctx->qlen = lsx_dsd_calloc(resolved.channels, sizeof(unsigned));
+  ctx->trim = lsx_dsd_calloc(resolved.channels, sizeof(uint64_t));
   if (!ctx->src || !ctx->intermediate || !ctx->qhead || !ctx->qlen || !ctx->trim)
     goto fail;
   st=lsx_dsd_reconstruction_create_kernel(resolved.native_hz,
@@ -188,8 +189,8 @@ sox_dsd_status_t sox_dsd_decoder_create(
   }
   ctx->native_limit = lsx_dsd_reconstruction_real_frame_limit(ctx->front);
   ctx->qcap = DSD_QUEUE;
-  ctx->queue = calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
-  ctx->tmp = calloc(ctx->qcap, sizeof(double));
+  ctx->queue = lsx_dsd_calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
+  ctx->tmp = lsx_dsd_calloc(ctx->qcap, sizeof(double));
   if (!ctx->queue || !ctx->tmp) goto fail;
   *out = ctx;
   return SOX_DSD_OK;

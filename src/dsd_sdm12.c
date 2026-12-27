@@ -1,3 +1,4 @@
+#include "sox_i.h"
 /* Stream ownership, block alignment and CPU allocation; no search changes. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -94,10 +95,10 @@ int lsx_sdm12_stream_create(unsigned controller,unsigned workers,unsigned channe
   *out=NULL;
   if (controller>=sizeof(frozen_configs)/sizeof(*frozen_configs) || workers>3 ||
       !channels || channel>=channels || (scalar!=0 && scalar!=1)) return BEAM_ARGUMENT;
-  p=calloc(1,sizeof(*p)); if (!p) return BEAM_STATE;
+  p=lsx_dsd_calloc(1,sizeof(*p)); if (!p) return BEAM_STATE;
   p->config=&frozen_configs[controller];p->scalar=scalar;p->requested=workers;
   rc=beam12_init(&p->state);
-  if (rc) {free(p);return rc;}
+  if (rc) {lsx_dsd_free(p);return rc;}
 #ifdef BEAM12_X86_BACKENDS
   if (strstr(beam12_speculative_backend(),"speculative")) allocate_cores(p,channel,channels);
   else p->allocation_reason="AVX-512 speculative backend unavailable";
@@ -106,7 +107,7 @@ int lsx_sdm12_stream_create(unsigned controller,unsigned workers,unsigned channe
 #endif
   *out=p;return BEAM_OK;
 }
-void lsx_sdm12_stream_destroy(lsx_sdm12_stream *p) {free(p);}
+void lsx_sdm12_stream_destroy(lsx_sdm12_stream *p) {lsx_dsd_free(p);}
 /* Opt in only after both native stereo streams have been created with
  * their original serial allocation. The disjoint pair is an alternate
  * call-scoped allocation; a refused team still uses the original masks.
@@ -165,7 +166,7 @@ int lsx_sdm12_stream_checkpoint_safe(const lsx_sdm12_stream *p)
 int lsx_sdm12_stream_save(const lsx_sdm12_stream *p, lsx_sdm12_stream **backup)
 {
     if (!backup || !lsx_sdm12_stream_checkpoint_safe(p)) return 0;
-    if (!*backup && !(*backup=malloc(sizeof(**backup)))) return 0;
+    if (!*backup && !(*backup=lsx_dsd_malloc(sizeof(**backup)))) return 0;
     memcpy(*backup,p,sizeof(*p));
     return 1;
 }

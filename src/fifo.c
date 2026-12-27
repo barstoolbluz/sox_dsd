@@ -63,7 +63,10 @@ int lsx_fifo_reserve_checked(fifo_t *f,size_t n,void **out)
   *out=NULL;
   if (!f->item_size || n>SIZE_MAX/f->item_size) return 0;
   bytes=n*f->item_size;
-  if (f->begin==f->end) lsx_fifo_clear(f);
+  if (f->begin==f->end) {
+    size_t old=f->allocation;
+    lsx_fifo_clear(f);lsx_dsd_memory_release(old);
+  }
   for (;;) {
     if (bytes>SIZE_MAX-f->end) return 0;
     if (f->end+bytes<=f->allocation) {
@@ -81,8 +84,10 @@ int lsx_fifo_reserve_checked(fifo_t *f,size_t n,void **out)
       if (cap>SIZE_MAX/2) return 0;
       cap*=2;
     }
+    if (!lsx_dsd_memory_claim(cap)) return 0;
     fresh=realloc(f->data,cap);
-    if (!fresh) return 0;
+    if (!fresh) {lsx_dsd_memory_release(cap);return 0;}
+    lsx_dsd_memory_release(f->allocation);
     f->data=fresh;f->allocation=cap;
   }
 }

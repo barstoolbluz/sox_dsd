@@ -217,9 +217,9 @@ void init_fft_cache(void)
 void clear_fft_cache(void)
 {
   fft_cache_lock_clear();
-  free(lsx_fft_br);
-  free(lsx_fft_sc);
-  free(lsx_fft_sc_f);
+  lsx_dsd_free(lsx_fft_br);
+  lsx_dsd_free(lsx_fft_sc);
+  lsx_dsd_free(lsx_fft_sc_f);
   lsx_fft_sc = NULL;
   lsx_fft_sc_f = NULL;
   lsx_fft_br = NULL;
@@ -236,22 +236,18 @@ static int update_fft_cache(size_t len, int checked)
     ccrw2_become_writer(fft_cache_ccrw);
     if (len > fft_len) {
       size_t old_n = fft_len;
-      if (checked) {
-        unsigned *br = realloc(lsx_fft_br, dft_br_len(len)*sizeof(*br));
+      {
+        unsigned *br = lsx_dsd_realloc(lsx_fft_br, dft_br_len(len)*sizeof(*br));
         double *sc;
         float *sc_f;
         if (!br) goto refused;
         lsx_fft_br=br;
-        sc=realloc(lsx_fft_sc, dft_sc_len(len)*sizeof(*sc));
+        sc=lsx_dsd_realloc(lsx_fft_sc, dft_sc_len(len)*sizeof(*sc));
         if (!sc) goto refused;
         lsx_fft_sc=sc;
-        sc_f=realloc(lsx_fft_sc_f, dft_sc_len(len)*sizeof(*sc_f));
+        sc_f=lsx_dsd_realloc(lsx_fft_sc_f, dft_sc_len(len)*sizeof(*sc_f));
         if (!sc_f) goto refused;
         lsx_fft_sc_f=sc_f;
-      } else {
-        lsx_revalloc(lsx_fft_br, dft_br_len(len));
-        lsx_revalloc(lsx_fft_sc, dft_sc_len(len));
-        lsx_revalloc(lsx_fft_sc_f, dft_sc_len(len));
       }
       fft_len = len;
       if (!old_n)
@@ -266,6 +262,7 @@ refused:
   /* A successful realloc preserves the old table prefix. Keep the old
    * published length until all three arrays can serve the new transform. */
   ccrw2_cease_writing(fft_cache_ccrw);
+  if (!checked) {lsx_fail("out of memory");exit(2);}
   return -1;
 }
 
@@ -464,7 +461,7 @@ static double * make_lpf(int num_taps, double Fc, double beta, double rho,
 
   if (checked) {
     if (num_taps<=0 || (size_t)num_taps>SIZE_MAX/sizeof(*h)) return NULL;
-    h=calloc((size_t)num_taps,sizeof(*h));
+    h=lsx_dsd_calloc((size_t)num_taps,sizeof(*h));
     if (!h) return NULL;
   } else lsx_vcalloc(h, num_taps);
 

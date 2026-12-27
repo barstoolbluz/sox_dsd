@@ -16,6 +16,7 @@
  * and after the last centered sample, for a following resampler.
  * Rounding mode is inherited.  No modification to the caller FP environment.
  */
+#include "sox_i.h"
 #include "dsd_decode.h"
 #include "dsd_packed.h"
 #include "dsd_coeffs.h"
@@ -95,7 +96,7 @@ static double *allocate_aligned(size_t bytes, void **raw)
   uintptr_t start, aligned;
   void *allocation;
   if (bytes > SIZE_MAX - (LSX_DSD_ALIGN - 1)) return NULL;
-  allocation = calloc(1, bytes + LSX_DSD_ALIGN - 1);
+  allocation = lsx_dsd_calloc(1, bytes + LSX_DSD_ALIGN - 1);
   if (!allocation) return NULL;
   start = (uintptr_t)allocation;
   aligned = (start + LSX_DSD_ALIGN - 1) & ~(uintptr_t)(LSX_DSD_ALIGN - 1);
@@ -162,7 +163,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
   if (ctx_bytes / sizeof(uint64_t) != channels ||
       ctx_bytes > SIZE_MAX - sizeof(*ctx)) return SOX_DSD_BAD_ARGUMENT;
   ctx_bytes += sizeof(*ctx);
-  ctx = calloc(1, ctx_bytes);
+  ctx = lsx_dsd_calloc(1, ctx_bytes);
   if (!ctx) return SOX_DSD_NUMERIC_ERROR; /* allocation failure */
   ctx->info.native_hz = rate;
   ctx->info.intermediate_hz = desc->intermediate_hz;
@@ -197,8 +198,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
   ctx->info.discard_frames = G / ctx->info.factor;
   for (j = 0; j < depth; ++j)
     ctx->info.phases[j] = (unsigned)((G >> j) & 1u);
-  ctx->stages = calloc((size_t)channels * depth, sizeof(*ctx->stages));
-  ctx->frame = calloc(channels, sizeof(*ctx->frame));
+  ctx->stages = lsx_dsd_calloc((size_t)channels * depth, sizeof(*ctx->stages));
+  ctx->frame = lsx_dsd_calloc(channels, sizeof(*ctx->frame));
   ctx->histories = allocate_aligned(elements * sizeof(double), &ctx->histories_raw);
   if (!ctx->stages || !ctx->frame || !ctx->histories) goto no_memory;
   /* Edge continuation storage: 50 ms of decisions per channel (rate is an
@@ -217,12 +218,12 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
       !add_array_bytes(&total, channels, 1, sizeof(uint64_t), SIZE_MAX) ||
       !edge_array_bytes(channels, ctx->hist_bits, 0, ctx->tail_len,
           ctx->warm_len, SIZE_MAX, &total)) goto invalid_size;
-  ctx->hist = calloc((size_t)channels * ctx->hist_words, sizeof(uint64_t));
-  ctx->lin = calloc(ctx->hist_words, sizeof(uint64_t));
-  ctx->acc = calloc(channels, sizeof(uint64_t));
-  ctx->tail = calloc((size_t)channels * (size_t)ctx->tail_len, sizeof(double));
-  ctx->head = calloc((size_t)ctx->warm_len, sizeof(double));
-  ctx->work = calloc(lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits,
+  ctx->hist = lsx_dsd_calloc((size_t)channels * ctx->hist_words, sizeof(uint64_t));
+  ctx->lin = lsx_dsd_calloc(ctx->hist_words, sizeof(uint64_t));
+  ctx->acc = lsx_dsd_calloc(channels, sizeof(uint64_t));
+  ctx->tail = lsx_dsd_calloc((size_t)channels * (size_t)ctx->tail_len, sizeof(double));
+  ctx->head = lsx_dsd_calloc((size_t)ctx->warm_len, sizeof(double));
+  ctx->work = lsx_dsd_calloc(lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits,
       (size_t)(ctx->tail_len > ctx->warm_len ? ctx->tail_len : ctx->warm_len)),
       sizeof(double));
   if (!ctx->hist || !ctx->lin || !ctx->acc || !ctx->tail ||
@@ -290,16 +291,16 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
       new_bytes > SIZE_MAX - ctx->info.allocated_bytes)
     return SOX_DSD_BAD_ARGUMENT;
   peak = ctx->info.allocated_bytes + new_bytes;
-  if (pre_len) pre = calloc((size_t)ch * (size_t)pre_len, sizeof(double));
-  tail = calloc((size_t)ch * (size_t)tail_len, sizeof(double));
-  head = calloc((size_t)head_len, sizeof(double));
-  work = calloc(lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits, (size_t)nout),
+  if (pre_len) pre = lsx_dsd_calloc((size_t)ch * (size_t)pre_len, sizeof(double));
+  tail = lsx_dsd_calloc((size_t)ch * (size_t)tail_len, sizeof(double));
+  head = lsx_dsd_calloc((size_t)head_len, sizeof(double));
+  work = lsx_dsd_calloc(lsx_dsd_edge_work_doubles((size_t)ctx->hist_bits, (size_t)nout),
                 sizeof(double));
   if ((pre_len && !pre) || !tail || !head || !work) {
-    free(pre); free(tail); free(head); free(work);
+    lsx_dsd_free(pre); lsx_dsd_free(tail); lsx_dsd_free(head); lsx_dsd_free(work);
     return SOX_DSD_NUMERIC_ERROR;
   }
-  free(ctx->pre); free(ctx->tail); free(ctx->head); free(ctx->work);
+  lsx_dsd_free(ctx->pre); lsx_dsd_free(ctx->tail); lsx_dsd_free(ctx->head); lsx_dsd_free(ctx->work);
   ctx->pre = pre;
   ctx->tail = tail;
   ctx->head = head;
@@ -1128,15 +1129,15 @@ sox_dsd_status_t lsx_dsd_reconstruction_info_get(
 void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *ctx)
 {
   if (!ctx) return;
-  free(ctx->histories_raw);
-  free(ctx->hist);
-  free(ctx->lin);
-  free(ctx->acc);
-  free(ctx->tail);
-  free(ctx->head);
-  free(ctx->pre);
-  free(ctx->work);
-  free(ctx->stages);
-  free(ctx->frame);
-  free(ctx);
+  lsx_dsd_free(ctx->histories_raw);
+  lsx_dsd_free(ctx->hist);
+  lsx_dsd_free(ctx->lin);
+  lsx_dsd_free(ctx->acc);
+  lsx_dsd_free(ctx->tail);
+  lsx_dsd_free(ctx->head);
+  lsx_dsd_free(ctx->pre);
+  lsx_dsd_free(ctx->work);
+  lsx_dsd_free(ctx->stages);
+  lsx_dsd_free(ctx->frame);
+  lsx_dsd_free(ctx);
 }

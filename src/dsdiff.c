@@ -35,6 +35,7 @@ struct dsdiff {
 	int write_error;
 	unsigned access_mode; /* 0 pristine, 1 expanded, 2 packed */
 	uint8_t *packed_buf; /* allocated lazily, borrowed until next packed call */
+  uint64_t memory_file_bytes;
 };
 
 #define ID(a, b, c, d) ((a) << 24 | (b) << 16 | (c) << 8 | (d))
@@ -234,7 +235,7 @@ static int dff_startread(sox_format_t *ft)
                 return SOX_EFMT;
             }
 			dff->data_size = chunk_size;
-			dff->buf = lsx_malloc(channels);
+			dff->buf = lsx_dsd_malloc(channels);
 			if (!dff->buf)
 				return SOX_ENOMEM;
 			dff->bit_pos = 0;
@@ -404,7 +405,7 @@ sox_dsd_status_t lsx_dff_read_packed(sox_format_t *ft, size_t requested,
     if (clusters > SIZE_MAX / nc) return SOX_DSD_BAD_ARGUMENT;
     bytes = clusters * nc;
     if (!dff->packed_buf) {
-      dff->packed_buf = lsx_malloc(LSX_DFF_PACKED_CLUSTERS * (size_t)nc);
+      dff->packed_buf = lsx_dsd_malloc(LSX_DFF_PACKED_CLUSTERS * (size_t)nc);
       if (!dff->packed_buf) return SOX_DSD_NUMERIC_ERROR;
     }
     if (lsx_read_b_buf(ft, dff->packed_buf, bytes) != bytes) {
@@ -459,8 +460,8 @@ static int dff_stopread(sox_format_t *ft)
 {
 	struct dsdiff *dff = ft->priv;
 
-	free(dff->buf);
-	free(dff->packed_buf);
+	lsx_dsd_free(dff->buf);
+	lsx_dsd_free(dff->packed_buf);
 
 	return SOX_SUCCESS;
 }
@@ -601,15 +602,15 @@ static int dff_startwrite(sox_format_t *ft)
 	dff->write_error = SOX_SUCCESS;
 	if (lsx_dsd_output_reserve(ft,lsx_dsd_dff_header_bytes(
 	    ft->signal.channels,dff->metadata.layout &&
-	        dff->metadata.layout->lsco_present)))
+	        dff->metadata.layout->lsco_present),&dff->memory_file_bytes))
 		return SOX_EOF;
-	dff->buf = lsx_calloc(ft->signal.channels, 1);
+	dff->buf = lsx_dsd_calloc(ft->signal.channels, 1);
 	if (!dff->buf)
 		return SOX_ENOMEM;
 
 	err = dff_writeheader(ft, sox_false);
 	if (err) {
-		free(dff->buf);
+		lsx_dsd_free(dff->buf);
 		dff->buf = NULL;
 	}
 	return err;
@@ -650,7 +651,7 @@ static int dff_check_write_extent(sox_format_t *ft, size_t frames)
           ((uint64_t)frames%8+dff->bit_pos+7)/8;
       uint64_t bytes=n*ft->signal.channels;
       uint64_t pad=(dff->data_size+bytes)&1u;
-      if (lsx_dsd_output_reserve(ft,bytes+pad))
+      if (lsx_dsd_output_reserve(ft,bytes+pad,&dff->memory_file_bytes))
         return dff->write_error=SOX_EOF;
       return SOX_SUCCESS;
     }
@@ -777,7 +778,7 @@ static int dff_stopwrite(sox_format_t *ft)
 		err = dff_write_buf(ft);
 	}
 
-	free(dff->buf);
+	lsx_dsd_free(dff->buf);
 	dff->buf = NULL;
 
 	if (err)
@@ -932,7 +933,7 @@ static int wsd_startread(sox_format_t *ft)
 			return SOX_EOF;
 	}
 
-	dff->buf = lsx_malloc(ch_n);
+	dff->buf = lsx_dsd_malloc(ch_n);
 	if (!dff->buf)
 		return SOX_ENOMEM;
 

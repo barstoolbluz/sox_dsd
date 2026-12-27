@@ -1,3 +1,4 @@
+#include "sox_i.h"
 /* Bounded stream adapter and baseline-only runtime dispatch. The immutable
  * planners own the search; this file owns input/output lifetime and CPU use. */
 #ifndef _GNU_SOURCE
@@ -126,7 +127,7 @@ int lsx_sdm7_stream_create(unsigned workers,unsigned channel,unsigned channels,l
         else return LSX_SDM7_ARGUMENT;
         if (!(mask&(1u<<tier))) return LSX_SDM7_ARGUMENT;
     }
-    p=calloc(1,sizeof(*p)); if (!p) return LSX_SDM7_RESOURCE;
+    p=lsx_dsd_calloc(1,sizeof(*p)); if (!p) return LSX_SDM7_RESOURCE;
     p->tier=tier;p->requested=workers;
 #ifdef SDM7_X86_WORKERS
     if (tier==T_AVX512) allocate(p,channel,channels);
@@ -139,7 +140,7 @@ void lsx_sdm7_stream_destroy(lsx_sdm7_stream *p)
 #ifdef SDM7_X86_WORKERS
     destroy_pool(p);
 #endif
-    free(p);
+    lsx_dsd_free(p);
 }
 void lsx_sdm7_stream_handoff(lsx_sdm7_stream *next,lsx_sdm7_stream *previous)
 {
@@ -183,7 +184,7 @@ int lsx_sdm7_stream_checkpoint_safe(const lsx_sdm7_stream *p)
 int lsx_sdm7_stream_save(const lsx_sdm7_stream *p, lsx_sdm7_stream **backup)
 {
     if (!backup || !lsx_sdm7_stream_checkpoint_safe(p)) return 0;
-    if (!*backup && !(*backup=malloc(sizeof(**backup)))) return 0;
+    if (!*backup && !(*backup=lsx_dsd_malloc(sizeof(**backup)))) return 0;
     memcpy(*backup,p,sizeof(*p));
     return 1;
 }

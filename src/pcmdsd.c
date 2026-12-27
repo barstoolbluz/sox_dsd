@@ -293,7 +293,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
     if (!isfinite(bounds[i]) || bounds[i]<=0) return SOX_DSD_BAD_ARGUMENT;
   if (donor && (!paced || donor->profile!=profile || donor->input_hz!=source_hz ||
       donor->scale!=scale)) return SOX_DSD_BAD_ARGUMENT;
-  p=calloc(1,sizeof(*p));
+  p=lsx_dsd_calloc(1,sizeof(*p));
   if (!p) return SOX_DSD_NUMERIC_ERROR;
   p->profile=profile;
   p->input_hz=source_hz;
@@ -309,7 +309,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   p->report.coordinate=UINT_MAX;
   p->report.effective_pass_hz=source_hz==profile->working_hz?profile->pass_hz:
       fmin(profile->pass_hz,.475*fmin(source_hz,profile->working_hz));
-  p->ring=calloc(2*profile->taps,sizeof(*p->ring));
+  p->ring=lsx_dsd_calloc(2*profile->taps,sizeof(*p->ring));
   if (!p->ring) {lsx_pcmdsd_destroy(p);return SOX_DSD_NUMERIC_ERROR;}
   cfg.input_hz=source_hz;
   cfg.output_hz=profile->working_hz;
@@ -1076,7 +1076,7 @@ void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *b)
 {
   if (!b) return;
   lsx_rate_f64_checkpoint_destroy(b->source);
-  lsx_rate_f64_checkpoint_destroy(b->interpolator);free(b);
+  lsx_rate_f64_checkpoint_destroy(b->interpolator);lsx_dsd_free(b);
 }
 int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
     const lsx_pcmdsd_fast_checkpoint *previous,size_t byte_limit)
@@ -1091,7 +1091,7 @@ int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
   c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,previous?previous->interpolator:NULL);
   if (n>byte_limit || a>byte_limit-n || c>byte_limit-n-a) return 0;
   if (!b) {
-    b=calloc(1,n);if (!b) return 0;
+    b=lsx_dsd_calloc(1,n);if (!b) return 0;
     b->owner=p;*out=b;
   }
   b->valid=0;
@@ -1203,7 +1203,7 @@ void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *
   if (!b) return;
   lsx_rate_f64_checkpoint_destroy(b->source);
   lsx_rate_f64_checkpoint_destroy(b->interpolator);
-  lsx_sdm7_stream_destroy(b->sdm7);lsx_sdm12_stream_destroy(b->sdm12);free(b);
+  lsx_sdm7_stream_destroy(b->sdm7);lsx_sdm12_stream_destroy(b->sdm12);lsx_dsd_free(b);
 }
 int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint **out,size_t byte_limit)
 {
@@ -1217,7 +1217,7 @@ int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpo
   a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,NULL);
   c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,NULL);
   if (n>byte_limit || k>byte_limit-n || a>byte_limit-n-k || c>byte_limit-n-k-a) return 0;
-  if (!b) {b=calloc(1,n);if (!b) return 0;b->owner=p;*out=b;}
+  if (!b) {b=lsx_dsd_calloc(1,n);if (!b) return 0;b->owner=p;*out=b;}
   b->valid=0;
   if (!lsx_rate_f64_save(p->source,&b->source) ||
       !lsx_rate_f64_save(p->interpolator,&b->interpolator) ||
@@ -1253,7 +1253,7 @@ void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
   lsx_rate_f64_destroy(p->interpolator);
   lsx_sdm12_stream_destroy(p->sdm12);
   lsx_sdm7_stream_destroy(p->sdm7);
-  free(p->ring);free(p);
+  lsx_dsd_free(p->ring);lsx_dsd_free(p);
 }
 
 /* A 24-hour source duration bounds the non-exact legacy SRC clock's
@@ -1406,7 +1406,7 @@ static int scan_flow(sox_effect_t *e,const sox_sample_t *in,size_t count)
     lsx_fail("pcmdsd: headroom input spool extent exceeds signed file offsets");
     return LSX_EFF_FATAL;
   }
-  if (lsx_dsd_spool_reserve(p->scan_file,(uint64_t)count*sizeof(*in)))
+  if (lsx_dsd_spool_reserve(p->scan_file,(uint64_t)count*sizeof(*in),&p->memory_file_bytes))
     return LSX_EFF_FATAL;
   if (count && fwrite(in,sizeof(*in),count,p->scan_file)!=count) {
     lsx_fail("pcmdsd: cannot spool headroom input: %s",strerror(errno));
@@ -1622,7 +1622,7 @@ static int replay_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
       {
         FILE *file=p->scan_file;
         p->scan_file=NULL;
-        if (lsx_close_tmpfile_checked(file)!=0) {
+        if (lsx_dsd_spool_close(file,&p->memory_file_bytes)!=0) {
           lsx_fail("pcmdsd: cannot close headroom input spool: %s",strerror(errno));
           return LSX_EFF_FATAL;
         }
@@ -1697,7 +1697,7 @@ int lsx_pcmdsd_stop(sox_effect_t *e)
     lsx_pcmdsd_warn_sdm10(p->encoder);
     lsx_pcmdsd_destroy(p->encoder);p->encoder=NULL;
   }
-  if (p->scan_file) {lsx_close_tmpfile(p->scan_file);p->scan_file=NULL;}
+  if (p->scan_file) {lsx_dsd_spool_close(p->scan_file,&p->memory_file_bytes);p->scan_file=NULL;}
   if (r.clipped_native_samples)
     lsx_warn("clipped %" PRIu64 " interpolated samples on channel %u at %.3g native input ceiling; use --headroom DB or --auto-headroom to avoid clipping",
         r.clipped_native_samples,(unsigned)e->flow+1,

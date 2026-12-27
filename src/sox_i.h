@@ -68,7 +68,17 @@ FILE * lsx_tmpfile(void);
 void   lsx_close_tmpfile(FILE *);
 int    lsx_close_tmpfile_checked(FILE *);
 /* Reserve the next sequential DSD spool write before admitting its input. */
-int    lsx_dsd_spool_reserve(FILE *, uint64_t bytes);
+int    lsx_dsd_spool_reserve(FILE *, uint64_t bytes,uint64_t *charged);
+int    lsx_dsd_spool_close(FILE *,uint64_t *charged);
+void lsx_dsd_memory_begin(void);
+int lsx_dsd_memory_check(uint64_t);
+int lsx_dsd_memory_claim(uint64_t);
+void lsx_dsd_memory_release(uint64_t);
+uint64_t lsx_dsd_memory_used(void);
+void *lsx_dsd_malloc(size_t);
+void *lsx_dsd_calloc(size_t,size_t);
+void *lsx_dsd_realloc(void *,size_t);
+void lsx_dsd_free(void *);
 int    lsx_dsd_spool_check_extent(FILE *, uint64_t bytes);
 int    lsx_dsd_job_disk_check_files(FILE *spool, uint64_t spool_bytes,
     unsigned spool_files, const char *output, uint64_t output_bytes);
@@ -82,7 +92,7 @@ typedef struct {
 } lsx_dsd_output_target;
 void lsx_dsd_output_target_capture(lsx_dsd_output_target *,const sox_format_t *);
 void lsx_dsd_output_target_release(lsx_dsd_output_target *,int failed);
-int    lsx_dsd_output_reserve(sox_format_t *, uint64_t bytes);
+int    lsx_dsd_output_reserve(sox_format_t *, uint64_t bytes,uint64_t *charged);
 
 void lsx_debug_more_impl(char const * fmt, ...) LSX_PRINTF12;
 void lsx_debug_most_impl(char const * fmt, ...) LSX_PRINTF12;

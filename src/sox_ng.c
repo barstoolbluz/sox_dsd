@@ -5057,8 +5057,8 @@ static int dsd_run_native_encode(void)
     }
   }
   max_factors=plan->step_count+1;
-  factors=calloc(max_factors,sizeof(*factors));
-  input=malloc(bytes);converted=malloc(bytes);bits=malloc(bit_bytes);
+  factors=lsx_dsd_calloc(max_factors,sizeof(*factors));
+  input=lsx_dsd_malloc(bytes);converted=lsx_dsd_malloc(bytes);bits=lsx_dsd_malloc(bit_bytes);
   if (!factors || !input || !converted || !bits) {
     lsx_fail("native PCM-to-DSD: bounded input/output allocation failed");
     goto done;
@@ -5404,7 +5404,7 @@ done:
   if (spool.file)(void)lsx_dsd_f64_spool_close(&spool);
   lsx_dsd_f64_destroy(&pcm);
   sox_dsd_layout_free(layout);
-  free(factors);free(input);free(converted);free(bits);
+  lsx_dsd_free(factors);lsx_dsd_free(input);lsx_dsd_free(converted);lsx_dsd_free(bits);
   return rc;
 }
 
@@ -5479,7 +5479,7 @@ static int dsd_run_native_transcode(void)
   }
   for (i=0;i<channels;i++)map[i]=(unsigned)i;
   max_factors=plan->step_count+1;
-  factors=calloc(max_factors,sizeof(*factors));
+  factors=lsx_dsd_calloc(max_factors,sizeof(*factors));
   if (!factors) {lsx_fail("native DSD transcode: gain allocation failed");goto cleanup;}
   factors[factor_count++]=plan->inputs[0].volume;
   for (i=0;i<plan->step_count;i++) {
@@ -5619,10 +5619,10 @@ static int dsd_run_native_transcode(void)
   sox_dsd_packed_block_init(&packed);
   if (!use_packed) {
     if (native_capacity>SIZE_MAX/channels/sizeof(*expanded))goto cleanup;
-    expanded=malloc(native_capacity*channels*sizeof(*expanded));
+    expanded=lsx_dsd_malloc(native_capacity*channels*sizeof(*expanded));
   }
   if (bit_capacity>SIZE_MAX/channels/sizeof(*bits))goto cleanup;
-  bits=malloc(bit_capacity*channels*sizeof(*bits));
+  bits=lsx_dsd_malloc(bit_capacity*channels*sizeof(*bits));
   if ((!use_packed && !expanded) || !bits) {
     lsx_fail("native DSD transcode: bounded stream allocation failed");goto cleanup;
   }
@@ -5852,7 +5852,7 @@ cleanup:
   lsx_dsd_f64_transcode_destroy(&pipeline);
   if (spool.file)(void)lsx_dsd_f64_spool_close(&spool);
   sox_dsd_layout_free(layout);
-  free(factors);free(expanded);free(bits);
+  lsx_dsd_free(factors);lsx_dsd_free(expanded);lsx_dsd_free(bits);
   return rc;
 }
 
@@ -7846,6 +7846,18 @@ int main(int argc, char **argv)
     exit(1);
   }
 
+  if (!dsd_plan_only) {
+    for (i=0;i<file_count;++i) {
+      const char *type=files[i]->filetype;
+      if (!type) type=lsx_find_file_extension(files[i]->filename);
+      if (type && (!strcasecmp(type,"dsf") || !strcasecmp(type,"dff") ||
+          !strcasecmp(type,"wsd"))) {
+        lsx_dsd_memory_begin();
+        break;
+      }
+    }
+  }
+
   /* File-option failures are reported before input acquisition. The report
    * destination and parsed filenames are available after the input guard. */
   if (precision_requested==LSX_PRECISION_64 && dsd_report_path && !dsd_plan_only)
@@ -7924,6 +7936,9 @@ int main(int argc, char **argv)
       files[j]->ft=lsx_pcm_f64_wav_open_read(f->filename,&f->signal);
     else
       files[j]->ft = sox_open_read(f->filename, &f->signal, &f->encoding, f->filetype);
+    if (!dsd_plan_only && files[j]->ft &&
+        files[j]->ft->encoding.encoding==SOX_ENCODING_DSD)
+      lsx_dsd_memory_begin();
     if (!files[j]->ft)
       /* sox_open_read() will call lsx_warn for most errors.
        * Rely on that printing something. */

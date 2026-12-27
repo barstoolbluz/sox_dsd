@@ -50,7 +50,7 @@ pcm_f64_status lsx_dsd_f64_init(lsx_dsd_f64_stream *s,
   }
   /* Every source gain stays in order; no factor multiplication/fusion. */
   if (n) {
-    s->gains=malloc(n*sizeof(double));
+    s->gains=lsx_dsd_malloc(n*sizeof(double));
     if (!s->gains) return PCM_F64_IO;
     s->gain_count=n;
     for (k=0;k<n;k++) {
@@ -150,7 +150,7 @@ pcm_f64_progress lsx_dsd_f64_finish(lsx_dsd_f64_stream *s,
 void lsx_dsd_f64_destroy(lsx_dsd_f64_stream *s)
 {
   if (!s) return;
-  free(s->gains);
+  lsx_dsd_free(s->gains);
   memset(s,0,sizeof(*s));
 }
 
@@ -190,7 +190,7 @@ pcm_f64_status lsx_dsd_f64_spool_append(lsx_dsd_f64_spool *s,
     if (pcm_f64_classify(words+i,&cls)!=PCM_F64_OK ||
         cls!=PCM_F64_WORD_FINITE)return spool_latch(s,PCM_F64_NUMERIC);
   }
-  if (lsx_dsd_spool_reserve(s->file,(uint64_t)count*sizeof(double)))
+  if (lsx_dsd_spool_reserve(s->file,(uint64_t)count*sizeof(double),&s->memory_file_bytes))
     return spool_latch(s,PCM_F64_IO);
   if (count && fwrite(words,sizeof(double),count,s->file)!=count)
     return spool_latch(s,PCM_F64_IO);
@@ -243,7 +243,7 @@ pcm_f64_status lsx_dsd_f64_spool_close(lsx_dsd_f64_spool *s)
   pcm_f64_status status;
   if (!s)return PCM_F64_ARGUMENT;
   status=s->error;
-  if (s->file && lsx_close_tmpfile_checked(s->file)!=0 && status==PCM_F64_OK)
+  if (s->file && lsx_dsd_spool_close(s->file,&s->memory_file_bytes)!=0 && status==PCM_F64_OK)
     status=PCM_F64_IO;
   memset(s,0,sizeof(*s));
   return status;
@@ -266,8 +266,8 @@ sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *e,
     return SOX_DSD_BAD_ARGUMENT;
   memset(e,0,sizeof(*e));
   e->channels=channels;e->native_hz=native_hz;e->source_hz=source_hz;
-  e->planar=malloc((size_t)channels*LSX_DSD_F64_ENCODE_INPUT*sizeof(double));
-  e->bits=malloc((size_t)channels*LSX_DSD_F64_ENCODE_OUTPUT*sizeof(sox_sample_t));
+  e->planar=lsx_dsd_malloc((size_t)channels*LSX_DSD_F64_ENCODE_INPUT*sizeof(double));
+  e->bits=lsx_dsd_malloc((size_t)channels*LSX_DSD_F64_ENCODE_OUTPUT*sizeof(sox_sample_t));
   if (!e->planar || !e->bits) goto failure;
   for (i=0;i<channels;i++) {
     sox_dsd_status_t rc=lsx_pcmdsd_create_profile_paced_sibling(source_hz,profile,
@@ -332,7 +332,7 @@ struct lsx_dsd_f64_predictive {
   int pair;
 };
 static void predictive_destroy(struct lsx_dsd_f64_predictive *p)
-{if (p) {lsx_pcmdsd_predictive_checkpoint_destroy(p->before);free(p);}}
+{if (p) {lsx_pcmdsd_predictive_checkpoint_destroy(p->before);lsx_dsd_free(p);}}
 /* One startup/resource authority for the two qualification arrangements.
  * Actual team and worker admission still happens before each DSP step. */
 static int frontend_mask(cpu_set_t *allowed,unsigned minimum,unsigned maximum)
@@ -449,10 +449,10 @@ static int start_predictive(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
   const lsx_pcmdsd_profile *a,*b;
   a=lsx_pcmdsd_profile_of(e->channel[0]);b=lsx_pcmdsd_profile_of(e->channel[1]);
   if (!a || a!=b || a->native_hz!=2822400u || (!a->sdm7 && !a->sdm12)) return 0;
-  p=calloc(1,sizeof(*p));if (!p) return 0;
+  p=lsx_dsd_calloc(1,sizeof(*p));if (!p) return 0;
   p->allowed=*allowed;
   if (a->sdm12) p->pair=lsx_pcmdsd_prepare_sdm12_pair(e->channel[0],e->channel[1]);
-  if (!lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1])) {free(p);return 0;}
+  if (!lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1])) {lsx_dsd_free(p);return 0;}
   e->predictive=p;return 1;
 }
 #endif
@@ -622,7 +622,7 @@ static void fast_batch_destroy(struct lsx_dsd_f64_fast_batch *b)
   unsigned i;
   if (!b) return;
   for (i=0;i<FAST_BATCH_STEPS;++i) lsx_pcmdsd_fast_checkpoint_destroy(b->before[i]);
-  pthread_cond_destroy(&b->cond);pthread_mutex_destroy(&b->mutex);free(b);
+  pthread_cond_destroy(&b->cond);pthread_mutex_destroy(&b->mutex);lsx_dsd_free(b);
 }
 static int fast_thread_mask(const struct lsx_dsd_f64_fast_batch *b,cpu_set_t *mask)
 {
@@ -786,9 +786,9 @@ static int start_fast_batch(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
   struct lsx_dsd_f64_fast_batch *b;
   if (!lsx_pcmdsd_fast_batch_supported(e->channel[0]) ||
       !lsx_pcmdsd_fast_batch_supported(e->channel[1])) return 0;
-  b=calloc(1,sizeof(*b));if (!b) return 0;
-  if (pthread_mutex_init(&b->mutex,NULL)) {free(b);return 0;}
-  if (pthread_cond_init(&b->cond,NULL)) {pthread_mutex_destroy(&b->mutex);free(b);return 0;}
+  b=lsx_dsd_calloc(1,sizeof(*b));if (!b) return 0;
+  if (pthread_mutex_init(&b->mutex,NULL)) {lsx_dsd_free(b);return 0;}
+  if (pthread_cond_init(&b->cond,NULL)) {pthread_mutex_destroy(&b->mutex);lsx_dsd_free(b);return 0;}
   b->allowed=*allowed;e->fast_batch=b;return 1;
 }
 #endif
@@ -1048,7 +1048,7 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *e)
 #endif
   for (channel=0;channel<64;channel++)
     lsx_pcmdsd_destroy(e->channel[channel]);
-  free(e->planar);free(e->bits);
+  lsx_dsd_free(e->planar);lsx_dsd_free(e->bits);
   memset(e,0,sizeof(*e));
 }
 
@@ -1069,7 +1069,7 @@ void lsx_dsd_f64_transcode_destroy(lsx_dsd_f64_transcode *t)
   lsx_dsd_f64_decode_destroy(&t->decoder);
   lsx_dsd_f64_encode_destroy(&t->encoder);
   lsx_dsd_f64_destroy(&t->pcm);
-  free(t->decoded);free(t->fifo);
+  lsx_dsd_free(t->decoded);lsx_dsd_free(t->fifo);
   memset(t,0,sizeof(*t));
 }
 
@@ -1092,8 +1092,8 @@ sox_dsd_status_t lsx_dsd_f64_transcode_init_selected(lsx_dsd_f64_transcode *t,
   t->clip_error=clip_error;
   t->adapter_volume=gain_count?gains[0]:1.;
   if (!isfinite(t->adapter_volume)) return SOX_DSD_NUMERIC_ERROR;
-  t->decoded=malloc(fifo_capacity*options->channels*sizeof(double));
-  t->fifo=malloc(fifo_capacity*options->channels*sizeof(double));
+  t->decoded=lsx_dsd_malloc(fifo_capacity*options->channels*sizeof(double));
+  t->fifo=lsx_dsd_malloc(fifo_capacity*options->channels*sizeof(double));
   if (!t->decoded || !t->fifo) goto error;
   if (lsx_dsd_f64_decode_init(&t->decoder,options,known,native_frames)!=SOX_DSD_OK)
     goto error;

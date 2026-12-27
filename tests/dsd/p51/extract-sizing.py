@@ -20,7 +20,7 @@ s=s[:a]+'''    /* Dry design: Fn<0 executes the identical dimensional arithmetic
     f->num_taps=num_taps;f->dft_length=dft_length;
 '''+s[b:]
 # Replace stage array allocation with reset static storage; no rate_close used.
-a=s.index('  if (checked) {\n    p->stages=calloc')
+a=s.index('  if (checked) {\n    p->stages=lsx_dsd_calloc')
 b=s.index('  for (i = 0; i < p->num_stages; ++i)',a)
 s=s[:a]+'''  static stage_t dry_stages[20];
   if (p->num_stages<1 || p->num_stages>=20) return SOX_EINVAL;

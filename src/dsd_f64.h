@@ -50,6 +50,7 @@ typedef struct {
   uint64_t frames,read_frames;
   pcm_f64_status error;
   bool sealed;
+  uint64_t memory_file_bytes;
 } lsx_dsd_f64_spool;
 pcm_f64_status lsx_dsd_f64_spool_open(lsx_dsd_f64_spool *,uint32_t,unsigned);
 pcm_f64_status lsx_dsd_f64_spool_append(lsx_dsd_f64_spool *,const double *,size_t);

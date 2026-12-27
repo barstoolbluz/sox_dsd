@@ -187,6 +187,7 @@ typedef struct {
    * not spend the allowance a second time. Zero limit means exempt. */
   uint64_t scan_frames, replay_read, legacy_frame_limit;
   int scan_started, replay_eof, scan_failed;
+  uint64_t memory_file_bytes;
 } lsx_pcmdsd_private;
 int lsx_pcmdsd_start(sox_effect_t *);
 /* Test driver only: same wrapper, but explicit unqualified candidate create. */

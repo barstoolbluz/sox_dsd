@@ -20,11 +20,16 @@
 
 
 #include "sox_i.h"
+#include <stdatomic.h>
+#include <stddef.h>
+#include <inttypes.h>
 
 #if defined(__linux__)
   #include <fcntl.h>
   #include <sys/stat.h>
   #include <sys/statvfs.h>
+  #include <sys/vfs.h>
+  #include <linux/magic.h>
 #endif
 
 #ifdef HAVE_IO_H
@@ -190,6 +195,194 @@ void lsx_close_tmpfile(FILE *fp)
   (void)lsx_close_tmpfile_checked(fp);
 }
 
+/* The CLI owns one requested-byte budget. This ledger covers explicit
+ * allocations and memory-backed file reservations, not allocator internals
+ * or kernel charges. Library users retain the previous unlimited policy. */
+static atomic_flag dsd_mem_lock=ATOMIC_FLAG_INIT;
+static uint64_t dsd_mem_limit=UINT64_MAX,dsd_mem_used;
+static int dsd_mem_active;
+static void mem_lock(void) {while (atomic_flag_test_and_set(&dsd_mem_lock)) {}}
+static void mem_unlock(void) {atomic_flag_clear(&dsd_mem_lock);}
+
+static int mem_refuse(void)
+{
+  lsx_fail("DSD memory admission: requested byte budget exceeded");
+  errno=ENOMEM;
+  return 0;
+}
+
+#if defined(__linux__)
+/* Read the standard visible cgroup v2 hierarchy. A hidden or remapped
+ * hierarchy is not a topology proof. Never interpret a finite max with
+ * an unreadable current count as unlimited. */
+static void dsd_cgroup_limit(uint64_t *limit)
+{
+  char line[4096],path[4096],file[8192];
+  FILE *fp=fopen("/proc/self/cgroup","r");
+  if (!fp) return;
+  path[0]=0;
+  while (fgets(line,sizeof(line),fp))
+    if (!strncmp(line,"0::/",4)) {
+      size_t n=strcspn(line+3,"\n");
+      if (n<sizeof(path)) {memcpy(path,line+3,n);path[n]=0;}
+      break;
+    }
+  fclose(fp);
+  if (!path[0] || strstr(path,"/../") || strstr(path,"/./")) return;
+  for (;;) {
+    uint64_t max_bytes,used;
+    char value[64],extra;
+    snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.max",path);
+    fp=fopen(file,"r");
+    if (fp) {
+      int read=fscanf(fp,"%63s",value);
+      fclose(fp);
+      if (read!=1) {*limit=0;return;}
+      if (strcmp(value,"max")) {
+        if (sscanf(value,"%" SCNu64 "%c",&max_bytes,&extra)!=1) {*limit=0;return;}
+        snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.current",path);
+        fp=fopen(file,"r");
+        if (!fp) {*limit=0;return;}
+        read=fscanf(fp,"%" SCNu64,&used);
+        fclose(fp);
+        if (read!=1) {*limit=0;return;}
+        max_bytes=used>=max_bytes?0:max_bytes-used;
+        if (max_bytes<*limit) *limit=max_bytes;
+      }
+    }
+    if (!strcmp(path,"/") || !path[0]) break;
+    *strrchr(path,'/')=0;
+    if (!path[0]) strcpy(path,"/");
+  }
+}
+#endif
+
+void lsx_dsd_memory_begin(void)
+{
+  uint64_t limit=UINT64_C(32)*1024*1024*1024;
+#if defined(__linux__)
+  char line[256];
+  uint64_t kb;
+  FILE *fp=fopen("/proc/meminfo","r");
+  int found=0;
+  if (fp) {
+    while (fgets(line,sizeof(line),fp))
+      if (sscanf(line,"MemAvailable: %" SCNu64 " kB",&kb)==1) {
+        if (kb<limit/1024) limit=kb*1024;
+        found=1;break;
+      }
+    fclose(fp);
+  }
+  if (!found) limit=0;
+  dsd_cgroup_limit(&limit);
+#endif
+  mem_lock();
+  if (!dsd_mem_active) {dsd_mem_limit=limit;dsd_mem_active=1;}
+  mem_unlock();
+}
+
+int lsx_dsd_memory_check(uint64_t bytes)
+{
+  int ok;
+  mem_lock();
+  ok=dsd_mem_used<=dsd_mem_limit && bytes<=dsd_mem_limit-dsd_mem_used;
+  mem_unlock();
+  return ok?1:mem_refuse();
+}
+
+int lsx_dsd_memory_claim(uint64_t bytes)
+{
+  int ok;
+  mem_lock();
+  ok=dsd_mem_used<=dsd_mem_limit && bytes<=dsd_mem_limit-dsd_mem_used;
+  if (ok) dsd_mem_used+=bytes;
+  mem_unlock();
+  return ok?1:mem_refuse();
+}
+
+void lsx_dsd_memory_release(uint64_t bytes)
+{
+  mem_lock();
+  if (bytes>dsd_mem_used) {
+    assert(bytes<=dsd_mem_used);
+    dsd_mem_limit=0; /* fail closed if ownership accounting is damaged */
+  } else dsd_mem_used-=bytes;
+  mem_unlock();
+}
+
+uint64_t lsx_dsd_memory_used(void)
+{
+  uint64_t result;
+  mem_lock();result=dsd_mem_used;mem_unlock();
+  return result;
+}
+
+/* Charge the complete new allocation while the old allocation is live.
+ * The header preserves malloc alignment and travels with its allocation. */
+typedef union {max_align_t align;size_t bytes;} dsd_alloc_header;
+void *lsx_dsd_malloc(size_t bytes)
+{
+  dsd_alloc_header *h;
+  if (bytes>SIZE_MAX-sizeof(*h)) {mem_refuse();return NULL;}
+  bytes+=sizeof(*h);
+  if (!lsx_dsd_memory_claim(bytes)) return NULL;
+  h=malloc(bytes);
+  if (!h) {lsx_dsd_memory_release(bytes);return NULL;}
+  h->bytes=bytes;
+  return h+1;
+}
+void *lsx_dsd_calloc(size_t n,size_t size)
+{
+  void *p;
+  if (size && n>SIZE_MAX/size) {mem_refuse();return NULL;}
+  p=lsx_dsd_malloc(n*size);
+  if (p) memset(p,0,n*size);
+  return p;
+}
+void lsx_dsd_free(void *p)
+{
+  if (p) {
+    dsd_alloc_header *h=(dsd_alloc_header *)p-1;
+    size_t bytes=h->bytes;
+    free(h);lsx_dsd_memory_release(bytes);
+  }
+}
+void *lsx_dsd_realloc(void *p,size_t bytes)
+{
+  void *q;
+  size_t old;
+  if (!p) return lsx_dsd_malloc(bytes);
+  old=((dsd_alloc_header *)p-1)->bytes-sizeof(dsd_alloc_header);
+  q=lsx_dsd_malloc(bytes);
+  if (q) {memcpy(q,p,old<bytes?old:bytes);lsx_dsd_free(p);}
+  return q;
+}
+
+#if defined(__linux__)
+static int dsd_memory_file_size(const struct statfs *fs,uint64_t bytes,uint64_t *out)
+{
+  uint64_t unit,blocks;
+  long page;
+  *out=0;
+  if (!dsd_mem_active || (unsigned long)fs->f_type!=TMPFS_MAGIC &&
+      (unsigned long)fs->f_type!=RAMFS_MAGIC) return 1;
+  page=sysconf(_SC_PAGESIZE);
+  if (page<=0 || fs->f_bsize<=0) {errno=EIO;return 0;}
+  unit=(uint64_t)page;
+  if ((uint64_t)fs->f_bsize>unit) unit=(uint64_t)fs->f_bsize;
+  blocks=bytes/unit+!!(bytes%unit);
+  if (blocks>UINT64_MAX/unit) {errno=EOVERFLOW;return 0;}
+  *out=blocks*unit;
+  return 1;
+}
+static int dsd_memory_fd_size(int fd,uint64_t bytes,uint64_t *out)
+{
+  struct statfs fs;
+  if (!dsd_mem_active) {*out=0;return 1;}
+  return !fstatfs(fd,&fs) && dsd_memory_file_size(&fs,bytes,out);
+}
+#endif
+
 /* Linux allocation is a kernel/filesystem reservation, not a sampled free
  * space estimate. The filesystem arbitrates simultaneous channel spools.
  * Use the actual logical write position (includes pending stdio bytes),
@@ -197,19 +390,31 @@ void lsx_close_tmpfile(FILE *fp)
  * This helper is only for sequential writes to seekable regular files.
  * A failed write after successful reservation remains an ordinary I/O error;
  * callers discard the job and close the spool on either failure. */
-static int dsd_disk_reserve(FILE *fp, uint64_t bytes, const char *what)
+static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const char *what)
 {
   if (!bytes) return 0;
 #if defined(__linux__)
   {
     off_t pos=ftello(fp), end;
     int rc;
+    uint64_t required=0,delta=0;
     if (pos<0) rc=errno?errno:EIO;
     else if (bytes>(uint64_t)INT64_MAX-(uint64_t)pos ||
         (end=(off_t)((uint64_t)pos+bytes))<0 ||
         (uint64_t)end!=(uint64_t)pos+bytes) rc=EFBIG;
     else {
-      do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
+      if (!dsd_memory_fd_size(fileno(fp),(uint64_t)end,&required)) rc=errno?errno:EIO;
+      else {
+        if (required>*charged) delta=required-*charged;
+        if (!lsx_dsd_memory_claim(delta)) rc=ENOMEM;
+        else {
+          do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
+          /* A failed filesystem reservation may have allocated part of
+           * the range. Retain its charge until the anonymous spool closes
+           * or the CLI exits. */
+          *charged+=delta;
+        }
+      }
     }
     if (rc) {
       lsx_fail("%s: disk reservation failed: %s",what,strerror(rc));
@@ -222,13 +427,28 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, const char *what)
    * the existing checked-write path; do not claim resource admission. */
   (void)fp;
   (void)what;
+  (void)charged;
 #endif
   return 0;
 }
 
-int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
+int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes,uint64_t *charged)
 {
-  return dsd_disk_reserve(fp,bytes,"DSD headroom spool");
+  return dsd_disk_reserve(fp,bytes,charged,"DSD headroom spool");
+}
+
+/* Release only storage known to disappear on a successful close. */
+int lsx_dsd_spool_close(FILE *fp,uint64_t *charged)
+{
+  int anonymous=0,rc;
+#if defined(__linux__)
+  struct stat st;
+  anonymous=!fstat(fileno(fp),&st) && st.st_nlink==0;
+#endif
+  rc=lsx_close_tmpfile_checked(fp);
+  if (!rc && anonymous) lsx_dsd_memory_release(*charged);
+  *charged=0;
+  return rc;
 }
 
 /* Resolve the actual target once, while the output descriptor is retained.
@@ -275,7 +495,7 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
   memset(target,0,sizeof(*target));
 }
 
-int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
+int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes,uint64_t *charged)
 {
 #if defined(__linux__)
   struct stat st;
@@ -289,7 +509,7 @@ int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
   /* Device files and other special streams retain their existing I/O
    * contract; only regular files support a checked disk reservation. */
   if (!S_ISREG(st.st_mode)) return 0;
-  if (dsd_disk_reserve((FILE *)ft->fp,bytes,"DSD output")) {
+  if (dsd_disk_reserve((FILE *)ft->fp,bytes,charged,"DSD output")) {
     int rc=errno;
     lsx_fail_errno(ft,rc,"DSD output: disk reservation failed: %s",strerror(rc));
     return -1;
@@ -297,6 +517,7 @@ int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
 #else
   (void)ft;
   (void)bytes;
+  (void)charged;
 #endif
   return 0;
 }
@@ -309,7 +530,7 @@ int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
 {
 #if defined(__linux__)
   struct statvfs st;
-  uint64_t block;
+  uint64_t block,charge;
   if (!bytes) return 0;
   if (fstatvfs(fileno(fp),&st)) return -1;
   block=st.f_frsize?st.f_frsize:st.f_bsize;
@@ -317,6 +538,7 @@ int lsx_dsd_spool_check_extent(FILE *fp, uint64_t bytes)
     errno=EIO;
     return -1;
   }
+  if (!dsd_memory_fd_size(fileno(fp),bytes,&charge) || !lsx_dsd_memory_check(charge)) return -1;
   if (bytes/block+!!(bytes%block)>(uint64_t)st.f_bavail) {
     errno=ENOSPC;
     return -1;
@@ -357,7 +579,8 @@ int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
 #if defined(__linux__)
   struct stat a={0},b={0};
   struct statvfs sv,ov;
-  uint64_t au=0,ab=0,aa=0,bu,bb,ba;
+  uint64_t au=0,ab=0,aa=0,bu,bb,ba,am=0,bm=0;
+  struct statfs ofs;
   char *parent=NULL,*slash;
   int rc=-1,created=0;
   if (!output || (spool_bytes && !spool) || (!!spool != !!spool_files)) {errno=EINVAL;return -1;}
@@ -390,6 +613,13 @@ int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
     created=1;
   }
   if (disk_blocks(&ov,output_bytes,&bu,&bb,&ba)) goto done;
+  if (dsd_mem_active) {
+    if (spool && !dsd_memory_fd_size(fileno(spool),spool_bytes,&am)) goto done;
+    if ((!strcmp(output,"-")?fstatfs(fileno(stdout),&ofs):statfs(parent?parent:output,&ofs)) ||
+        !dsd_memory_file_size(&ofs,output_bytes,&bm)) goto done;
+    if (am && spool_files>(UINT64_MAX-bm)/am) {errno=EOVERFLOW;goto done;}
+    if (!lsx_dsd_memory_check(am*spool_files+bm)) goto done;
+  }
   if (created && ov.f_files && ov.f_favail==0) {errno=ENOSPC;goto done;}
   if (spool && a.st_dev==b.st_dev) {
     if (au!=bu) {errno=EIO;goto done;}

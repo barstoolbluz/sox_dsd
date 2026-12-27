@@ -73,7 +73,7 @@ static sample_t * prepare_coefs(raw_coef_t const * coefs, int num_coefs,
 
   if (checked) {
     if (length<=0 || (size_t)length>SIZE_MAX/sizeof(*result)/(interp_order+1)) return NULL;
-    result=realloc(NULL,(size_t)length*(interp_order+1)*sizeof(*result));
+    result=lsx_dsd_malloc((size_t)length*(interp_order+1)*sizeof(*result));
     if (!result) return NULL;
   } else lsx_valloc(result, length * (interp_order + 1));
 
@@ -365,21 +365,21 @@ static int dft_stage_init(
 
     if (L > dft_length) {
       lsx_fail("invalid DFT parameters");
-      free(h);
+      if (checked) lsx_dsd_free(h); else free(h);
       return SOX_EINVAL;
     }
 
     if (checked) {
       if (dft_length<=0 || (size_t)dft_length>SIZE_MAX/sizeof(*f->coefs)) {
-        free(h);return SOX_ENOMEM;
+        if (checked) lsx_dsd_free(h); else free(h);return SOX_ENOMEM;
       }
-      f->coefs=calloc((size_t)dft_length,sizeof(*f->coefs));
-      if (!f->coefs) {free(h);return SOX_ENOMEM;}
+      f->coefs=lsx_dsd_calloc((size_t)dft_length,sizeof(*f->coefs));
+      if (!f->coefs) {if (checked) lsx_dsd_free(h); else free(h);return SOX_ENOMEM;}
     } else lsx_vcalloc(f->coefs, dft_length);
     for (i = 0; i < num_taps; ++i)
       f->coefs[(i + dft_length - num_taps + 1) & (dft_length - 1)]
         = h[i] / dft_length * 2 * L;
-    free(h);
+    if (checked) lsx_dsd_free(h); else free(h);
     f->num_taps = num_taps;
     f->dft_length = dft_length;
     if (checked) {
@@ -407,6 +407,7 @@ typedef struct {
   stage_t    * stages;
   sox_sample_t *lpc_buffer;
   size_t     lpc_length, lpc_trim, lpc_count, lpc_inratio;
+  int checked;
 } rate_t;
 
 #define pre_stage       p->stages[shift]
@@ -580,6 +581,7 @@ static int rate_init(
   assert(53 <= bw_pc && bw_pc <= 100);
   assert(85 <= anti_aliasing_pc && anti_aliasing_pc <= 100);
 
+  p->checked=checked;
   p->factor = factor;
   if (bits) while (!n++) {                               /* Determine stages: */
     int try, L, M, x, maxL = interpolator > 0? 1 : mode? 2048 :
@@ -638,7 +640,7 @@ static int rate_init(
   p->samples_out_max = 0;
 
   if (checked) {
-    p->stages=calloc((size_t)p->num_stages+1,sizeof(*p->stages));
+    p->stages=lsx_dsd_calloc((size_t)p->num_stages+1,sizeof(*p->stages));
     if (!p->stages) return SOX_ENOMEM;
   } else lsx_vcalloc(p->stages, p->num_stages + 1);
   for (i = 0; i < p->num_stages; ++i)
@@ -727,7 +729,7 @@ static int rate_init(
           coefs, num_coefs, phases, order, 1,checked);
       lsx_debug("fir_len=%i phases=%i coef_interp=%i size=%s",
           num_coefs, phases, order, lsx_sigfigs3((double)coefs_size));
-      free(coefs);
+      if (checked) lsx_dsd_free(coefs); else free(coefs);
       if (!arb_stage.shared->poly_fir_coefs) return SOX_ENOMEM;
     }
     arb_stage.fn = f1->fn;
@@ -849,15 +851,24 @@ static void rate_close_owned(rate_t * p,int release_coefs)
   if (!p->stages) return;
   shared = p->stages[0].shared;
 
-  for (i = 0; i <= p->num_stages; ++i)
+  for (i = 0; i <= p->num_stages; ++i) {
+    size_t capacity=p->stages[i].fifo.allocation;
     lsx_fifo_delete(&p->stages[i].fifo);
+    if (p->checked) lsx_dsd_memory_release(capacity);
+  }
   if (release_coefs) {
-    free(shared->dft_filter[0].coefs);
-    free(shared->dft_filter[1].coefs);
-    free(shared->poly_fir_coefs);
+    if (p->checked) {
+      lsx_dsd_free(shared->dft_filter[0].coefs);
+      lsx_dsd_free(shared->dft_filter[1].coefs);
+      lsx_dsd_free(shared->poly_fir_coefs);
+    } else {
+      free(shared->dft_filter[0].coefs);
+      free(shared->dft_filter[1].coefs);
+      free(shared->poly_fir_coefs);
+    }
   }
   memset(shared, 0, sizeof(*shared));
-  free(p->stages);
+  if (p->checked) lsx_dsd_free(p->stages); else free(p->stages);
 }
 
 static void rate_close(rate_t *p) {rate_close_owned(p,1);}
@@ -1288,6 +1299,7 @@ struct lsx_rate_f64 {
    * FIFO storage; rate_output only advances the final FIFO read cursor. */
   uint64_t fifo_epoch;
   uint64_t padding_limit; /* bounded support, private paced encoder */
+  uint64_t padding_charge; /* one live zero batch, not the virtual sequence */
   unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
   unsigned legacy_padding; /* only the historical paced encoder */
   sox_dsd_status_t error;
@@ -1423,6 +1435,12 @@ int lsx_rate_f64_legacy_padding(const lsx_rate_f64_t *ctx,uint64_t accepted,
   return 1;
 }
 
+static void rate_f64_free_context(lsx_rate_f64_t *ctx)
+{
+  lsx_dsd_memory_release(ctx->padding_charge);
+  lsx_dsd_free(ctx);
+}
+
 static sox_dsd_status_t rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced,
     unsigned exact_encoder_clock)
@@ -1436,10 +1454,16 @@ static sox_dsd_status_t rate_f64_create(
       cfg->phase_percent != 50 || cfg->bandwidth_0db_pct != 95. ||
       cfg->rejection_db != 180.)
     return SOX_DSD_BAD_ARGUMENT;
-  ctx = calloc(1, sizeof(*ctx));
+  ctx = lsx_dsd_calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->paced = paced;
   ctx->legacy_padding=!!paced && !exact_encoder_clock;
+  if (ctx->legacy_padding) {
+    if (!lsx_dsd_memory_claim(128*sizeof(double))) {
+      rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
+    }
+    ctx->padding_charge=128*sizeof(double);
+  }
   ctx->padding_limit=65536;
   ctx->input_hz = cfg->input_hz;
   ctx->output_hz = cfg->output_hz;
@@ -1453,12 +1477,12 @@ static sox_dsd_status_t rate_f64_create(
         sox_false, sox_false, -1, 400, sox_false, sox_true, exact_encoder_clock,1);
     if (err || !ctx->rate.num_stages) {
       rate_close(&ctx->rate);
-      free(ctx);
+      rate_f64_free_context(ctx);
       return SOX_DSD_NUMERIC_ERROR;
     }
   }
   if (paced && !ctx->identity && !rate_f64_padding_limit(&ctx->rate,&ctx->padding_limit)) {
-    rate_close(&ctx->rate);free(ctx);return SOX_DSD_NUMERIC_ERROR;
+    rate_close(&ctx->rate);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
   }
   /* Research candidate. Bind to one admitted ISA at finite-SRC creation;
    * no new public control, no shared mutable selection. */
@@ -1473,8 +1497,8 @@ static sox_dsd_status_t rate_f64_create(
   }
 #endif
   if (paced && !ctx->identity) {
-    ctx->shared_refs=malloc(sizeof(*ctx->shared_refs));
-    if (!ctx->shared_refs) {rate_close(&ctx->rate);free(ctx);return SOX_DSD_NUMERIC_ERROR;}
+    ctx->shared_refs=lsx_dsd_malloc(sizeof(*ctx->shared_refs));
+    if (!ctx->shared_refs) {rate_close(&ctx->rate);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;}
     *ctx->shared_refs=1;
   }
   *out = ctx;
@@ -1514,13 +1538,20 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
       donor->fifo_epoch || donor->finishing || donor->done || donor->error ||
       (!donor->identity && (!donor->shared_refs || *donor->shared_refs==SIZE_MAX)))
     return SOX_DSD_BAD_ARGUMENT;
-  ctx=malloc(sizeof(*ctx));
+  ctx=lsx_dsd_malloc(sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   *ctx=*donor;
+  ctx->padding_charge=0;
+  if (donor->padding_charge) {
+    if (!lsx_dsd_memory_claim(donor->padding_charge)) {
+      rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
+    }
+    ctx->padding_charge=donor->padding_charge;
+  }
   if (!ctx->identity) {
     size_t count=(size_t)donor->rate.num_stages+1;
-    ctx->rate.stages=calloc(count,sizeof(*ctx->rate.stages));
-    if (!ctx->rate.stages) {free(ctx);return SOX_DSD_NUMERIC_ERROR;}
+    ctx->rate.stages=lsx_dsd_calloc(count,sizeof(*ctx->rate.stages));
+    if (!ctx->rate.stages) {rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;}
     for (size_t i=0;i<count;++i) {
       stage_t *s=&ctx->rate.stages[i];
       void *initial;
@@ -1529,7 +1560,7 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
       memset(&s->fifo,0,sizeof(s->fifo));
       lsx_fifo_create(&s->fifo,sizeof(sample_t));
       if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) {
-        rate_close_owned(&ctx->rate,0);free(ctx);return SOX_DSD_NUMERIC_ERROR;
+        rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
       }
       if (s->preload) memset(initial,0,s->preload*sizeof(sample_t));
     }
@@ -1738,9 +1769,12 @@ void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *b)
 {
   size_t i;
   if (!b) return;
-  for (i=0;i<b->count;++i) free(b->stages[i].fifo.data);
-  free(b->stages);
-  free(b);
+  for (i=0;i<b->count;++i) {
+    free(b->stages[i].fifo.data);
+    lsx_dsd_memory_release(b->stages[i].fifo.allocation);
+  }
+  lsx_dsd_free(b->stages);
+  lsx_dsd_free(b);
 }
 
 static lsx_rate_f64_checkpoint *rate_f64_anchor(const lsx_rate_f64_t *ctx,
@@ -1809,11 +1843,11 @@ static int rate_f64_save(const lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint **ou
   count=ctx->identity?0:(size_t)ctx->rate.num_stages+1;
   b=*out;
   if (!b) {
-    b=calloc(1,sizeof(*b));
+    b=lsx_dsd_calloc(1,sizeof(*b));
     if (!b) return 0;
     if (count) {
-      b->stages=calloc(count,sizeof(*b->stages));
-      if (!b->stages) {free(b);return 0;}
+      b->stages=lsx_dsd_calloc(count,sizeof(*b->stages));
+      if (!b->stages) {lsx_dsd_free(b);return 0;}
     }
     b->owner=ctx;b->count=count;*out=b;
   }
@@ -1827,8 +1861,11 @@ static int rate_f64_save(const lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint **ou
     char *data=dst->fifo.data;
     size_t allocation=dst->fifo.allocation;
     if (!anchor && src->fifo.end>allocation) {
-      char *fresh=realloc(data,src->fifo.end);
-      if (!fresh) return 0;
+      char *fresh;
+      if (!lsx_dsd_memory_claim(src->fifo.end)) return 0;
+      fresh=realloc(data,src->fifo.end);
+      if (!fresh) {lsx_dsd_memory_release(src->fifo.end);return 0;}
+      lsx_dsd_memory_release(allocation);
       data=fresh;allocation=src->fifo.end;
     }
     *dst=*src;
@@ -1918,7 +1955,7 @@ void lsx_rate_f64_destroy(lsx_rate_f64_t *ctx)
   if (!ctx->identity) {
     int last=!ctx->shared_refs || --*ctx->shared_refs==0;
     rate_close_owned(&ctx->rate,last);
-    if (last) free(ctx->shared_refs);
+    if (last) lsx_dsd_free(ctx->shared_refs);
   }
-  free(ctx);
+  rate_f64_free_context(ctx);
 }

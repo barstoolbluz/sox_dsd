@@ -47,6 +47,7 @@ struct dsf {
 	uint64_t read_samp;
 	int write_failed; /* Latched payload error; never reuse a full failed block. */
 	unsigned access_mode; /* 0 untouched, 1 expanded, 2 packed; reset only by seek. */
+  uint64_t memory_file_bytes;
 };
 
 #define TAG(a, b, c, d) ((a) | (b) << 8 | (c) << 16 | (d) << 24)
@@ -192,7 +193,7 @@ static int dsf_startread(sox_format_t *ft)
 	if (dsf->block_size != 4096)
 		lsx_warn("nonstandard DSF block size %u", dsf->block_size);
 	if (dsf->scount) {
-		dsf->block = lsx_malloc((size_t)dsf->block_size * dsf->chan_num);
+		dsf->block = lsx_dsd_malloc((size_t)dsf->block_size * dsf->chan_num);
 		if (!dsf->block)
 			return SOX_ENOMEM;
 	}
@@ -203,7 +204,7 @@ static int dsf_startread(sox_format_t *ft)
 		if (!lsx_seeki(ft, dsf->metadata, SEEK_SET))
 			lsx_id3_read_tag(ft, sox_false);
 		if (lsx_seeki(ft, ft->data_start, SEEK_SET)) {
-			free(dsf->block);
+			lsx_dsd_free(dsf->block);
 			dsf->block = NULL;
 			return SOX_EOF;
 		}
@@ -376,7 +377,7 @@ static int dsf_stopread(sox_format_t *ft)
 {
 	struct dsf *dsf = ft->priv;
 
-	free(dsf->block);
+	lsx_dsd_free(dsf->block);
 
 	return SOX_SUCCESS;
 }
@@ -443,13 +444,13 @@ static int dsf_startwrite(sox_format_t *ft)
 	dsf->bps = ft->encoding.bits_per_sample;
 	dsf->block_size = LSX_DSD_DSF_BLOCK_BYTES;
 
-	if (lsx_dsd_output_reserve(ft,HEADER_SIZE))
+	if (lsx_dsd_output_reserve(ft,HEADER_SIZE,&dsf->memory_file_bytes))
 		return SOX_EOF;
-	dsf->block = lsx_calloc(dsf->chan_num, (size_t)dsf->block_size);
+	dsf->block = lsx_dsd_calloc(dsf->chan_num, (size_t)dsf->block_size);
 	if (!dsf->block)
 		return SOX_ENOMEM;
 	if (dsf_writeheader(ft)) {
-		free(dsf->block);
+		lsx_dsd_free(dsf->block);
 		dsf->block=NULL;
 		return SOX_EOF;
 	}
@@ -494,7 +495,7 @@ static int dsf_check_write_extent(sox_format_t *ft, size_t frames)
       dsf->write_failed=1;
       return SOX_EOF;
     }
-    if (lsx_dsd_output_reserve(ft,blocks*block_bytes)) {
+    if (lsx_dsd_output_reserve(ft,blocks*block_bytes,&dsf->memory_file_bytes)) {
       dsf->write_failed=1;
       return SOX_EOF;
     }
@@ -627,7 +628,7 @@ static int dsf_stopwrite(sox_format_t *ft)
 	int err = SOX_SUCCESS;
 
 	if (dsf->write_failed) {
-		free(dsf->block);
+		lsx_dsd_free(dsf->block);
 		dsf->block = NULL;
 		return SOX_EOF;
 	}
@@ -640,7 +641,7 @@ static int dsf_stopwrite(sox_format_t *ft)
 			err = SOX_EOF;
 	}
 
-	free(dsf->block);
+	lsx_dsd_free(dsf->block);
 
 	if (err)
 		return err;
