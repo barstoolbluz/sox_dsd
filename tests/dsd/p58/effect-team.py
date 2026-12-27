@@ -20,6 +20,7 @@ for channels,threaded in ((2,True),(4,True),(2,False),(4,False),(1,True)):
     out=dest/(stem+".dsf")
     args=[str(exe),"--precision","32","--multi-threaded" if threaded else "--single-threaded",
           "--encode","sdm7","--sdm7-workers","3",str(src),"-r","dsd64",str(out)]
+    if channels==4: args[1:1]=["--dsd-layout","FL,FR,BL,BR"]
     r=subprocess.run(args,env=env,capture_output=True)
     msg=r.stderr.decode(errors="replace")
     print(stem,r.returncode,msg,flush=True)
