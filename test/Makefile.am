@@ -291,11 +291,72 @@ pcm64_cascade_probe_CPPFLAGS = -I$(top_srcdir)/src
 pcm64_cascade_probe_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS)
 
 
+# The native donor probes use the production archive, including its ledger.
+# In static-only builds, built-in format dependencies are on the executable
+# link line (src/optional-fmts.am), not on the libtool archive.
+SDM_NATIVE_STATIC_FORMAT_LIBS =
+if STATIC_LIBSOX_ONLY
+if STATIC_ALSA
+SDM_NATIVE_STATIC_FORMAT_LIBS += @ALSA_LIBS@
+endif
+if STATIC_AMRNB
+SDM_NATIVE_STATIC_FORMAT_LIBS += @AMRNB_LIBS@
+endif
+if STATIC_AMRWB
+SDM_NATIVE_STATIC_FORMAT_LIBS += @AMRWB_LIBS@
+endif
+if STATIC_AO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @AO_LIBS@
+endif
+if STATIC_COREAUDIO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @COREAUDIO_LIBS@
+endif
+if STATIC_FLAC
+SDM_NATIVE_STATIC_FORMAT_LIBS += @FLAC_LIBS@
+endif
+if STATIC_GSM
+SDM_NATIVE_STATIC_FORMAT_LIBS += @GSM_LIBS@
+endif
+if STATIC_LPC10
+SDM_NATIVE_STATIC_FORMAT_LIBS += @LPC10_LIBS@
+endif
+if STATIC_MP3
+SDM_NATIVE_STATIC_FORMAT_LIBS += @MP3_LIBS@
+endif
+if STATIC_OPUS
+SDM_NATIVE_STATIC_FORMAT_LIBS += @OPUS_LIBS@
+endif
+if STATIC_OSS
+SDM_NATIVE_STATIC_FORMAT_LIBS += @OSS_LIBS@
+endif
+if STATIC_PULSEAUDIO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @PULSEAUDIO_LIBS@
+endif
+if STATIC_WAVEAUDIO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @WAVEAUDIO_LIBS@
+endif
+if STATIC_SNDIO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @SNDIO_LIBS@
+endif
+if STATIC_SUN_AUDIO
+SDM_NATIVE_STATIC_FORMAT_LIBS += @SUN_AUDIO_LIBS@
+endif
+if STATIC_OGG_VORBIS
+SDM_NATIVE_STATIC_FORMAT_LIBS += @OGG_VORBIS_LIBS@
+endif
+if STATIC_WAVPACK
+SDM_NATIVE_STATIC_FORMAT_LIBS += @WAVPACK_LIBS@
+endif
+if STATIC_SNDFILE
+SDM_NATIVE_STATIC_FORMAT_LIBS += @SNDFILE_LIBS@
+endif
+endif
+
 # Private native streaming qualification, linked against production objects.
 EXTRA_PROGRAMS += dsd_test_sdm12_native
 dsd_test_sdm12_native_SOURCES = ../tests/dsd/test_sdm12_native.c
 dsd_test_sdm12_native_CPPFLAGS = -I$(top_srcdir)/src
-dsd_test_sdm12_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+dsd_test_sdm12_native_LDADD = $(top_builddir)/src/libsox_ng.la $(SDM_NATIVE_STATIC_FORMAT_LIBS) -lm
 
 EXTRA_PROGRAMS += dsd_test_sdm12_start_failure
 dsd_test_sdm12_start_failure_SOURCES = ../tests/dsd/test_sdm12_start_failure.c
@@ -320,7 +381,7 @@ EXTRA_PROGRAMS += dsd_test_sdm7_native
 dsd_test_sdm7_native_SOURCES = ../tests/dsd/test_sdm7_native.c
 dsd_test_sdm7_native_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm7_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
-dsd_test_sdm7_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+dsd_test_sdm7_native_LDADD = $(top_builddir)/src/libsox_ng.la $(SDM_NATIVE_STATIC_FORMAT_LIBS) -lm
 
 EXTRA_PROGRAMS += dsd_test_sdm256_native
 dsd_test_sdm256_native_SOURCES = ../tests/dsd/test_sdm256_native.c
