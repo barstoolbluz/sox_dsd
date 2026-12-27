@@ -2525,6 +2525,67 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
   return layout;
 }
 
+/* WAV's PCM reader enforces its known frame extent. For a single direct
+ * conversion, every input frame reaches the implicit encoder, and every
+ * AUTO lane has its own int32 spool. Do not infer the extent of arbitrary
+ * user effects or a different codec from container metadata. */
+static int legacy_dsd_disk_admission(const char *path,
+    const sox_dsd_layout_t *layout)
+{
+#if defined(__linux__)
+  lsx_pcm_f64_wav_facts facts;
+  const sox_format_handler_t *handler;
+  uint64_t frames,output_bytes,spool_bytes=0;
+  unsigned lanes=0;
+  FILE *probe=NULL;
+  int rc,saved;
+  struct stat st;
+  if (!dsd_runtime_active || dsd_native_pcm_active ||
+      input_count!=1 || nuser_effects[current_eff_chain] ||
+      output_method==sox_multiple || dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE ||
+      dsd_runtime_plan.encode_count!=1 || dsd_runtime_plan.input_decode_count ||
+      dsd_runtime_plan.graph_decode_count ||
+      !strcmp(path,"-") || path[0]=='|' ||
+      (!stat(path,&st) && !S_ISREG(st.st_mode)))
+    return 0;
+  if (lsx_pcm_f64_wav_query(files[0]->ft,&facts)!=PCM_F64_OK ||
+      !facts.stream.length_known ||
+      facts.stream.channels!=ofile->signal.channels)
+    return 0;
+  handler=sox_write_handler(path,ofile->filetype,NULL);
+  if (!handler || (strcmp(handler->names[0],"dsf") &&
+      strcmp(handler->names[0],"dff"))) return 0;
+  if (!lsx_dsd_count_convert(facts.stream.total_frames,facts.stream.rate_hz,
+       dsd_runtime_plan.native_output_hz,&frames) ||
+      !lsx_dsd_output_file_extent(handler->names[0],frames,
+       facts.stream.channels,sox_dsd_layout_dff_lsco(layout,NULL),&output_bytes)) {
+    errno=EOVERFLOW;
+    return -1;
+  }
+  if (dsd_policy.headroom==LSX_DSD_HEADROOM_AUTO) {
+    lanes=facts.stream.channels;
+    if (facts.stream.total_frames>(uint64_t)INT64_MAX/sizeof(sox_sample_t)) {
+      errno=EOVERFLOW;
+      return -1;
+    }
+    spool_bytes=facts.stream.total_frames*sizeof(sox_sample_t);
+    /* Probe the same temporary-file route as pcmdsd. Do not reserve the
+     * full extent or leave the probe open when the encoder starts. */
+    probe=lsx_tmpfile();
+    if (!probe) return -1;
+  }
+  rc=lsx_dsd_job_disk_check_files(probe,spool_bytes,lanes,path,output_bytes);
+  saved=errno;
+  if (probe && lsx_close_tmpfile_checked(probe) && !rc) return -1;
+  errno=saved;
+  return rc;
+#else
+  (void)path;
+  (void)layout;
+  return 0;
+#endif
+}
+
 static void open_output_file(void)
 {
   double factor;
@@ -2565,6 +2626,13 @@ static void open_output_file(void)
     expand_fn = lsx_strdup(ofile->filename);
   {
     sox_dsd_layout_t *layout=dsd_plan_output(expand_fn,ofile->filetype);
+    if (legacy_dsd_disk_admission(expand_fn,layout)) {
+      lsx_fail("legacy PCM-to-DSD: disk admission before output open: %s",strerror(errno));
+      sox_dsd_layout_free(layout);
+      sox_delete_comments(&oob.comments);
+      free(expand_fn);
+      exit(2);
+    }
     ofile->ft = layout ?
         sox_open_write_dsd(expand_fn, &ofile->signal, &ofile->encoding,
             ofile->filetype, &oob, overwrite_permitted, layout) :

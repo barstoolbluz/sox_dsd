@@ -307,8 +307,8 @@ static int disk_blocks(const struct statvfs *st,uint64_t bytes,
  * it shares a filesystem with the spool. Do not count an existing target's
  * occupied blocks as available before the destructive commit. This is a
  * snapshot: live reservations remain authoritative if space changes. */
-int lsx_dsd_job_disk_check(FILE *spool,uint64_t spool_bytes,
-    const char *output,uint64_t output_bytes)
+int lsx_dsd_job_disk_check_files(FILE *spool,uint64_t spool_bytes,
+    unsigned spool_files,const char *output,uint64_t output_bytes)
 {
 #if defined(__linux__)
   struct stat a={0},b={0};
@@ -316,9 +316,12 @@ int lsx_dsd_job_disk_check(FILE *spool,uint64_t spool_bytes,
   uint64_t au=0,ab=0,aa=0,bu,bb,ba;
   char *parent=NULL,*slash;
   int rc=-1,created=0;
-  if (!output || (spool_bytes && !spool)) {errno=EINVAL;return -1;}
+  if (!output || (spool_bytes && !spool) || (!!spool != !!spool_files)) {errno=EINVAL;return -1;}
   if (spool && (fstat(fileno(spool),&a) || fstatvfs(fileno(spool),&sv) ||
       disk_blocks(&sv,spool_bytes,&au,&ab,&aa))) return -1;
+  /* Each legacy lane has its own file and its own block rounding. */
+  if (spool && ab>UINT64_MAX/spool_files) {errno=EOVERFLOW;return -1;}
+  ab*=spool_files;
   if (!strcmp(output,"-")) {
     if (fstat(fileno(stdout),&b)) return -1;
     if (!S_ISREG(b.st_mode)) {errno=EINVAL;return -1;}
@@ -360,7 +363,14 @@ done:
   }
   return rc;
 #else
-  (void)spool;(void)spool_bytes;(void)output;(void)output_bytes;
+  (void)spool;(void)spool_bytes;(void)spool_files;(void)output;(void)output_bytes;
   return 0;
 #endif
+}
+
+int lsx_dsd_job_disk_check(FILE *spool,uint64_t spool_bytes,
+    const char *output,uint64_t output_bytes)
+{
+  return lsx_dsd_job_disk_check_files(spool,spool_bytes,spool?1u:0u,
+      output,output_bytes);
 }
