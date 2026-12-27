@@ -121,7 +121,10 @@ static int startread_vorbis(sox_format_t * ft)
 
   /* Init the decoder */
   if (ov_open_callbacks(ft, vb->vf, NULL, (size_t) 0, callbacks) < 0) {
-    lsx_fail_errno(ft, SOX_EHDR, "input is not an Ogg Vorbis audio stream");
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "input is not an Ogg Vorbis audio stream");
+    free(vb->vf);
+    vb->vf = NULL;
     return (SOX_EOF);
   }
 
@@ -200,12 +203,16 @@ static size_t read_samples_vorbis(sox_format_t * ft, sox_sample_t * buf, size_t 
   sox_sample_t l;
 
 
+  if (ft->sox_errno)
+    return 0;
   for (i = 0; i < len; i++) {
     if (vb->start == vb->end) {
       if (vb->eof)
         break;
       ret = refill_buffer(vb);
-      if (ret == BUF_EOF || ret == BUF_ERROR) {
+      if (ret == BUF_ERROR && !ft->sox_errno)
+        lsx_fail_errno(ft, SOX_EOF, "Vorbis decoding failed");
+      if (ret == BUF_EOF || ret == BUF_ERROR || ft->sox_errno) {
         vb->eof = 1;
         if (vb->end == 0)
           break;
@@ -231,8 +238,10 @@ static int stopread_vorbis(sox_format_t * ft)
   free(vb->buf);
   ov_clear(vb->vf);
   free(vb->vf);
+  vb->vf = NULL;
+  vb->buf = NULL;
 
-  return (SOX_SUCCESS);
+  return ft->sox_errno ? SOX_EOF : SOX_SUCCESS;
 }
 
 /* Write a page of ogg data to a file.  Taken directly from encode.c in
@@ -300,7 +309,6 @@ static int startwrite_vorbis(sox_format_t * ft)
 {
   priv_t * vb = (priv_t *) ft->priv;
   vorbis_enc_t *ve;
-  long rate;
   double quality = 3;           /* Default compression quality gives ~112kbps */
 
   ft->encoding.encoding = SOX_ENCODING_VORBIS;
@@ -310,18 +318,12 @@ static int startwrite_vorbis(sox_format_t * ft)
 
   vorbis_info_init(&ve->vi);
 
-  /* TODO */
-  rate = ft->signal.rate;
-  if (rate)
-    lsx_fail_errno(ft, SOX_EHDR,
-      "error setting up the encoder; check sample rate and number of channels");
-
   /* Use encoding to average bit rate of VBR as specified by the -C option */
   if (ft->encoding.compression != HUGE_VAL) {
     if (ft->encoding.compression < -1 || ft->encoding.compression > 10) {
       lsx_fail_errno(ft, SOX_EINVAL,
                      "compression quality nust be between -1 and 10");
-      return SOX_EOF;
+      goto fail_info;
     }
     quality = ft->encoding.compression;
   }
@@ -330,7 +332,7 @@ static int startwrite_vorbis(sox_format_t * ft)
 #include "ignore-warning.h"
   {
     lsx_fail_errno(ft, SOX_EFMT, "cannot encode this sample-rate or number of channels");
-    return SOX_EOF;
+    goto fail_info;
   }
 
   vorbis_analysis_init(&ve->vd, &ve->vi);
@@ -339,24 +341,38 @@ static int startwrite_vorbis(sox_format_t * ft)
   ogg_stream_init(&ve->os, INT_MAX & (int)RANQD1);  /* Random serial number */
 
   if (write_vorbis_header(ft, ve) == HEADER_ERROR) {
-    lsx_fail_errno(ft, SOX_EHDR, "error writing header");
-    return (SOX_EOF);
+    if (!ft->sox_errno)
+      lsx_fail_errno(ft, SOX_EHDR, "error writing header");
+    ogg_stream_clear(&ve->os);
+    vorbis_block_clear(&ve->vb);
+    vorbis_dsp_clear(&ve->vd);
+    goto fail_info;
   }
 
   return (SOX_SUCCESS);
+
+fail_info:
+  vorbis_info_clear(&ve->vi);
+  free(ve);
+  vb->vorbis_enc_data = NULL;
+  return SOX_EOF;
 }
 
-static size_t write_samples_vorbis(sox_format_t * ft, const sox_sample_t * buf,
+/* A zero-sample final write needs an explicit status, not a sample count. */
+static int write_vorbis(sox_format_t * ft, const sox_sample_t * buf,
                                    size_t len)
 {
   priv_t * vb = (priv_t *) ft->priv;
   vorbis_enc_t *ve = vb->vorbis_enc_data;
   size_t samples = len / ft->signal.channels;
-  float **buffer = vorbis_analysis_buffer(&ve->vd, (int) samples);
+  float **buffer;
   size_t i, j;
   int ret;
   int eos = 0;
 
+  if (ft->sox_errno)
+    return SOX_EOF;
+  buffer = vorbis_analysis_buffer(&ve->vd, (int) samples);
   /* Copy samples into vorbis buffer */
   for (i = 0; i < samples; i++)
     for (j = 0; j < ft->signal.channels; j++)
@@ -385,8 +401,11 @@ static size_t write_samples_vorbis(sox_format_t * ft, const sox_sample_t * buf,
           break;
 
         ret = oe_write_page(&ve->og, ft);
-        if (!ret)
-          return 0;
+        if (!ret) {
+          if (!ft->sox_errno)
+            lsx_fail_errno(ft, SOX_EOF, "Vorbis page write failed");
+          return SOX_EOF;
+        }
 
         if (ogg_page_eos(&ve->og))
           eos = 1;
@@ -394,7 +413,12 @@ static size_t write_samples_vorbis(sox_format_t * ft, const sox_sample_t * buf,
     }
   }
 
-  return (len);
+  return SOX_SUCCESS;
+}
+
+static size_t write_samples_vorbis(sox_format_t *ft, const sox_sample_t *buf, size_t len)
+{
+  return write_vorbis(ft, buf, len) == SOX_SUCCESS ? len : 0;
 }
 
 static int stopwrite_vorbis(sox_format_t * ft)
@@ -403,15 +427,16 @@ static int stopwrite_vorbis(sox_format_t * ft)
   vorbis_enc_t *ve = vb->vorbis_enc_data;
 
   /* Close out the remaining data */
-  write_samples_vorbis(ft, NULL, (size_t) 0);
+  int result = write_vorbis(ft, NULL, 0);
 
   ogg_stream_clear(&ve->os);
   vorbis_block_clear(&ve->vb);
   vorbis_dsp_clear(&ve->vd);
   vorbis_info_clear(&ve->vi);
   free(ve);
+  vb->vorbis_enc_data = NULL;
 
-  return (SOX_SUCCESS);
+  return result;
 }
 
 static int seek_vorbis(sox_format_t * ft, sox_uint64_t offset)
@@ -419,7 +444,7 @@ static int seek_vorbis(sox_format_t * ft, sox_uint64_t offset)
   priv_t * vb = (priv_t *) ft->priv;
 
   sox_uint64_t frame = offset / ft->signal.channels;
-  if (frame > INT64_MAX || ov_pcm_seek(vb->vf, (ogg_int64_t)frame))
+  if (ft->sox_errno || frame > INT64_MAX || ov_pcm_seek(vb->vf, (ogg_int64_t)frame))
     return SOX_EOF;
   vb->start = vb->end = 0;
   vb->eof = 0;
