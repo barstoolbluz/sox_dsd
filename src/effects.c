@@ -279,16 +279,24 @@ static int flow_effect(sox_effects_chain_t * chain, size_t n)
     size_t idone_min = SOX_SIZE_MAX, idone_max = 0;
     size_t odone_min = SOX_SIZE_MAX, odone_max = 0;
     int statuses = 0; /* parallel-safe reduction: EOF=1, fatal=2 */
+#ifdef HAVE_OPENMP
+    /* Only flows can do work. In particular, pcmdsd includes the lane
+     * caller in its controller-core allocation; idle OpenMP team members
+     * must not consume another full default team beside those workers.
+     * Respect smaller user/runtime requests and the permitted CPU count. */
+    int team = (int)min(effp->flows,(size_t)max(1,
+        min(omp_get_max_threads(),omp_get_num_procs())));
+#endif
 
 #ifdef HAVE_OPENMP_3_1
     #pragma omp parallel for \
-        if(sox_globals.use_threads) \
+        if(sox_globals.use_threads) num_threads(team) \
         schedule(static) default(none) \
         shared(effp,effp1,idone,obeg,obuf,flow_offs,chain,n) \
         reduction(|:statuses) reduction(min:idone_min,odone_min) reduction(max:idone_max,odone_max)
 #elif defined HAVE_OPENMP
     #pragma omp parallel for \
-        if(sox_globals.use_threads) \
+        if(sox_globals.use_threads) num_threads(team) \
         schedule(static) default(none) \
         shared(effp,effp1,idone,obeg,obuf,flow_offs,chain,n) \
         reduction(|:statuses) reduction(min:idone_min,odone_min) reduction(max:idone_max,odone_max)
