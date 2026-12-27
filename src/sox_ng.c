@@ -5488,6 +5488,34 @@ static int dsd_run_native_transcode(void)
   free(dsd_output_permutation);
   dsd_output_permutation=NULL;dsd_output_permutation_count=0;
 
+  /* Both stages have independently checked counts. The capture file and
+   * destination can coexist during replay, so admit their combined extent. */
+  if (auto_headroom) {
+    if (have_length && pcm_total>(uint64_t)INT64_MAX/(channels*sizeof(double))) {
+      lsx_fail("native DSD transcode: known binary64 spool extent exceeds signed file offsets");
+      goto cleanup;
+    }
+    if (lsx_dsd_f64_spool_open(&spool,pcm_hz,channels)!=PCM_F64_OK) {
+      lsx_fail("native DSD transcode: cannot open binary64 spool");
+      goto cleanup;
+    }
+  }
+  if (have_length) {
+    const sox_format_handler_t *handler=sox_write_handler(
+        ofile->filename,ofile->filetype,NULL);
+    uint64_t output_bytes;
+    if (!handler || !lsx_dsd_output_file_extent(handler->names[0],bit_total,
+        channels,sox_dsd_layout_dff_lsco(layout,NULL),&output_bytes)) {
+      lsx_fail("native DSD transcode: disk admission: output extent is unrepresentable");
+      goto cleanup;
+    }
+    if (lsx_dsd_job_disk_check(spool.file,
+        auto_headroom?pcm_total*channels*sizeof(double):0,
+        ofile->filename,output_bytes)) {
+      lsx_fail("native DSD transcode: disk admission before coordinator startup: %s",strerror(errno));
+      goto cleanup;
+    }
+  }
   sox_dsd_decode_options_init_extended(&options);
   options.native_hz=in_hz;
   options.output_hz=pcm_hz;
@@ -5506,8 +5534,7 @@ static int dsd_run_native_transcode(void)
     goto cleanup;
   }
   if (auto_headroom) {
-    if (lsx_dsd_f64_spool_open(&spool,pcm_hz,channels)!=PCM_F64_OK ||
-        lsx_dsd_f64_encode_scan_begin(&pipeline.encoder)!=SOX_DSD_OK) {
+    if (lsx_dsd_f64_encode_scan_begin(&pipeline.encoder)!=SOX_DSD_OK) {
       lsx_fail("native DSD transcode: cannot establish AUTO binary64 scan");
       goto cleanup;
     }
