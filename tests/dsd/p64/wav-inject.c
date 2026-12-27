@@ -27,6 +27,6 @@ int __wrap_statvfs(const char *path,struct statvfs *st)
 }
 int __wrap_posix_fallocate(int fd,off_t at,off_t len)
 {
-  if ((mode("header") && at==0) || (mode("payload") && at>0)) return ENOSPC;
+  if ((mode("header") && at==0) || (mode("payload") && at>0) || (mode("pad") && at>0 && len==1)) return ENOSPC;
   return __real_posix_fallocate(fd,at,len);
 }
