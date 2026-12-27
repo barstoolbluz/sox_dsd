@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Per-job requested-allocation bound for the historical paced legacy SRC.
+Independent integer arithmetic; never changes the phase clock or admits a
+job in production. Refuse to report a whole-job pass without external bounds.
+"""
+from fractions import Fraction
+import argparse, json, subprocess
+
+U64=(1<<64)-1
+I64=(1<<63)-1
+ROLES={(88200,2822400),(176400,5644800),(352800,11289600),
+       (352800,22579200),(176400,22579200),(705600,45158400),(176400,45158400)}
+
+def ceil(x):
+    return -(-x.numerator//x.denominator)
+
+def storage(exe,src,dst,minimum,frames,lanes,concurrent,auto,delivery_hold=0):
+    rows=subprocess.check_output([exe,str(src),str(dst),str(minimum)],text=True).splitlines()
+    tag,a,b,m,ctx,stage,refl,coef,raw,pad=rows[0].split()
+    assert tag=="plan" and (int(a),int(b),int(m))==(src,dst,minimum)
+    ctx,stage,refl,coef,raw,pad=map(int,(ctx,stage,refl,coef,raw,pad))
+    raw*=8
+    assert 0<len(rows)<=20
+    if src==dst:
+        assert len(rows)==1
+        return dict(requested=lanes*ctx,positive_drift=0,negative_drift=0,gain=str(Fraction(1)),
+                    coefficient_bytes=0,raw_bytes=0,cache_bytes=0,cap_bytes=[],padding_limit=pad)
+    stages=[]
+    for row in rows[1:]:
+        tag,kind,*values=row.split()
+        assert tag=="stage"
+        n,d,pre,post,D,taps,remL,remM=map(int,values)
+        stages.append((kind,n,d,pre,post,D,taps,remL,remM))
+    assert stages
+    nominal=Fraction(dst,src)
+    actual=Fraction(1)
+    for _,n,d,*_ in stages: actual*=Fraction(n,d)
+    if frames is None:
+        assert actual==nominal,"unknown input needs finite duration or exact gain"
+        surplus=deficit=0
+    else:
+        diff=(actual-nominal)*frames
+        surplus=ceil(max(diff,0));deficit=ceil(max(-diff,0))
+    # Source role: positive drift persists until the caller's finite target.
+    # Downstream clock is exact. delivery_hold covers external finite
+    # target's independent rounding in the legacy composite.
+    hold=surplus+delivery_hold
+    B=Q=128;bias=0;H=[];cache=0;deferred=False
+    for i,(kind,n,d,pre,post,D,taps,remL,remM) in enumerate(stages):
+        gain=Fraction(n,d);e=0
+        if kind=="dft":
+            K=D-taps+1
+            assert D>0 and D<=(1<<31)-1 and K>=max(n,d)
+            assert 0<=remL<n and 0<=remM<d
+            if n&(n-1)==0:
+                assert remL==0 and D%n==K%n==0 and D//n>=2
+            e=ceil(Fraction(n+d-2,d))
+            R=max(pre,ceil(Fraction(D,n))-1)
+            coef+=D*8;raw=max(raw,taps*8);cache=max(cache,D*20)
+            if i==len(stages)-1 and dst>64*src:
+                # Deferred stage accumulates surplus at its input, not its
+                # single-block output. Convert all holdback up to input frames.
+                R=max(R,pre+bias+ceil(Fraction((e+1)*d,n)))
+                R+=ceil(Fraction(hold*d,n))
+                H.extend([R+Q,D]);deferred=True;break
+            loops=(R+B)//(K//n)
+            b=min(loops*ceil(Fraction(K,d)),ceil((R+B)*gain)+e)
+            q=b+D if loops else 0
+        elif kind=="half":
+            assert n==1 and d==2
+            R=max(pre,post);b=q=ceil(Fraction(R+B-post,2))
+        else:
+            assert kind=="poly" and post>=ceil(1/gain)-1
+            R=max(pre,post)
+            X=R+B-post;b=ceil(X*gain)+1;q=b+1;e=ceil(gain)
+            assert max(X,b,q)<(1<<31)-1
+        H.append(R+Q)
+        bias=ceil((bias+pre)*gain)+e
+        B,Q=b,q
+    if not deferred: H.append(bias+1+Q+hold)
+    caps=[]
+    for i,h in enumerate(H):
+        need=8*h+(0 if deferred and i==len(H)-1 else 16384)
+        cap=1<<(max(16384,need)-1).bit_length()
+        caps.append(cap)
+    meta=ctx+(len(stages)+1)*stage+refl
+    # All lane FIFOs; during simultaneous reallocs each lane may have
+    # one old allocation live. AUTO can retain both old/new coefficient
+    # banks while replacing contexts, but never two complete context arrays.
+    requested=lanes*(sum(caps)+meta)+concurrent*max(caps)+(2 if auto and lanes>1 else 1)*coef+raw+cache
+    return dict(requested=requested,positive_drift=surplus,negative_drift=deficit,
+        gain=str(actual),coefficient_bytes=coef,raw_bytes=raw,cache_bytes=cache,
+        cap_bytes=caps,padding_limit=pad)
+
+def job(exe,src,working,native,minimum,frames,lanes,concurrent,auto):
+    assert (working,native) in ROLES and 1<=src<=0xffffffff
+    assert 1<=concurrent<=lanes<=64
+    assert frames is None or 0<=frames<=U64
+    originally_unknown=frames is None
+    if frames is None:
+        odd=src
+        while odd%2==0: odd//=2
+        if odd not in (375,11025): frames=src*86400
+    working_frames=None if frames is None else ceil(Fraction(frames*working,src))
+    a=storage(exe,src,working,minimum,frames,lanes,concurrent,auto)
+    b=storage(exe,working,native,minimum,working_frames,lanes,concurrent,auto,
+              ceil(Fraction(2*native,working))+2)
+    assert b["positive_drift"]==b["negative_drift"]==0
+    # Signed input count and file offset checks are independent of duration.
+    native_frames=None if frames is None else (2*frames*native+src)//(2*src)
+    spool=None if auto and frames is None else (4*lanes*frames if auto else 0)
+    dsf_data=None if native_frames is None else ceil(Fraction(native_frames,32768))*4096*lanes
+    count_ok=None if frames is None else (frames*lanes<=U64 and native_frames*lanes<=U64
+        and frames<=I64 and working_frames<=I64 and (not auto or frames*4<=I64)
+        and dsf_data+92<=I64)
+    return dict(src=src,working=working,native=native,minimum=minimum,
+        declared_unknown=originally_unknown,source_extent_bound=frames,
+        lanes=lanes,concurrent_realloc_lanes=concurrent,source=a,interpolator=b,
+        requested_SRC_bytes=a["requested"]+b["requested"],spool_disk_bytes=spool,
+        dsf_audio_disk_bytes=dsf_data,known_extent_arithmetic_ok=count_ok,
+        whole_job_admitted=False,missing=["effects/controller heap and other allocations",
+          "codec and writer buffers","allocator metadata and fragmentation","thread stack and TLS",
+          "disk free space and cgroup file-cache policy","actual pinned compiler/topology"])
+
+# These are external upper bounds, not observations or arbitrary allowances.
+# No unknown field is treated as zero. File cache includes both spool and
+# writer, including dirty pages and filesystem metadata charged to cgroup.
+REQUIRED=("non_SRC_heap", "allocator_overhead", "thread_stack_TLS",
+          "cgroup_file_cache", "other_cgroup_charge", "output_metadata_disk",
+          "disk_available", "simultaneous_threads", "physical_cores")
+def compose_budget(report,external):
+    absent=[k for k in REQUIRED if k not in external or external[k] is None]
+    if absent:return dict(status="INCOMPLETE",missing=absent)
+    for k in REQUIRED:
+        if type(external[k]) is not int or external[k]<0: raise ValueError(k)
+    if report["known_extent_arithmetic_ok"] is None:
+        return dict(status="INCOMPLETE",missing=["finite disk extent or authorized streaming disk policy"])
+    memory=report["requested_SRC_bytes"]+sum(external[k] for k in REQUIRED[:5])
+    disk=report["spool_disk_bytes"]+report["dsf_audio_disk_bytes"]+external["output_metadata_disk"]
+    checks=dict(counts=report["known_extent_arithmetic_ok"],
+        memory=memory<=32*1024**3,disk=disk<=external["disk_available"],
+        threads=1<=external["simultaneous_threads"]<=48,
+        cores=1<=external["physical_cores"]<=16)
+    return dict(status="WITHIN_DECLARED_BOUNDS" if all(checks.values()) else "OVER_OR_INVALID",
+        memory_bytes=memory,disk_bytes=disk,checks=checks,
+        note="Conditional arithmetic, not a production admission decision or measured upper bounds")
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("planner");p.add_argument("source",type=int)
+    p.add_argument("working",type=int);p.add_argument("native",type=int)
+    p.add_argument("dft_min",type=int)
+    p.add_argument("frames",help="integer per-lane length or unknown")
+    p.add_argument("lanes",type=int);p.add_argument("concurrent",type=int)
+    p.add_argument("--auto",action="store_true")
+    p.add_argument("--external-bounds",help="JSON of independently established upper bounds")
+    a=p.parse_args()
+    report=job(a.planner,a.source,a.working,a.native,a.dft_min,
+          None if a.frames=="unknown" else int(a.frames),a.lanes,a.concurrent,a.auto)
+    if a.external_bounds:
+        with open(a.external_bounds) as f: report["conditional_budget"]=compose_budget(report,json.load(f))
+    print(json.dumps(report,indent=2))
+if __name__=="__main__":main()
