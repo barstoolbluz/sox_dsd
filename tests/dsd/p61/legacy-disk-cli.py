@@ -44,7 +44,7 @@ for channels, frames in ((1, 7), (2, 513), (2, 1100)):
             if existing:
                 dest.write_bytes(marker)
             env = dict(os.environ, P60_SPOOL_BLOCKS=str(sb), P60_OUTPUT_BLOCKS=str(ob))
-            args = [str(binary), "--precision", "legacy", "--single-threaded", "--temp", str(spool)]
+            args = [str(binary), "--precision", "32", "--single-threaded", "--temp", str(spool)]
             if auto:
                 args.append("--auto-headroom")
             r = subprocess.run(args + [str(source), "-r", "dsd64", str(dest)], env=env, capture_output=True)
