@@ -443,11 +443,17 @@ static int dsf_startwrite(sox_format_t *ft)
 	dsf->bps = ft->encoding.bits_per_sample;
 	dsf->block_size = LSX_DSD_DSF_BLOCK_BYTES;
 
+	if (lsx_dsd_output_reserve(ft,HEADER_SIZE))
+		return SOX_EOF;
 	dsf->block = lsx_calloc(dsf->chan_num, (size_t)dsf->block_size);
 	if (!dsf->block)
 		return SOX_ENOMEM;
-
-	return dsf_writeheader(ft);
+	if (dsf_writeheader(ft)) {
+		free(dsf->block);
+		dsf->block=NULL;
+		return SOX_EOF;
+	}
+	return SOX_SUCCESS;
 }
 
 static int dsf_write_buf(sox_format_t *ft)

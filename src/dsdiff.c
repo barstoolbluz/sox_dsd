@@ -599,6 +599,10 @@ static int dff_startwrite(sox_format_t *ft)
 	dff->data_size = 0;
 	dff->bit_pos = 0;
 	dff->write_error = SOX_SUCCESS;
+	if (lsx_dsd_output_reserve(ft,lsx_dsd_dff_header_bytes(
+	    ft->signal.channels,dff->metadata.layout &&
+	        dff->metadata.layout->lsco_present)))
+		return SOX_EOF;
 	dff->buf = lsx_calloc(ft->signal.channels, 1);
 	if (!dff->buf)
 		return SOX_ENOMEM;

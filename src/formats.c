@@ -1591,6 +1591,22 @@ static sox_format_t * open_write(
   /* Read and write starters can change their formats. */
   if (ft->handler.startwrite && (ft->handler.startwrite)(ft) != SOX_SUCCESS){
     lsx_fail("can't open output file `%s': %s", ft->filename, ft->sox_errstr);
+#if defined(__linux__)
+    /* Legacy w+b already committed the truncation. On a DSF/DFF header
+     * error, remove only the regular pathname still identifying our opened
+     * descriptor. Never unlink stdout, a memory stream, a device or a
+     * retargeted/symlink entry. */
+    if (ft->fp && ft->fp!=stdout && path && *path &&
+        (!strcmp(ft->handler.names[0],"dsf") ||
+         !strcmp(ft->handler.names[0],"dff"))) {
+      struct stat opened,entry;
+      if (!fstat(fileno((FILE *)ft->fp),&opened) &&
+          !lstat(path,&entry) && S_ISREG(entry.st_mode) &&
+          S_ISREG(opened.st_mode) && opened.st_dev==entry.st_dev &&
+          opened.st_ino==entry.st_ino)
+        unlink(path);
+    }
+#endif
     goto error;
   }
 
@@ -2193,6 +2209,30 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
   if (cancel_requested && cancel_requested()) {
     lsx_fail("native DSD: cancelled before output commit");goto fail;
   }
+  /* Space may have changed during the AUTO scan or pathname acquisition.
+   * Recheck the actual retained descriptor before the destructive commit.
+   * Unknown/empty length still needs the complete header. No reservation
+   * is made on an existing target before commit. */
+  {
+    uint64_t frames=0,extent;
+    if (signal->length!=SOX_UNSPEC && signal->length!=SOX_UNKNOWN_LEN &&
+        signal->length!=SOX_IGNORE_LENGTH) {
+      if (signal->length%signal->channels) {
+        lsx_fail("native DSD: disk admission: invalid interleaved extent");
+        goto fail;
+      }
+      frames=signal->length/signal->channels;
+    }
+    if (!lsx_dsd_output_file_extent(handler->names[0],frames,signal->channels,
+        sox_dsd_layout_dff_lsco(layout,NULL),&extent)) {
+      lsx_fail("native DSD: disk admission: output extent is unrepresentable");
+      goto fail;
+    }
+    if (lsx_dsd_spool_check_extent(stream,extent)) {
+      lsx_fail("native DSD: disk admission on acquired output descriptor: %s",strerror(errno));
+      goto fail;
+    }
+  }
   /* DESTRUCTIVE COMMIT: all metadata, alias, descriptor and seek checks
    * above have succeeded. Existing regular files are truncated via exactly
    * the descriptor that the DSF/DFF writer will use. */
@@ -2210,7 +2250,11 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
 fail:
   if (stream && stream!=stdout) {fclose(stream);stream=NULL;ft->fp=NULL;}
   else if (fd>=0 && !stdout_path) close(fd);
-  if (created && !committed && !lstat(path,&current_link) &&
+  /* A newly created entry belongs to this attempt before and after
+   * commit. An existing direct regular entry is removable only after the
+   * destructive commit. Revalidate the exact identity; never unlink an
+   * unrelated replacement, symlink or redirected stdout. */
+  if (!stdout_path && (created || committed) && !lstat(path,&current_link) &&
       S_ISREG(current_link.st_mode) && same_object(&current_link,&after))
     unlink(path);
   if (ft) {
