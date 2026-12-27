@@ -4,7 +4,7 @@ set -euo pipefail
 S=$(realpath "$1"); B=$(realpath "$2"); O=$(realpath "$3"); T=$(realpath "${4:-$S/tests/dsd/p63}")
 cd "$S"
 C=(-DHAVE_CONFIG_H -I"$B" -Isrc -Isrc/sdm12/predictive -O2 -g -fopenmp -ffp-contract=off -fno-fast-math -fno-lto -fexcess-precision=standard -frounding-math -fno-unsafe-math-optimizations -fno-finite-math-only -fsigned-zeros -ftrapping-math)
-for n in libsox_i sox_ng formats formats_i effects effects_i_dsp rate fifo dsd dsd_f64 dsd_f64_decode dsd_decode dsd_public pcm_f64 pcm_f64_io pcmdsd dsf dsdiff dsd_plan dsd_layout dsd_packed dsd_sdm7 dsd_sdm12; do
+for n in libsox_i sox_ng formats formats_i effects effects_i_dsp rate fifo dsd dsd_f64 dsd_f64_decode dsd_decode dsd_public pcm_f64 pcm_f64_io pcmdsd dsf dsdiff dsd_plan dsd_layout dsd_packed dsd_edge dsd_sdm7 dsd_sdm12; do
  gcc "${C[@]}" -c "src/$n.c" -o "$O/$n.o"
 done
 gcc "${C[@]}" -c "$T/memory-snapshot.c" -o "$O/snapshot.o"
