@@ -135,7 +135,8 @@ something other than what it meant. Both default to the safe reading.
 
 `--null-extra-arg=ARG` supplies an argument used only for `-t null` runs,
 repeatably. From P04 a named channel layout must be explicitly discardable, so
-`-t null` exits 2 without `--dsd-layout-loss warn`. The harness probes both
+`-t null` exits 2 without `--dsd-layout-loss warn` (since 1.1.5 only for
+layouts other than mono and stereo). The harness probes both
 binaries first and uses the one invocation they share; where none exists,
 because one arm does not recognise the option at all, it records those
 workloads as `unavailable` with that reason instead of counting failures. A

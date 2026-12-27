@@ -29,6 +29,7 @@ SoX DSD normally decides whether to reconstruct, encode, or preserve native bits
 |---|---|
 | Convert DSF to normal WAV | `sox music.dsf music.wav` |
 | Choose 24-bit / 96 kHz PCM | `sox music.dsf -r 96k -b 24 music-96k.wav` |
+| Convert DSF to FLAC (or WavPack, AIFF, MP3, Ogg Vorbis, Opus) | `sox music.dsf music.flac` |
 | Convert uncompressed DSDIFF to PCM | `sox music.dff -r 176400 music.wav` |
 | Encode WAV to DSD64 | `sox master.wav master.dsf` |
 | Encode to DSD128 | `sox master.wav -r dsd128 master.dsf` |
@@ -174,6 +175,23 @@ sox recording.dsf -r 96k -b 24 filtered.wav highpass 20
 ```
 
 A higher PCM output clock does **not** automatically select a wider reconstruction profile or create more recorded ultrasonic information. The decoder's own transfer function and the final output clock both influence what survives.
+
+### Output formats
+
+Since 1.1.5 a decode can write FLAC, WavPack, MP3, MP2, Ogg Vorbis and Opus as well as WAV, AIFF, AU, W64 and CAF; earlier releases refused a destination without a plain PCM encoding.
+
+```bash
+# 24-bit FLAC at the default rate; 16-bit FLAC at 44.1 kHz.
+sox source.dsf decoded.flac
+sox source.dsf -b 16 -r 44100 decoded.flac
+
+# MP3 at 44.1 kHz.
+sox source.dsf -r 44100 decoded.mp3
+```
+
+- FLAC and WavPack are 24-bit unless `-b` gives another precision that the codec writes. They hold the samples of the same decode to WAV, and so do AIFF and AU. W64 and CAF are written by libsndfile, which truncates to 24 bits where the WAV writer rounds, so a 24-bit decode to them can be one LSB lower.
+- MP3, MP2 and Opus write rates up to 48 kHz. A DSD decode gives 44.1 kHz or more, so it can reach only 44.1 and 48 kHz for MP3 and MP2, and only 48 kHz for Opus. Without `-r`, a decode gets 48 kHz and a warning, as PCM input does; so does a `rate` effect at a higher rate. An explicit `-r` that the writer cannot use is refused. The same applies to every writer with a list of rates, CDDA (`.cdr`, 44.1 kHz) among them. The lossy codecs have no sample precision, so `-b` with them is refused.
+- Limits are checked before the file is created: FLAC holds at most 8 channels and 1,048,575 Hz (a wideband decode of DSD1024, 1,411,200 Hz, is refused), Vorbis at most 255 channels and 200 kHz (the default decodes of DSD256 to DSD1024, 352.8 and 705.6 kHz, need `-r`), MP3 and MP2 at most 2 channels, Opus at most 8. If a writer still refuses when it starts (an invalid `-C`, for example), `sox` removes the empty file that it created; a file that existed before stays, emptied by the failed open, as with PCM input.
 
 ### Reference level: `preserve` and `sacd`
 
@@ -442,7 +460,7 @@ sox --dsd-layout FL,FR source.dff labeled.dsf
 sox --dsd-layout-loss warn source.dsf destination.dff
 ```
 
-Names include `MONO`, `FL`, `FR`, `FC`, `LFE`, `BL`, `BR`, `SL`, `SR`, and `unknown`. Layout-loss policy defaults to **`error`**. A `warn` override cannot make an invalid DSF channel-role mapping legal. For unusual multichannel files, inspect the plan before committing to a conversion.
+Names include `MONO`, `FL`, `FR`, `FC`, `LFE`, `BL`, `BR`, `SL`, `SR`, and `unknown`. Layout-loss policy defaults to **`error`**. Every destination carries mono and stereo. Of the other layouts, WAV carries what its speaker mask can state; FLAC the orders that libFLAC assumes for 3, 4, 5, 6 and 8 channels (quad, and 5.0 and 5.1 with *side* left and right, `--dsd-layout FL,FR,FC,LFE,SL,SR`); WavPack the leading channels of FL, FR, FC, LFE, BL, BR (5.1 with back left and right among them); other destinations refuse them unless `--dsd-layout-loss warn` is given. A DSF 5.1 file names back left and right, so it goes to WAV or WavPack as it is, and to FLAC only with an assignment or the option. Up to 1.1.4, stereo needed the option too, except in WAV. With the option, 3 to 8 channels to Vorbis or Opus are written in their source order, but these codecs define their own order (for 5.1: FL, FC, FR, BL, BR, LFE), so players assign other speakers to them. A `warn` override cannot make an invalid DSF channel-role mapping legal. For unusual multichannel files, inspect the plan before committing to a conversion.
 
 ### `soxi`: native properties without decoding
 
@@ -591,6 +609,8 @@ The noise-shaper study exercised the low-level legacy route `rate -v RATE sdm -f
 | WSD output fails | WSD is supported for input only |
 | A DoP WAV plays as noise | Stop playback; the path or device may not accept marker-bearing DoP |
 | Channel-role write fails | Destination container cannot represent the declared mapping; inspect with `--plan` |
+| MP3, MP2 or Opus output is 48 kHz | The writer accepts at most 48 kHz; for MP3 and MP2 give `-r 44100` for 44.1 kHz |
+| `-b 16` with MP3, Ogg Vorbis or Opus output is refused | Lossy codecs have no sample precision; omit `-b` |
 | `--plan` succeeds but real encoding fails | Preflight cannot predict every sample-dependent numerical or disk error |
 
 A useful diagnosis sequence:

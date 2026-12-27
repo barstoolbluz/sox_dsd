@@ -88,7 +88,10 @@ multichannel PCM still requires an explicit assignment for DSF output.
 Ordinary PCM-to-PCM behavior does not change.
 
 Loss of known identity to a destination that cannot encode it **fails before
-output creation**. `--dsd-layout-loss warn` authorizes an explicit diagnostic
+output creation**. Since 1.1.5 every destination, raw PCM included, encodes
+mono and stereo (left, right) by convention, FLAC also the default orders
+that libFLAC assumes for 3, 4, 5, 6 and 8 channels, and WavPack the order of
+the mask that SoX writes; the rule applies to other layouts. `--dsd-layout-loss warn` authorizes an explicit diagnostic
 and metadata loss at a generic PCM destination or writes an unspecified WAV
 mask; it never authorizes false DSF channel type. The policy applies to DSD
 sources or explicit assignments, not to ordinary PCM-to-PCM workflows.
@@ -98,8 +101,8 @@ Examples:
 ```sh
 # Explicit side-versus-back assignment for an ambiguous DFF source:
 sox_ng in.dff --dsd-layout FL,FR,BL,BR out.dsf
-# Allow loss only if intentional:
-sox_ng in.dsf --dsd-layout-loss warn -e signed-integer -b 16 out.raw
+# Allow loss only if intentional (here 5.1, which raw PCM cannot state):
+sox_ng in-5.1.dsf --dsd-layout-loss warn -e signed-integer -b 16 out.raw
 ```
 
 ## Evidence and limits
