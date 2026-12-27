@@ -50,7 +50,7 @@ int main(void)
     CHECK(lsx_rate_f64_create_legacy_effect(&cfg,&r)==SOX_DSD_OK);
     CHECK(lsx_rate_f64_clone_pristine(r,&s)==SOX_DSD_OK);
     CHECK(lsx_rate_f64_save(r,&saved));
-    CHECK(lsx_rate_f64_process(r,input,&n,output,&m)==SOX_DSD_OK);
+    CHECK(lsx_rate_f64_process(r,input,&n,output,&m)==SOX_DSD_NEED_INPUT && n==513);
     CHECK(lsx_rate_f64_restore_ready(r,saved));
     lsx_rate_f64_restore(r,saved);
     lsx_rate_f64_checkpoint_destroy(saved);
