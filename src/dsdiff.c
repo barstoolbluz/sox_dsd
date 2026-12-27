@@ -639,8 +639,17 @@ static int dff_check_write_extent(sox_format_t *ft, size_t frames)
   if (dff->data_size <= UINT64_MAX / 8u) {
     remaining = ((UINT64_MAX / 8u - dff->data_size) /
         ft->signal.channels) * 8u;
-    if (dff->bit_pos <= remaining && frames <= remaining - dff->bit_pos)
+    if (dff->bit_pos <= remaining && frames <= remaining - dff->bit_pos) {
+      /* The current file position precedes the pending partial group.
+       * Reserve its complete physical bytes and final IFF pad as well. */
+      uint64_t n=(uint64_t)frames/8+
+          ((uint64_t)frames%8+dff->bit_pos+7)/8;
+      uint64_t bytes=n*ft->signal.channels;
+      uint64_t pad=(dff->data_size+bytes)&1u;
+      if (lsx_dsd_output_reserve(ft,bytes+pad))
+        return dff->write_error=SOX_EOF;
       return SOX_SUCCESS;
+    }
   }
   lsx_fail_errno(ft, SOX_EOF, "DSDIFF padded interleaved count overflow");
   return dff->write_error = SOX_EOF;

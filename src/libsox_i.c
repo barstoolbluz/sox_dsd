@@ -23,6 +23,7 @@
 
 #if defined(__linux__)
   #include <fcntl.h>
+  #include <sys/stat.h>
 #endif
 
 #ifdef HAVE_IO_H
@@ -192,17 +193,17 @@ void lsx_close_tmpfile(FILE *fp)
  * space estimate. The filesystem arbitrates simultaneous channel spools.
  * Use the actual logical write position (includes pending stdio bytes),
  * rather than a source-frame count or an untrusted input length.
- * This helper is only for disposable, sequential, seekable spool files.
+ * This helper is only for sequential writes to seekable regular files.
  * A failed write after successful reservation remains an ordinary I/O error;
  * callers discard the job and close the spool on either failure. */
-int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
+static int dsd_disk_reserve(FILE *fp, uint64_t bytes, const char *what)
 {
   if (!bytes) return 0;
 #if defined(__linux__)
   {
     off_t pos=ftello(fp), end;
     int rc;
-    if (pos<0) rc=errno;
+    if (pos<0) rc=errno?errno:EIO;
     else if (bytes>(uint64_t)INT64_MAX-(uint64_t)pos ||
         (end=(off_t)((uint64_t)pos+bytes))<0 ||
         (uint64_t)end!=(uint64_t)pos+bytes) rc=EFBIG;
@@ -210,7 +211,7 @@ int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
       do rc=posix_fallocate(fileno(fp),pos,end-pos); while (rc==EINTR);
     }
     if (rc) {
-      lsx_fail("DSD headroom spool: disk reservation failed: %s",strerror(rc));
+      lsx_fail("%s: disk reservation failed: %s",what,strerror(rc));
       errno=rc;
       return -1;
     }
@@ -219,6 +220,38 @@ int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
   /* No equivalent reservation has been qualified on this platform. Retain
    * the existing checked-write path; do not claim resource admission. */
   (void)fp;
+  (void)what;
+#endif
+  return 0;
+}
+
+int lsx_dsd_spool_reserve(FILE *fp, uint64_t bytes)
+{
+  return dsd_disk_reserve(fp,bytes,"DSD headroom spool");
+}
+
+int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes)
+{
+#if defined(__linux__)
+  struct stat st;
+  if (!bytes || !ft->seekable || ft->io_type!=lsx_io_file ||
+      (ft->filename && !*ft->filename)) return 0; /* memory write API */
+  if (fstat(fileno((FILE *)ft->fp),&st)) {
+    int rc=errno;
+    lsx_fail_errno(ft,rc,"DSD output: cannot inspect disk allocation: %s",strerror(rc));
+    return -1;
+  }
+  /* Device files and other special streams retain their existing I/O
+   * contract; only regular files support a checked disk reservation. */
+  if (!S_ISREG(st.st_mode)) return 0;
+  if (dsd_disk_reserve((FILE *)ft->fp,bytes,"DSD output")) {
+    int rc=errno;
+    lsx_fail_errno(ft,rc,"DSD output: disk reservation failed: %s",strerror(rc));
+    return -1;
+  }
+#else
+  (void)ft;
+  (void)bytes;
 #endif
   return 0;
 }

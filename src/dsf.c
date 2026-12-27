@@ -474,8 +474,26 @@ static int dsf_check_write_extent(sox_format_t *ft, size_t frames)
 {
   struct dsf *dsf = ft->priv;
   uint64_t limit = UINT64_MAX / dsf->chan_num;
-  if (dsf->scount <= limit && frames <= limit - dsf->scount)
+  if (dsf->scount <= limit && frames <= limit - dsf->scount) {
+    /* Reserve complete physical DSF blocks, including the pending padded
+     * final block, before changing either sample or packed writer state. */
+    uint64_t block_frames=(uint64_t)dsf->block_size*8,
+        block_bytes=(uint64_t)dsf->block_size*dsf->chan_num,
+        pending=(uint64_t)dsf->block_pos*8+dsf->bit_pos,
+        tail=(uint64_t)frames%block_frames+pending,
+        blocks=(uint64_t)frames/block_frames+tail/block_frames+
+          !!(tail%block_frames);
+    if (blocks>UINT64_MAX/block_bytes) {
+      lsx_fail_errno(ft,EFBIG,"DSF padded disk extent overflow");
+      dsf->write_failed=1;
+      return SOX_EOF;
+    }
+    if (lsx_dsd_output_reserve(ft,blocks*block_bytes)) {
+      dsf->write_failed=1;
+      return SOX_EOF;
+    }
     return SOX_SUCCESS;
+  }
   lsx_fail_errno(ft, SOX_EOF, "DSF interleaved count overflow");
   dsf->write_failed = 1;
   return SOX_EOF;
