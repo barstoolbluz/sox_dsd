@@ -2350,6 +2350,65 @@ static sox_dsd_layout_t *dsd_default_layout(unsigned channels)
   return p;
 }
 
+/* FLAC and WavPack carry lossless PCM under their own encoding names, so
+ * they accept none of the plain PCM encodings that preflight tries first.
+ * Take the codec's integer encoding at the first precision that it writes,
+ * in the same order: 24, 32, 16, 8 bits. */
+static sox_bool dsd_codec_encoding(sox_format_handler_t const *handler,
+    sox_encoding_t *encoding, unsigned *bits)
+{
+  static unsigned const precisions[]={24,32,16,8};
+  unsigned const *formats=handler->write_formats;
+  size_t k, i;
+  for (k=0;formats && k<sizeof(precisions)/sizeof(precisions[0]);k++)
+    for (i=0;formats[i];) {
+      unsigned e=formats[i++];
+      sox_bool listed=sox_false;
+      for (;formats[i];i++) if (formats[i]==precisions[k]) listed=sox_true;
+      i++;
+      if (listed && (e==SOX_ENCODING_FLAC || e==SOX_ENCODING_WAVPACK)) {
+        *encoding=(sox_encoding_t)e;
+        *bits=precisions[k];
+        return sox_true;
+      }
+    }
+  return sox_false;
+}
+
+/* The speaker mask of the channel order that a destination without a layout
+ * field implies for a channel count, 0 when it implies none.  FLAC has a
+ * default order for each channel count (RFC 9639, channel bits of the frame
+ * header), and SoX writes no channel-mask tag: these are the masks that
+ * libFLAC 1.5 assigns on decoding (side, not back, left and right for 5 and
+ * 6 channels; 7 channels need back centre, which has no role).  The WavPack
+ * writer writes FC for mono, FL FR for stereo, else the mask
+ * (1 << channels) - 1. */
+static uint32_t dsd_implied_mask(char const *kind, unsigned channels)
+{
+  static uint32_t const flac[9]={0,0x4,0x3,0x7,0x33,0x607,0x60f,0,0x63f};
+  if (!strcmp(kind,"flac")) return channels<9? flac[channels]:0;
+  if (!strcmp(kind,"wv"))
+    return channels==1? 0x4: channels==2? 0x3: channels<32? (1U<<channels)-1: 0;
+  return 0;
+}
+
+/* Whether the destination's implied order states every channel's role:
+ * the roles form the implied mask, in ascending mask order. */
+static sox_bool dsd_layout_implied(sox_dsd_layout_t const *layout,
+    char const *kind)
+{
+  unsigned i, channels=sox_dsd_layout_channels(layout), *order;
+  uint32_t mask, implied=dsd_implied_mask(kind,channels);
+  sox_bool same;
+  if (!implied) return sox_false;
+  order=lsx_malloc(channels*sizeof(*order));
+  same=sox_dsd_layout_wav_mask(layout,&mask,order,channels)==SOX_DSD_OK &&
+      mask==implied;
+  for (i=0;same && i<channels;++i) if (order[i]!=i) same=sox_false;
+  free(order);
+  return same;
+}
+
 /* An output plan consumes a private snapshot, never borrowed handler memory.
  * Results are checked against the chosen file handler before opening it. */
 static sox_dsd_layout_t *dsd_plan_output(char const *path,
@@ -2500,6 +2559,10 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
       has_identity=sox_true;
   }
   if (!native_output && !wav_output) {
+    if (has_identity && dsd_layout_implied(layout,kind)) {
+      sox_dsd_layout_free(layout);
+      return NULL;
+    }
     if (has_identity && !dsd_layout_loss_warn) {
       lsx_fail("destination `%s' cannot carry named channel identity; use --dsd-layout-loss warn to allow loss",kind);
       sox_dsd_layout_free(layout);
@@ -3136,6 +3199,14 @@ static void preflight_dsd(void)
       }
     }
   }
+  if (!spec.output_pcm_capable) {
+    sox_bool dsd_route=has_new_effect;
+    for (i=0;i<input_count;i++)
+      if (files[i]->ft->encoding.encoding==SOX_ENCODING_DSD) dsd_route=sox_true;
+    if (dsd_route)
+      spec.output_pcm_capable=dsd_codec_encoding(handler,
+          &spec.fallback_encoding,&spec.fallback_bits);
+  }
   /* The DSD fallback table above intentionally is not a generic SoX codec
    * list. A PCM-only --plan can report a valid legacy writer even when that
    * writer uses an encoding such as FLAC rather than signed PCM. Native64
@@ -3412,6 +3483,10 @@ static void preflight_dsd(void)
     }
     if (handler->write_rates) for (k=0;handler->write_rates[k];k++)
       if (handler->write_rates[k]==active->output_rate) rate_ok=sox_true;
+    /* FLAC's STREAMINFO block holds at most 8 channels and a 20-bit rate;
+     * the encoder would fail only after creating the file. */
+    if (!strcmp(kind,"flac") &&
+        (active->output_rate>1048575 || wanted>8)) rate_ok=sox_false;
     if (!rate_ok || ((handler->flags & SOX_FILE_CHANS) &&
         !((wanted==1 && (handler->flags & SOX_FILE_MONO)) ||
           (wanted==2 && (handler->flags & SOX_FILE_STEREO)) ||
