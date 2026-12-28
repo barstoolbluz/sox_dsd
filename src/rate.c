@@ -36,6 +36,7 @@
 #endif
 
 #include "sox_i.h"
+#include <inttypes.h>
 #include "dsd_compat_math/legacy-trig.h"
 #include "dsd_kernels.h"
 #include "fft4g.h"
@@ -122,6 +123,7 @@ typedef struct stage {
   unsigned   checked, failed; /* finite stage allocation failure is terminal */
   unsigned   ordered_fft_tier; /* private finite SRC only; immutable */
   int        dft_filter_num; /* Which, if any, of the 2 DFT filters to use */
+  size_t     edge_discard; /* initial DFT output padding, decoder only */
 
   /* For a stage with variable L/M: */
   union {               /* 32bit.32bit fixed point arithmetic */
@@ -266,6 +268,7 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
   int const overlap = f->num_taps - 1;
 
   while (blocks && p->remL + p->L * num_in >= f->dft_length) {
+    size_t kept;
     --blocks;
     div_t divd = div(f->dft_length - overlap - p->remL + p->L - 1, p->L);
     sample_t const * input = lsx_fifo_read_ptr(&p->fifo);
@@ -316,9 +319,9 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
             i += p->step.parts.integer)
           output[j] = output[i];
         p->remM = i - (f->dft_length - overlap);
-        lsx_fifo_trim_by(output_fifo, f->dft_length - j);
+        kept = (size_t)j;
       }
-      else lsx_fifo_trim_by(output_fifo, overlap);
+      else kept = (size_t)(f->dft_length - overlap);
     }
     else { /* F-domain */
       int m = -p->step.parts.integer;
@@ -335,8 +338,16 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
       }
       output[1] = f->coefs[i] * output[i] - f->coefs[i+1] * output[i+1];
       stage_rdft(p, f->dft_length >> m, -1, output);
-      lsx_fifo_trim_by(output_fifo, (((1 << m) - 1) * f->dft_length + overlap) >>m);
+      kept = (size_t)f->dft_length -
+          (size_t)((((1 << m) - 1) * f->dft_length + overlap) >> m);
     }
+    if (p->edge_discard) {
+      const size_t drop = min(kept, p->edge_discard);
+      memmove(output, output + drop, (kept - drop) * sizeof(*output));
+      kept -= drop;
+      p->edge_discard -= drop;
+    }
+    lsx_fifo_trim_by(output_fifo, (size_t)f->dft_length - kept);
   }
 }
 
@@ -1514,6 +1525,68 @@ sox_dsd_status_t lsx_rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
   return rate_f64_create(cfg, out, 0, 0);
+}
+
+/* The decoder's leading continuation is a whole number of output frames,
+ * but shifting an overlap-save FFT by that many frames changes its rounding
+ * everywhere. Pad each DFT stage independently until the real input origin
+ * lies on its original block/decimation grid. Discard only the corresponding
+ * synthetic output prefix, before the next stage sees it. The predictor's
+ * actual continuation length, reconstruction and public clocks do not change.
+ * This is a pristine, unpaced decoder operation; no encoder clock changes. */
+sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
+    uint64_t prefix)
+{
+  if (!ctx || ctx->paced || ctx->accepted || ctx->delivered || ctx->finishing)
+    return SOX_DSD_BAD_ARGUMENT;
+  if (ctx->identity) return SOX_DSD_OK;
+  for (int i = 0; i < ctx->rate.num_stages; ++i) {
+    stage_t *s = &ctx->rate.stages[i];
+    uint64_t L = 1, M = 2;
+    if (s->fn == dft_stage_fn) {
+      const dft_filter_t *f = &s->shared->dft_filter[s->dft_filter_num];
+      const uint64_t hop = (uint64_t)(f->dft_length - f->num_taps + 1);
+      uint64_t a, b, period, pad, drop;
+      L = (uint64_t)s->L;
+      M = s->step.parts.integer > 0 ? (uint64_t)s->step.parts.integer :
+          UINT64_C(1) << -s->step.parts.integer;
+      /* The DFT grid repeats once the upsampled shift is both an integral
+       * hop and an integral decimation period. */
+      a = hop / rate_gcd64(hop, L);
+      b = M / rate_gcd64(M, L);
+      if (a > UINT64_MAX / (b / rate_gcd64(a, b))) return SOX_DSD_NUMERIC_ERROR;
+      period = a * (b / rate_gcd64(a, b));
+      pad = (period - prefix % period) % period;
+      if (pad > SIZE_MAX / sizeof(double) || pad > UINT64_MAX / L ||
+          (pad * L) % M) return SOX_DSD_NUMERIC_ERROR;
+      drop = pad * L / M;
+      if (drop > SIZE_MAX) return SOX_DSD_NUMERIC_ERROR;
+      if (pad) {
+        void *zeros;
+        if (!lsx_fifo_reserve_checked(&s->fifo, (size_t)pad, &zeros))
+          return SOX_DSD_NUMERIC_ERROR;
+        memset(zeros, 0, (size_t)pad * sizeof(double));
+        s->edge_discard = (size_t)drop;
+      }
+      lsx_debug("decode prefix=%" PRIu64 " DFT hop=%" PRIu64
+          " pad=%" PRIu64 " discard=%" PRIu64, prefix, hop, pad, drop);
+    } else {
+      int half = 0, rational = 0;
+      for (size_t j = 0; j < array_length(half_firs); ++j)
+        if (s->fn == half_firs[j].fn) half = 1;
+      for (size_t j = 0; j < array_length(poly_firs); ++j)
+        if (s->fn == poly_firs[j].interp[0].fn) rational = 1;
+      if (!half) {
+        if (!rational || s->use_hi_prec_clock) return SOX_DSD_NUMERIC_ERROR;
+        L = (uint64_t)s->L;
+        M = (uint64_t)s->step.parts.integer;
+      }
+    }
+    if (!L || !M || prefix > UINT64_MAX / L || (prefix * L) % M)
+      return SOX_DSD_NUMERIC_ERROR;
+    prefix = prefix * L / M;
+  }
+  return SOX_DSD_OK;
 }
 
 sox_dsd_status_t lsx_rate_f64_create_paced(

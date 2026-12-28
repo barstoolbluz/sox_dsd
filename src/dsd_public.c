@@ -177,6 +177,13 @@ sox_dsd_status_t sox_dsd_decoder_create(
     step = rc.input_hz / a;
     P = (400u * (uint64_t)rc.input_hz + lo - 1) / lo;
     P = (P + step - 1) / step * step;
+    for (c = 0; c < resolved.channels; ++c) {
+      st = lsx_rate_f64_align_decode_prefix(ctx->src[c], P);
+      if (st != SOX_DSD_OK) {
+        sox_dsd_decoder_destroy(ctx);
+        return st;
+      }
+    }
     st = lsx_dsd_reconstruction_set_edge_frames(ctx->front, P, P);
     if (st != SOX_DSD_OK) {
       sox_dsd_decoder_destroy(ctx);
