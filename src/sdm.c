@@ -841,83 +841,38 @@ static void sdm_normal_unchecked_block_sse2(sdm_t *p,
   double y = p->prev_y;
   size_t n = count;
   unsigned idx = p->idx;
-  __m128d s0, s1, s2, s3, v0, v1;
+  sdm_v2d s0, s1, s2, s3, v0, v1;
   if (!n) return;
   state = p->trellis[0].sdm[idx].state;
-  s0 = _mm_load_pd(state);
-  s1 = _mm_load_pd(state + 2);
-  s2 = _mm_load_pd(state + 4);
-  s3 = _mm_load_pd(state + 6);
+  s0 = V2_LOAD(state);
+  s1 = V2_LOAD(state + 2);
+  s2 = V2_LOAD(state + 4);
+  s3 = V2_LOAD(state + 6);
   while (n--) {
     double x = *ibuf++ * (0.5 / SOX_SAMPLE_MAX);
     double v;
     SDM_RECURRENCE_SSE2(s0, s1, s2, s3, g, x - y);
-    v0 = _mm_mul_pd(s0, _mm_load_pd(a));
-    v1 = _mm_mul_pd(s1, _mm_load_pd(a + 2));
-    v0 = _mm_add_pd(v0, _mm_mul_pd(s2, _mm_load_pd(a + 4)));
-    v1 = _mm_add_pd(v1, _mm_mul_pd(s3, _mm_load_pd(a + 6)));
-    v0 = _mm_add_pd(v0, v1);
-    v0 = _mm_add_pd(v0, SWAPHL(v0));
-    v = x + _mm_cvtsd_f64(v0);
+    v0 = V2_MUL(s0, V2_LOAD(a));
+    v1 = V2_MUL(s1, V2_LOAD(a + 2));
+    v0 = V2_ADD(v0, V2_MUL(s2, V2_LOAD(a + 4)));
+    v1 = V2_ADD(v1, V2_MUL(s3, V2_LOAD(a + 6)));
+    v0 = V2_ADD(v0, v1);
+    v0 = V2_ADD(v0, SWAPHL(v0));
+    v = x + V2_LO(v0);
     y = signbit(v) ? -1.0 : 1.0;
     *obuf++ = y * SOX_SAMPLE_MAX;
   }
   idx ^= count & 1;
   state = p->trellis[0].sdm[idx].state;
-  _mm_store_pd(state, s0);
-  _mm_store_pd(state + 2, s1);
-  _mm_store_pd(state + 4, s2);
-  _mm_store_pd(state + 6, s3);
+  V2_STORE(state, s0);
+  V2_STORE(state + 2, s1);
+  V2_STORE(state + 4, s2);
+  V2_STORE(state + 6, s3);
   p->idx = idx;
   p->prev_y = y;
 }
 #endif
 
-#ifndef sdm_filter_calc
-static double sdm_filter_calc(const double *s, double *d,
-                              const sdm_filter_t *f,
-                              double x, double y)
-{
-  const double *a = f->a;
-  const double *g = f->g;
-  double v;
-  int i;
-
-  d[0] = s[0] - g[0] * s[1] + x - y;
-  v = x + a[0] * d[0];
-
-  for (i = 1; i < f->order - 1; i++) {
-    d[i] = s[i] + s[i - 1] - g[i] * s[i + 1];
-    v += a[i] * d[i];
-  }
-
-  d[i] = s[i] + s[i - 1];
-  v += a[i] * d[i];
-
-  return v;
-}
-#endif
-
-#ifndef sdm_filter_calc2
-static void sdm_filter_calc2(sdm_state_t *src, sdm_state_t *dst,
-                             const sdm_filter_t *f, double x)
-{
-  const double *a = f->a;
-  double v;
-  int i;
-
-  v = sdm_filter_calc(src->state, dst[0].state, f, x, 0.0);
-
-  for (i = 0; i < f->order; i++)
-    dst[1].state[i] = dst[0].state[i];
-
-  dst[0].state[0] += 1.0;
-  dst[1].state[0] -= 1.0;
-
-  dst[0].cost = src->cost + sqr(v + a[0]);
-  dst[1].cost = src->cost + sqr(v - a[0]);
-}
-#endif
 
 static inline unsigned sdm_histbuf_get(sdm_t *p)
 {
