@@ -41,6 +41,11 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     const char *kernel_fir, lsx_dsd_reconstruction **out);
 /* Private numeric-zero R15 boundary, before input and without decoder SRC. */
 sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstruction *);
+/* Edge-only reference: equal filter state, and copy of the mutable state. */
+int lsx_dsd_reconstruction_state_equal(const lsx_dsd_reconstruction *,
+    const lsx_dsd_reconstruction *);
+sox_dsd_status_t lsx_dsd_reconstruction_copy_state(lsx_dsd_reconstruction *,
+    const lsx_dsd_reconstruction *);
 sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);
 /* Zero-spill pairing: a paired decoder runs a numeric-zero reference
  * reconstruction in lock step (always for a non-identity SRC). */

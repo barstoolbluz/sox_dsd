@@ -1151,6 +1151,83 @@ sox_dsd_status_t lsx_dsd_reconstruction_info_get(
   return SOX_DSD_OK;
 }
 
+/* Zero-spill pairing, edge-only reference (OI-W2-02). Two contexts of the
+ * same configuration whose filter state is identical produce identical
+ * words from identical native input until finish: a FIR cascade forgets the
+ * edge history once it has left every stage ring. The paired decoder runs
+ * the reference only until that point, then copies the continued words, and
+ * restores the reference from the continued state when finish starts. */
+static int same_configuration(const lsx_dsd_reconstruction *a,
+    const lsx_dsd_reconstruction *b)
+{
+  return a->info.channels == b->info.channels && a->info.stages == b->info.stages &&
+      a->info.factor == b->info.factor && a->fir == b->fir &&
+      a->hist_words == b->hist_words && a->hist_bits == b->hist_bits &&
+      a->pre_len == b->pre_len && a->tail_len == b->tail_len &&
+      a->warm_len == b->warm_len;
+}
+
+int lsx_dsd_reconstruction_state_equal(const lsx_dsd_reconstruction *a,
+    const lsx_dsd_reconstruction *b)
+{
+  size_t i, n;
+  unsigned c;
+  if (!a || !b || !same_configuration(a, b) || a->error || b->error ||
+      a->holding || b->holding || a->replaying || b->replaying ||
+      a->finish_started || b->finish_started ||
+      a->real_frames != b->real_frames || a->emitted != b->emitted ||
+      a->raw_outputs != b->raw_outputs)
+    return 0;
+  n = (size_t)a->info.stages * a->info.channels;
+  for (i = 0; i < n; ++i) {
+    const stage_state *x = &a->stages[i], *y = &b->stages[i];
+    /* Compare the logical window (the mirrored halo makes it contiguous
+     * from head); the continued context's priming rotates its rings. */
+    if (x->taps != y->taps || x->samples != y->samples ||
+        memcmp(x->ring + x->head, y->ring + y->head, x->taps * sizeof(double)))
+      return 0;
+  }
+  for (c = 0; c < a->info.channels; ++c)
+    if (memcmp(&a->frame[c], &b->frame[c], sizeof(double))) return 0;
+  return 1;
+}
+
+/* Make dst's mutable state a copy of src's (same configuration), keeping
+ * dst's boundary mode and its zero leading continuation. */
+sox_dsd_status_t lsx_dsd_reconstruction_copy_state(lsx_dsd_reconstruction *dst,
+    const lsx_dsd_reconstruction *src)
+{
+  size_t i, n;
+  if (!dst || !src || !same_configuration(dst, src) || src->error || dst->error ||
+      src->holding || src->replaying || src->finish_started || dst->finish_started)
+    return SOX_DSD_BAD_ARGUMENT;
+  n = (size_t)src->info.stages * src->info.channels;
+  for (i = 0; i < n; ++i) {
+    stage_state *x = &dst->stages[i];
+    const stage_state *y = &src->stages[i];
+    if (x->taps != y->taps) return SOX_DSD_BAD_ARGUMENT;
+    memcpy(x->ring, y->ring, 2 * y->taps * sizeof(double));
+    x->head = y->head;
+    x->samples = y->samples;
+  }
+  memcpy(dst->frame, src->frame, src->info.channels * sizeof(*dst->frame));
+  memcpy(dst->hist, src->hist, (size_t)src->info.channels * src->hist_words * sizeof(uint64_t));
+  memcpy(dst->acc, src->acc, src->info.channels * sizeof(uint64_t));
+  memcpy(dst->edge, src->edge, src->info.channels * sizeof(uint64_t));
+  dst->acc_word = src->acc_word;
+  dst->acc_n = src->acc_n;
+  dst->real_frames = src->real_frames;
+  dst->emitted = src->emitted;
+  dst->raw_outputs = src->raw_outputs;
+  dst->wanted = src->wanted;
+  dst->done = src->done;
+  dst->holding = src->holding;
+  dst->replaying = src->replaying;
+  dst->replay_pos = src->replay_pos;
+  dst->replay_end = src->replay_end;
+  return SOX_DSD_OK;
+}
+
 void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *ctx)
 {
   if (!ctx) return;

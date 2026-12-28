@@ -23,6 +23,7 @@
 #include "dsd_packed.h"
 #include "rate_internal.h"
 #include "dsd.h"
+#include <inttypes.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -56,6 +57,10 @@ struct sox_dsd_decoder {
   double *intermediate_ref, *queue_ref;
   lsx_rate_pair *ptmp;
   unsigned paired, output_reference;
+  /* Edge-only reference: parked once both reconstructions hold the same
+   * filter state (the reference words then equal the continued words);
+   * restored from the continued state when finish starts. */
+  unsigned ref_parked;
 };
 
 /* The original initializer is an existing ABI entry point. It cannot know
@@ -431,7 +436,10 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
           lsx_dsd_reconstruction_process(ctx->front,
               input + used * ctx->cfg.channels, &consumed,
               ctx->intermediate, &produced);
-      if (ctx->paired && (st == SOX_DSD_NEED_INPUT || st == SOX_DSD_NEED_OUTPUT)) {
+      if (ctx->paired && ctx->ref_parked) {
+        if (produced) memcpy(ctx->intermediate_ref, ctx->intermediate,
+            ctx->cfg.channels * sizeof(double));
+      } else if (ctx->paired && (st == SOX_DSD_NEED_INPUT || st == SOX_DSD_NEED_OUTPUT)) {
         /* Same native words, same scheduler: the reference must take
          * exactly the same count and reach the same output event. */
         size_t rc = consumed, rp = 1;
@@ -443,6 +451,12 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         if ((rs != SOX_DSD_NEED_INPUT && rs != SOX_DSD_NEED_OUTPUT) ||
             rc != consumed || rp != produced)
           return ctx->error = SOX_DSD_NUMERIC_ERROR;
+        if (produced &&
+            lsx_dsd_reconstruction_state_equal(ctx->front, ctx->front_ref)) {
+          ctx->ref_parked = 1;
+          lsx_debug("zero-spill reference parked after %" PRIu64 " native frames",
+              ctx->native_frames);
+        }
       }
       /* Invalid native data can follow an accepted prefix. Account for
        * that prefix exactly as the former one-frame loop did, even though
@@ -515,7 +529,15 @@ static sox_dsd_status_t decoder_finish(sox_dsd_decoder_t *ctx,
       ++made;
     } else if (!ctx->front_done) {
       size_t produced = 1;
-      sox_dsd_status_t st = lsx_dsd_reconstruction_finish(ctx->front,
+      sox_dsd_status_t st;
+      if (ctx->paired && ctx->ref_parked) {
+        /* The reference's tail differs (numeric-zero padding): resume it
+         * from the continued state, which is the state it would have. */
+        if (lsx_dsd_reconstruction_copy_state(ctx->front_ref, ctx->front) != SOX_DSD_OK)
+          return ctx->error = SOX_DSD_NUMERIC_ERROR;
+        ctx->ref_parked = 0;
+      }
+      st = lsx_dsd_reconstruction_finish(ctx->front,
           ctx->intermediate, &produced);
       if (ctx->paired && (st == SOX_DSD_DONE || st == SOX_DSD_NEED_OUTPUT)) {
         size_t rp = 1;
