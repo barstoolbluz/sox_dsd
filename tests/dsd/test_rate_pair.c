@@ -1,6 +1,7 @@
 /* OI-W2-02: the inputs must be the exact outputs of the restored original
  * short DSD64 fixture, independently decoded by R15 and head. */
 #include "rate_internal.h"
+#include "pcmdsd.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -82,6 +83,55 @@ static lsx_rate_pair *run(const lsx_rate_pair *in,size_t n,unsigned f,unsigned t
   lsx_rate_f64_destroy(r);lsx_rate_f64_destroy(c);lsx_rate_f64_destroy(q);
   free(src);free(plain);free(continued);free(sibling);return out;
 }
+typedef struct {double *v;size_t n,cap;} capture;
+static void admitted(void *opaque,const double *v,size_t n)
+{
+  capture *c=opaque;assert(n<=c->cap-c->n);
+  memcpy(c->v+c->n,v,n*sizeof(*v));c->n+=n;
+}
+static void core(const lsx_rate_pair *in,size_t n,unsigned exact,unsigned peak)
+{
+  const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_find_id(11289600,"encode.mastering.v4.dsd256");
+  lsx_pcmdsd *r=NULL,*p=NULL;
+  lsx_pcmdsd_report a,b;
+  size_t cap=n*128;
+  capture x={calloc(cap,sizeof(double)),0,cap},y={calloc(cap,sizeof(double)),0,cap};
+  double *ref=calloc(n,sizeof(*ref));
+  sox_sample_t output[512];
+  assert(profile&&x.v&&y.v&&ref);
+  for(size_t i=0;i<n;++i)ref[i]=in[i].reference;
+  assert(lsx_pcmdsd_create_profile_pair(88200,profile,1.,0,0,0,exact,NULL,&p)==SOX_DSD_OK);
+  assert(lsx_pcmdsd_create_profile_pair(88200,profile,1.,0,0,0,exact,NULL,&r)==SOX_DSD_OK);
+  lsx_rate_pair *same=calloc(n,sizeof(*same));assert(same);
+  for(size_t i=0;i<n;++i)same[i].reference=same[i].continued=ref[i];
+  lsx_pcmdsd_set_clip(p,1);lsx_pcmdsd_set_clip(r,1);
+  lsx_pcmdsd_set_gain(p,.9);lsx_pcmdsd_set_gain(r,.9);
+  if(peak){lsx_pcmdsd_set_peak_scan(p);lsx_pcmdsd_set_peak_scan(r);}
+  lsx_pcmdsd_observe_admitted(r,admitted,&x);lsx_pcmdsd_observe_admitted(p,admitted,&y);
+  for(unsigned j=0;j<2;++j){
+    lsx_pcmdsd *c=j?p:r;const lsx_rate_pair *v=j?in:same;size_t used=0;
+    while(used<n){
+      size_t take=n-used,got=512;sox_dsd_status_t st=lsx_pcmdsd_process_pair(c,v+used,&take,output,&got);
+      assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(take||got);used+=take;
+    }
+    for(;;){
+      size_t got=512;sox_dsd_status_t st=lsx_pcmdsd_finish(c,output,&got);
+      assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);
+      if(st==SOX_DSD_DONE)break;
+      assert(got);
+    }
+  }
+  assert(x.n==cap&&y.n==cap);
+  assert(lsx_pcmdsd_report_get(r,&a)==SOX_DSD_OK&&lsx_pcmdsd_report_get(p,&b)==SOX_DSD_OK);
+  size_t dirty=0;
+  for(size_t i=0;i<cap;++i)if(memcmp(x.v+i,y.v+i,sizeof(double))){
+    assert(!peak && (i<87833||i>=cap-87833));++dirty;
+  }
+  assert(peak?!dirty:dirty!=0);
+  if(peak)assert(!memcmp(&a.peak,&b.peak,sizeof(double)));
+  printf("PASS composite exact=%u peak=%u native words %zu differences %zu\n",exact,peak,cap,dirty);
+  lsx_pcmdsd_destroy(r);lsx_pcmdsd_destroy(p);free(x.v);free(y.v);free(ref);free(same);
+}
 int main(int argc,char **argv)
 {
   enum {N=10000};
@@ -98,6 +148,7 @@ int main(int argc,char **argv)
     lsx_rate_pair *a=run(in,n,88200,352800,43*4+1945,exact);
     lsx_rate_pair *b=run(a,n*4,352800,11289600,(43*4+1945)*32+2009*8+273,exact);
     free(a);free(b);
+    core(in,n,exact,0);core(in,n,exact,1);
   }
   free(ref);free(edge);free(in);return 0;
 }
