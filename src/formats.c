@@ -380,12 +380,18 @@ unsigned sox_precision(sox_encoding_t encoding, unsigned bits_per_sample)
   return 0;
 }
 
+/* Sets every field, so that a caller's uninitialized structure (an
+ * automatic variable) does not pass an indeterminate opposite_endian, which
+ * byte-swaps a big-endian container such as DFF. */
 void sox_init_encodinginfo(sox_encodinginfo_t * e)
 {
+  e->encoding = SOX_ENCODING_UNKNOWN;
+  e->bits_per_sample = 0;
   e->reverse_bytes = sox_option_default;
   e->reverse_nibbles = sox_option_default;
   e->reverse_bits = sox_option_default;
   e->compression = HUGE_VAL;
+  e->opposite_endian = sox_false;
 }
 
 /*--------------------------------- Comments ---------------------------------*/
