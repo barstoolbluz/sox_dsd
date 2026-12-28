@@ -403,6 +403,19 @@ static int lane_stop(sox_effect_t *effp)
   return SOX_SUCCESS;
 }
 
+/* Stop and release a flow array without its kill: the options parsed
+ * before start are shared with another instance that is killed once. */
+static void drop_flows(sox_effect_t *a)
+{
+  size_t f, n = a[0].flows ? a[0].flows : 1;
+  for (f = 0; f < n; ++f) {
+    a[f].handler.stop(&a[f]);
+    free(a[f].priv);
+  }
+  free(a[0].obuf);
+  free(a);
+}
+
 static void lane_free(lane_priv *p)
 {
   size_t f;
@@ -540,11 +553,17 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
     sox_globals.ranqd1 = g_after;
     if (ret != SOX_SUCCESS || shadow[0].flows != inner[0].flows ||
         in1.channels != in->channels || in1.rate != in->rate) {
+      /* Not reached with identical options and signal. The options are
+       * shared with the inner instance: release them once, through it.
+       * (A start failure or "no effect" of the shadow has already freed
+       * or killed its copy; then the inner instance is not killed again.) */
       lsx_fail("%s: reference lane instance did not start like the effect",
           effp->handler.name);
-      if (ret == SOX_SUCCESS) sox_delete_effect(shadow);
-      else if (ret == SOX_EFF_NULL) free(proto);
-      sox_delete_effect(inner);
+      if (ret == SOX_SUCCESS) {drop_flows(shadow); sox_delete_effect(inner);}
+      else {
+        if (ret == SOX_EFF_NULL) free(proto);
+        drop_flows(inner);
+      }
       *result = SOX_EOF; return 1;
     }
     free(proto); /* the flow array holds its own copy */

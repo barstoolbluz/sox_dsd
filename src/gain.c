@@ -226,7 +226,11 @@ static void start_drain(sox_effect_t * effp)
         lsx_report("%.3gdB not reclaimed", linear_to_dB(p->reclaim / p->mult));
       else p->mult = p->reclaim;
     }
-    p->mult *= p->fixed_gain;
+    /* -h: later effects scale flow 0's fixed_gain only (out_signal.mult);
+     * reference flow N + c takes continued flow c's value, as channel c
+     * does without the lane. */
+    p->mult *= first && (size_t)effp->flow >= first ?
+        ((priv_t *)(effp - first)->priv)->fixed_gain : p->fixed_gain;
     rewind(p->tmp_file);
   }
   if (p->do_balance || p->do_balance_no_clip || (p->do_equalize && !p->do_normalize))

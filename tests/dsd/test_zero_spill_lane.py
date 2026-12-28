@@ -47,6 +47,7 @@ ROUTES = [
     ('to-dsd-gain', ['-r', 'dsd64', 'OUT.dsf', 'gain', '-1', 'highpass', '20'],
      ['gain double', 'highpass double settle', 'pcmdsd encoder']),
     ('gain-en', PCM + ['gain', '-en', '-1'], ['gain double']),
+    ('gain-enh', PCM + ['gain', '-en', '-h', '-3', 'rate', '48000'], ['gain double', 'rate native']),
     ('delay-to-dsd', ['-r', 'dsd64', 'OUT.dsf', 'delay', '0.01', '0.01'], ['delay shadow', 'pcmdsd encoder']),
     ('dither-rate', ['-t', 'raw', '-e', 'signed', '-b', '16', 'OUT', 'dither', 'rate', '48000'],
      ['dither double', 'rate native']),
