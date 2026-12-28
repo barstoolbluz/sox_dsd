@@ -91,6 +91,8 @@ candidate sites; 1,903 need route review, not 1,903 defects).
 | OI-W2-01 | P71 historical T2 interior differences caused by owner patch 01 (7381f017): leading continuation shifted the overlap-save FFT grid. Fixed locally by 4da7ec470629ddcb75e8eb151ad034da9ba9d7fe: all 12 original and three new decode interiors match R15 exactly, without expanding the edge zone. Pinned T2 and the proposed exact overlay remain pending owner review. | Closed locally for 2.0.0; T2 pending | Original failing regression and EDGE.tsv pass outside their original source-derived bounds. |
 | OI-W2-01 (1.1.x) | SoX DSD 1.1.4 and 1.1.5 carry the same three interior differences; 2.0.0 fix 4da7ec470629ddcb75e8eb151ad034da9ba9d7fe. No maintenance-branch work authorized here. | 1.1.6 | Port the exact fix and qualify against the original R15 comparator. |
 | OI-W2-02 | Check encode and transcode PCM at the modulator input outside the source-derived edge zone. A leading edge change affects later modulator state, so DSD byte equality is not the test. | 2.0.0 | Exact comparator and unchanged interior modulator-input samples on the relevant routes. |
+| OI-W2-03 | The legacy guard-policy explicit dither case through rate -v differs from its historical digest in both normal SSE2 and forced portable local GCC 14.2 builds after patch 05. Direct legacy cases agree with their historical references. Causal attribution and remaining guard cases are not qualified. | 2.0.0 review | Isolate the rate-path difference and complete the guard-policy check without changing an expected digest absent owner approval. |
+
 
 ## 3. How to add an entry
 
