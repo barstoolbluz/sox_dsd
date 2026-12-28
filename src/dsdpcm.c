@@ -93,7 +93,10 @@ int lsx_dsdpcm_start(sox_effect_t *effect)
   opts.profile=(sox_dsd_decode_profile_t)priv->options.profile;
   opts.level=(sox_dsd_decode_level_t)priv->options.level;
   opts.bandwidth=(sox_dsd_decode_bandwidth_t)priv->options.bandwidth;
-  rc=priv->lane ? lsx_dsd_decoder_create_paired(&opts,&priv->decoder) :
+  /* A paired decoder runs its numeric-zero reference reconstruction only
+   * near the edges; the transcode reference and the lane both use it. */
+  rc=priv->lane || priv->paired_reference ?
+      lsx_dsd_decoder_create_paired(&opts,&priv->decoder) :
       sox_dsd_decoder_create(&opts,&priv->decoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("dsdpcm: cannot initialize %.0f Hz -> %u Hz reconstruction: %d",
@@ -102,9 +105,7 @@ int lsx_dsdpcm_start(sox_effect_t *effect)
   }
   if (priv->paired_reference) {
     priv->edge_reference=lsx_dsd_calloc(1,sizeof(*priv->edge_reference));
-    if (!priv->edge_reference ||
-        sox_dsd_decoder_create(&opts,&priv->edge_reference->decoder)!=SOX_DSD_OK ||
-        lsx_dsd_decoder_reference_boundary(priv->edge_reference->decoder)!=SOX_DSD_OK) {
+    if (!priv->edge_reference) {
       reference_destroy(priv);sox_dsd_decoder_destroy(priv->decoder);priv->decoder=NULL;
       lsx_fail("dsdpcm: reference decoder initialization failed");return SOX_EOF;
     }
@@ -150,25 +151,23 @@ int lsx_dsdpcm_flow(sox_effect_t *effect,const sox_sample_t *input,
 {
   lsx_dsdpcm_private *priv=effect->priv;
   double temp[DSDPCM_BATCH];
-  size_t in_cap=*in_count, original_in=in_cap, out_cap=*out_count;
+  size_t in_cap=*in_count, out_cap=*out_count;
   size_t produced=out_cap<DSDPCM_BATCH?out_cap:DSDPCM_BATCH;
   sox_dsd_status_t rc;
   *in_count=*out_count=0;
   if (!produced) return SOX_SUCCESS;
-  rc=sox_dsd_decoder_process(priv->decoder,input,&in_cap,temp,&produced);
+  rc=priv->edge_reference ?
+      lsx_dsd_decoder_process_ref(priv->decoder,input,&in_cap,temp,
+          priv->edge_reference->pcm,&produced) :
+      sox_dsd_decoder_process(priv->decoder,input,&in_cap,temp,&produced);
   if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_NEED_INPUT) {
     lsx_fail("dsdpcm: binary64 stream failed (%d)",(int)rc);
     return LSX_EFF_FATAL;
   }
   if (pcm_convert(effect,temp,output,produced)==LSX_EFF_FATAL)
     return LSX_EFF_FATAL;
-  if (priv->edge_reference) {
-    size_t used=original_in, made=out_cap<DSDPCM_BATCH?out_cap:DSDPCM_BATCH;
-    sox_dsd_status_t rs=sox_dsd_decoder_process(priv->edge_reference->decoder,input,&used,priv->edge_reference->pcm,&made);
-    if (used!=in_cap || made!=produced || rs!=rc ||
-        !reference_append(priv,output,produced)) {
-      lsx_fail("dsdpcm: paired reference flow disagrees with graph");return LSX_EFF_FATAL;
-    }
+  if (priv->edge_reference && !reference_append(priv,output,produced)) {
+    lsx_fail("dsdpcm: paired reference flow failed");return LSX_EFF_FATAL;
   }
   *in_count=in_cap;
   *out_count=produced;
@@ -179,22 +178,21 @@ int lsx_dsdpcm_drain(sox_effect_t *effect,sox_sample_t *output,size_t *out_count
 {
   lsx_dsdpcm_private *priv=effect->priv;
   double temp[DSDPCM_BATCH];
-  size_t n=*out_count<DSDPCM_BATCH?*out_count:DSDPCM_BATCH,capacity=n;
+  size_t n=*out_count<DSDPCM_BATCH?*out_count:DSDPCM_BATCH;
   sox_dsd_status_t rc;
   *out_count=0;
   if (!n) return SOX_EOF;
-  rc=sox_dsd_decoder_finish(priv->decoder,temp,&n);
+  rc=priv->edge_reference ?
+      lsx_dsd_decoder_finish_ref(priv->decoder,temp,priv->edge_reference->pcm,&n) :
+      sox_dsd_decoder_finish(priv->decoder,temp,&n);
   if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {
     lsx_fail("dsdpcm: binary64 finalization failed (%d)",(int)rc);
     return LSX_EFF_FATAL;
   }
   if (pcm_convert(effect,temp,output,n)==LSX_EFF_FATAL)
     return LSX_EFF_FATAL;
-  if (priv->edge_reference) {
-    sox_dsd_status_t rs=sox_dsd_decoder_finish(priv->edge_reference->decoder,priv->edge_reference->pcm,&capacity);
-    if (rs!=rc || capacity!=n || !reference_append(priv,output,n)) {
-      lsx_fail("dsdpcm: paired reference drain disagrees with graph");return LSX_EFF_FATAL;
-    }
+  if (priv->edge_reference && !reference_append(priv,output,n)) {
+    lsx_fail("dsdpcm: paired reference drain failed");return LSX_EFF_FATAL;
   }
   *out_count=n;
   return rc==SOX_DSD_DONE ? SOX_EOF : SOX_SUCCESS;

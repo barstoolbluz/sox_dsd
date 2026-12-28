@@ -1108,7 +1108,6 @@ void lsx_dsd_f64_transcode_destroy(lsx_dsd_f64_transcode *t)
 {
   if (!t) return;
   lsx_dsd_f64_decode_destroy(&t->decoder);
-  lsx_dsd_f64_decode_destroy(&t->reference_decoder);
   lsx_dsd_f64_encode_destroy(&t->encoder);
   lsx_dsd_f64_destroy(&t->pcm);lsx_dsd_f64_destroy(&t->reference_pcm);
   lsx_dsd_free(t->reference_decoded);lsx_dsd_free(t->reference_fifo);lsx_dsd_free(t->edge_words);
@@ -1148,22 +1147,22 @@ sox_dsd_status_t lsx_dsd_f64_transcode_init_selected(lsx_dsd_f64_transcode *t,
   t->decoded=lsx_dsd_malloc(fifo_capacity*options->channels*sizeof(double));
   t->fifo=lsx_dsd_malloc(fifo_capacity*options->channels*sizeof(double));
   if (!t->decoded || !t->fifo) goto error;
-  if (lsx_dsd_f64_decode_init(&t->decoder,options,known,native_frames)!=SOX_DSD_OK)
+  const int pair=lsx_dsd_f64_transcode_pair_supported(options->native_hz,options->profile,
+      options->output_hz,output_hz,profile_id);
+  if ((pair?lsx_dsd_f64_decode_init_paired:lsx_dsd_f64_decode_init)(&t->decoder,
+        options,known,native_frames)!=SOX_DSD_OK)
     goto error;
   if (pcm_f64_format_init(&format,options->output_hz,options->channels,
         known,t->decoder.pcm_expected)!=PCM_F64_OK) goto error;
   if (lsx_dsd_f64_init(&t->pcm,&format,gains,gain_count,map)!=PCM_F64_OK)
     goto error;
-  if (lsx_dsd_f64_transcode_pair_supported(options->native_hz,options->profile,
-        options->output_hz,output_hz,profile_id)) {
+  if (pair) {
     const size_t words=fifo_capacity*options->channels;
     if (words>SIZE_MAX/2/sizeof(double)) goto error;
     t->reference_decoded=lsx_dsd_malloc(words*sizeof(double));
     t->reference_fifo=lsx_dsd_malloc(words*sizeof(double));
     t->edge_words=lsx_dsd_malloc(2*words*sizeof(double));
     if (!t->reference_decoded || !t->reference_fifo || !t->edge_words ||
-        lsx_dsd_f64_decode_init(&t->reference_decoder,options,known,native_frames)!=SOX_DSD_OK ||
-        lsx_dsd_decoder_reference_boundary(t->reference_decoder.api)!=SOX_DSD_OK ||
         lsx_dsd_f64_init(&t->reference_pcm,&format,gains,gain_count,map)!=PCM_F64_OK) goto error;
   }
   st=(t->edge_words?lsx_dsd_f64_encode_init_selected_pair:lsx_dsd_f64_encode_init_selected)(&t->encoder,options->output_hz,output_hz,
@@ -1293,22 +1292,17 @@ sox_dsd_status_t lsx_dsd_f64_transcode_process(lsx_dsd_f64_transcode *t,
     if (!remaining) break;
     {
       size_t used=remaining, made=t->fifo_capacity;
+      /* With pairing, the one decoder also delivers its reference words. */
+      double *ref=t->edge_words?t->reference_decoded:NULL;
       sox_dsd_status_t st=packed?
-          lsx_dsd_f64_decode_process_packed(&t->decoder,packed,start+used_total,
-              &used,t->decoded,&made):
-          lsx_dsd_f64_decode_process(&t->decoder,
-              expanded+used_total*t->encoder.channels,&used,t->decoded,&made);
+          lsx_dsd_f64_decode_process_packed_ref(&t->decoder,packed,start+used_total,
+              &used,t->decoded,ref,&made):
+          lsx_dsd_f64_decode_process_ref(&t->decoder,
+              expanded+used_total*t->encoder.channels,&used,t->decoded,ref,&made);
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT)
         return transcode_error(t,st);
       if (used>remaining || made>t->fifo_capacity || (!used && !made))
         return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
-      if (t->edge_words) {
-        size_t ru=remaining,rm=t->fifo_capacity;
-        sox_dsd_status_t rs=packed?
-            lsx_dsd_f64_decode_process_packed(&t->reference_decoder,packed,start+used_total,&ru,t->reference_decoded,&rm):
-            lsx_dsd_f64_decode_process(&t->reference_decoder,expanded+used_total*t->encoder.channels,&ru,t->reference_decoded,&rm);
-        if (rs!=st || ru!=used || rm!=made) return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
-      }
       remaining-=used;used_total+=used;
       if (made && transcode_enqueue(t,made)!=SOX_DSD_OK) return t->error;
     }
@@ -1339,16 +1333,12 @@ sox_dsd_status_t lsx_dsd_f64_transcode_finish(lsx_dsd_f64_transcode *t,
     }
     if (!t->decoder_done) {
       size_t made=t->fifo_capacity;
-      sox_dsd_status_t st=lsx_dsd_f64_decode_finish(&t->decoder,t->decoded,&made);
+      sox_dsd_status_t st=lsx_dsd_f64_decode_finish_ref(&t->decoder,t->decoded,
+          t->edge_words?t->reference_decoded:NULL,&made);
       if (st!=SOX_DSD_DONE && st!=SOX_DSD_NEED_OUTPUT)
         return transcode_error(t,st);
       if (made>t->fifo_capacity || (st==SOX_DSD_NEED_OUTPUT && !made))
         return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
-      if (t->edge_words) {
-        size_t rm=t->fifo_capacity;
-        sox_dsd_status_t rs=lsx_dsd_f64_decode_finish(&t->reference_decoder,t->reference_decoded,&rm);
-        if (rs!=st || rm!=made) return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
-      }
       if (st==SOX_DSD_DONE) t->decoder_done=true;
       if (made) {
         if (transcode_enqueue(t,made)!=SOX_DSD_OK) return t->error;

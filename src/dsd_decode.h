@@ -54,6 +54,8 @@ sox_dsd_status_t lsx_dsd_decoder_create_paired(const sox_dsd_decode_options_t *,
 int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *);
 sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *,
     const sox_sample_t *, size_t *, double *, double *, size_t *);
+sox_dsd_status_t lsx_dsd_decoder_process_packed_ref(sox_dsd_decoder_t *,
+    const sox_dsd_packed_block_t *, size_t, size_t *, double *, double *, size_t *);
 sox_dsd_status_t lsx_dsd_decoder_finish_ref(sox_dsd_decoder_t *,
     double *, double *, size_t *);
 /* Private read-only introspection for context-selection regression tests. */

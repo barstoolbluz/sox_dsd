@@ -159,7 +159,7 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *encoder);
  * are independently tracked by the unchanged public DSP adapters. */
 #define LSX_DSD_F64_TRANSCODE_FIFO_MAX LSX_DSD_F64_ENCODE_INPUT
 typedef struct {
-  lsx_dsd_f64_decode decoder,reference_decoder;
+  lsx_dsd_f64_decode decoder;
   lsx_dsd_f64_stream pcm,reference_pcm;
   lsx_dsd_f64_encoder encoder;
   double *decoded, *fifo;

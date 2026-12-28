@@ -27,4 +27,14 @@ sox_dsd_status_t lsx_dsd_f64_decode_process_packed(lsx_dsd_f64_decode *d,
 sox_dsd_status_t lsx_dsd_f64_decode_finish(lsx_dsd_f64_decode *d,
     double *pcm, size_t *pcm_frames);
 void lsx_dsd_f64_decode_destroy(lsx_dsd_f64_decode *d);
+/* Zero-spill pairing: a paired decoder; *_ref also deliver its reference words. */
+sox_dsd_status_t lsx_dsd_f64_decode_init_paired(lsx_dsd_f64_decode *d,
+    const sox_dsd_decode_options_t *o,int known,uint64_t frames);
+sox_dsd_status_t lsx_dsd_f64_decode_process_ref(lsx_dsd_f64_decode *d,
+    const sox_sample_t *in,size_t *nf,double *pcm,double *ref,size_t *pf);
+sox_dsd_status_t lsx_dsd_f64_decode_process_packed_ref(lsx_dsd_f64_decode *d,
+    const sox_dsd_packed_block_t *in,size_t start,
+    size_t *nf,double *pcm,double *ref,size_t *pf);
+sox_dsd_status_t lsx_dsd_f64_decode_finish_ref(lsx_dsd_f64_decode *d,
+    double *pcm,double *ref,size_t *pf);
 #endif

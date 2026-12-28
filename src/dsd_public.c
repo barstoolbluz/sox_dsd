@@ -580,6 +580,19 @@ sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *ctx,
   return decoder_process(ctx,input,NULL,0,input_frames,output,output_ref,output_frames);
 }
 
+sox_dsd_status_t lsx_dsd_decoder_process_packed_ref(sox_dsd_decoder_t *ctx,
+    const sox_dsd_packed_block_t *packed, size_t start_frame,
+    size_t *input_frames, double *output, double *output_ref,
+    size_t *output_frames)
+{
+  if (!ctx || !ctx->paired || !output_ref || !packed) {
+    if (ctx) ctx->error = SOX_DSD_BAD_ARGUMENT;
+    return SOX_DSD_BAD_ARGUMENT;
+  }
+  return decoder_process(ctx,NULL,packed,start_frame,input_frames,output,
+      output_ref,output_frames);
+}
+
 sox_dsd_status_t lsx_dsd_decoder_finish_ref(sox_dsd_decoder_t *ctx,
     double *output, double *output_ref, size_t *output_frames)
 {
