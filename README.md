@@ -22,7 +22,8 @@ than treating all DSD-to-PCM conversions as interchangeable.
 **DSD512 and DSD1024 file and transport paths are enabled as of P21
 (2026-10-23).** DSF and DSDIFF support native read/write, WSD supports
 native read, and DoP transport is enabled for both clocks. The DSD512
-mastering encoder and the legacy-precision DSD1024 encoder use v2 CLANS-7.
+mastering default is the owner-qualified R15 controller at both PCM precisions.
+The explicit v2 DSD512 profile and legacy-precision DSD1024 encoder use v2 CLANS-7.
 Their prior stability results were obtained with the old front end;
 stability with the 1.1.2 FIR front end has not yet been retested. The DSD256
 v1 replay profile has the same retest status. Binary64 DSD1024 uses the
@@ -42,8 +43,8 @@ unversioned, for example:
     sox --decode decode.mastering.dsd64 \
       input.dsf -r 176400 -b 24 output.wav
 
-The *encoder* IDs remain versioned: v3 at DSD64/128, v4 (R5) at DSD256, v2
-at DSD512 and legacy-precision DSD1024, and `encode.sdm1024.v1.dsd1024` for
+The *encoder* IDs remain versioned: v3 at DSD64/128, v4 (R5) at DSD256, v3 (R15) at DSD512, v2
+at legacy-precision DSD1024, and `encode.sdm1024.v1.dsd1024` for
 binary64 DSD1024. The v2 encoders and the v1 DSD256 replay profile keep their
 original modulators; only their linear mastering front end changes to 1.1.2. The v3
 DSD64/128 certified front ends are unchanged.
@@ -60,7 +61,7 @@ The other modulators do not have that proof. The owner-qualified DSD256 R5
 default and the DSD64 SDM-7, SDM-10 and SDM-12 profiles also use unity default
 gain and a 0.5 ceiling. The binary64 DSD1024 SDM1024 (SDM-8) encoder uses unity
 default gain and a strict 0.5 admission limit: it does not clip, and it refuses
-input above 0.5 even in warn mode. DSD512, legacy-precision
+input above 0.5 even in warn mode. R15 DSD512 uses unity gain and a 0.5 ceiling. Explicit v2 DSD512, legacy-precision
 DSD1024 and the DSD256 v1 replay profile retain the historical 0.9 default
 gain and 0.45 protective ceiling. `--headroom DB` requests an explicit fixed
 cut; `--headroom 0` equals the unity-gain default for in-range material.

@@ -93,5 +93,3 @@ The prior identities extend the AM18 chain on the supplied f6a93a141 redacted tr
 | `src/sdm512/reference/r7_factor.h` | new | `d1d36bf2542e908b04fbf9a556ea199181fea89d252ae23d1bc614e96dfd3935` |
 | `src/sdm512/reference/r7_factor_soa.h` | new | `62a9594ed41861cfe20bdee47913d4b3e71eaa9b98971f5990a3e63a2b7b9dd7` |
 | `src/sdm512/reference/r8_factor_topk.h` | new | `79d9da91b179d94cf5418575fd7e0b556b99b14fd6673e8a0174359e63ea5c65` |
-
-
