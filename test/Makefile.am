@@ -98,6 +98,10 @@ EXTRA_PROGRAMS += dsd_test_p07
 dsd_test_p07_SOURCES = ../tests/dsd/test_p07.c
 dsd_test_p07_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_p07_LDADD = $(TEST_LIBSOX)
+EXTRA_PROGRAMS += dsd_test_rate_pair
+dsd_test_rate_pair_SOURCES = ../tests/dsd/test_rate_pair.c
+dsd_test_rate_pair_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_rate_pair_LDADD = $(TEST_LIBSOX)
 
 # P07 double SRC numerical exporter for an independent SciPy windowed-sinc test.
 EXTRA_PROGRAMS += dsd_test_p07_reference
