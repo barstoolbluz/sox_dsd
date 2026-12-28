@@ -11,3 +11,9 @@ Only the nonlinear phase helper uses these private functions, in native-enabled
 builds. This is a candidate, not an accepted numerical policy. No MPFR runtime
 requirement; explicit correctly rounded fma and roundeven calls remain libm
 operations. Full compiler/platform and compatibility qualification is pending.
+
+P70 ports the exact owner-supplied atan2/atan2.c (Git blob
+`f65c55edc79ffd730f4001bd168041fe32802557`) and atan2/tint.h
+(`60d07af46c466c2de3e5c098124fa52995965c2a`). P58 REPORT records their
+phase-local reaching checks. The same gate and strict flags apply; the
+original source bytes and notices are unchanged.

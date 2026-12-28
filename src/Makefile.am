@@ -109,7 +109,7 @@ libsox_ng_la_SOURCES += \
         dolbyb.c dop.c downsample.c \
         earwax.c echo.c echos.c \
         effects.c effects.h effects_i.c effects_i_dsp.c \
-        coremath/phase/exp-private.c coremath/phase/log-private.c coremath/phase/phase-math.h \
+        coremath/phase/exp-private.c coremath/phase/log-private.c coremath/phase/atan2-private.c coremath/phase/phase-math.h \
         fade.c ffmpeg.c fft4g.c fft4g.h dsd_compat_math/legacy-trig.c dsd_compat_math/legacy-trig.h dsd_compat_math/legacy-trig-i.h dsd_compat_math/legacy-table.h dsd_compat_math/gen-table.py dsd_compat_math/README.md dsd_compat_math/COPYING.LESSER r7_spectral.h fifo.c fifo.h \
         fir.c firfit.c flanger.c \
         gain.c hilbert.c input.c ladspa.h ladspa.c loudness.c \
@@ -203,7 +203,7 @@ $(coremath_gain_objects) $(coremath_program_objects): override CFLAGS += $(PCM_F
 legacy_trig_objects = dsd_compat_math/libsox_ng_la-legacy-trig.lo
 $(legacy_trig_objects): override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
 # Strict arithmetic for the private phase routines, not a global math replacement.
-phase_math_objects = coremath/phase/libsox_ng_la-exp-private.lo coremath/phase/libsox_ng_la-log-private.lo
+phase_math_objects = coremath/phase/libsox_ng_la-exp-private.lo coremath/phase/libsox_ng_la-log-private.lo coremath/phase/libsox_ng_la-atan2-private.lo
 $(phase_math_objects): override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
 
 if NATIVE_F64
@@ -551,7 +551,7 @@ example5_LDADD = ${sox_LDADD}
 example6_LDADD = ${sox_LDADD}
 
 EXTRA_DIST = monkey.wav optional-fmts.am \
-  coremath/phase/exp/exp.c coremath/phase/log/log.c coremath/phase/log/dint.h coremath/phase/README.md \
+  coremath/phase/exp/exp.c coremath/phase/log/log.c coremath/phase/log/dint.h coremath/phase/atan2/atan2.c coremath/phase/atan2/tint.h coremath/phase/README.md \
 	     tests.sh testall.sh tests.bat testall.bat test-comments
 
 # Canonical companion names plus _ng compatibility entry points.

@@ -563,7 +563,11 @@ void lsx_fir_to_phase(double * * h, int * len, size_t * post_len, double phase)
   LSX_UNPACK(work, work_len);
 
   for (i = 0; i <= work_len; i += 2) {
+#if PCM_F64_NATIVE_ENABLED
+    double angle = dsd_phase_atan2(work[i + 1], work[i]);
+#else
     double angle = atan2(work[i + 1], work[i]);
+#endif
     double detect = 2 * M_PI;
     double delta = angle - prev_angle2;
     double adjust = detect * ((delta < -detect * .7) - (delta > detect * .7));

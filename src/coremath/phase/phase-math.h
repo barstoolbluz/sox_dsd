@@ -15,6 +15,7 @@
 #endif
 DSD_PHASE_PRIVATE double dsd_phase_exp(double);
 DSD_PHASE_PRIVATE double dsd_phase_log(double);
+DSD_PHASE_PRIVATE double dsd_phase_atan2(double, double);
 #undef DSD_PHASE_PRIVATE
 #endif
 #endif
