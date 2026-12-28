@@ -44,6 +44,7 @@
           libmad
           libogg
           libopus
+          libopusenc
           libpng
           libpulseaudio
           libsndfile
@@ -63,6 +64,13 @@
         # a full build has to carry them or it silently loses those formats.
         runtimeHelpers = with pkgs; [ ffmpeg curl wget ];
 
+        # src/opus.c includes <opusenc.h>, which includes <opus.h>; libopusenc
+        # and libopus install them in include/opus. configure adds */opus only
+        # to -I directories in CFLAGS, and Nix passes include directories
+        # otherwise.
+        opusencCflags = "-isystem ${pkgs.lib.getDev pkgs.libopusenc}/include/opus"
+          + " -isystem ${pkgs.lib.getDev pkgs.libopus}/include/opus";
+
         # The DSD regression suite drives python harnesses.
         checkDeps = with pkgs; [
           (python3.withPackages (ps: with ps; [ numpy scipy mpmath jsonschema ]))
@@ -70,7 +78,7 @@
 
         mkSox = { variant, extraDeps ? [], configureFlags ? [], doCheck ? false,
                   wrapWith ? [] }:
-          pkgs.stdenv.mkDerivation {
+          pkgs.stdenv.mkDerivation ({
             pname = "sox-dsd-${variant}";
             inherit version;
             src = self;
@@ -100,7 +108,9 @@
               mainProgram = "sox";
               platforms = platforms.unix;
             };
-          };
+          } // pkgs.lib.optionalAttrs (builtins.elem pkgs.libopusenc extraDeps) {
+            env.NIX_CFLAGS_COMPILE = opusencCflags;
+          });
       in {
         packages = rec {
           # Small, fast, no optional codecs. For prototyping and CI.
@@ -136,6 +146,7 @@
 
         devShells.default = pkgs.mkShell {
           packages = nativeDeps ++ fullDeps ++ checkDeps;
+          NIX_CFLAGS_COMPILE = opusencCflags;
           shellHook = ''
             echo "SoX DSD dev shell. autoreconf -fi && ./configure && make"
           '';
