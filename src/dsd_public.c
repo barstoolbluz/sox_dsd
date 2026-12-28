@@ -47,6 +47,15 @@ struct sox_dsd_decoder {
   unsigned edge2;
   uint64_t pre_frames, trim_frames, mid_seen, real_mid;
   uint64_t *trim; /* per channel: outputs still to drop (same for all) */
+  /* Zero-spill pairing (OI-W2-02). A second reconstruction on the pristine
+   * numeric-zero boundary runs in lock step with the continued one; the SRC
+   * carries (reference, continued) words, so a continued output differs from
+   * the reference only within the literal FIR reach of a differing input.
+   * Always on for a non-identity SRC; on request (pair outputs) otherwise. */
+  lsx_dsd_reconstruction *front_ref;
+  double *intermediate_ref, *queue_ref;
+  lsx_rate_pair *ptmp;
+  unsigned paired, output_reference;
 };
 
 /* The original initializer is an existing ABI entry point. It cannot know
@@ -87,9 +96,16 @@ sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *ctx)
 {
   if (!ctx || ctx->native_frames || ctx->finishing || ctx->done || ctx->error)
     return SOX_DSD_BAD_ARGUMENT;
+  /* A paired decoder already runs the reference: deliver its words. */
+  if (ctx->paired) {ctx->output_reference=1;return SOX_DSD_OK;}
   if (ctx->edge2 || ctx->cfg.output_hz!=ctx->intermediate_hz)
     return SOX_DSD_UNSUPPORTED;
   return lsx_dsd_reconstruction_reference_boundary(ctx->front);
+}
+
+int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *ctx)
+{
+  return ctx && ctx->paired;
 }
 
 void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
@@ -100,6 +116,10 @@ void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
     for (c = 0; c < ctx->cfg.channels; ++c)
       lsx_rate_f64_destroy(ctx->src[c]);
   lsx_dsd_reconstruction_destroy(ctx->front);
+  lsx_dsd_reconstruction_destroy(ctx->front_ref);
+  lsx_dsd_free(ctx->intermediate_ref);
+  lsx_dsd_free(ctx->queue_ref);
+  lsx_dsd_free(ctx->ptmp);
   lsx_dsd_free(ctx->src);
   lsx_dsd_free(ctx->queue);
   lsx_dsd_free(ctx->tmp);
@@ -110,8 +130,9 @@ void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
   lsx_dsd_free(ctx);
 }
 
-sox_dsd_status_t sox_dsd_decoder_create(
-    const sox_dsd_decode_options_t *options, sox_dsd_decoder_t **out)
+static sox_dsd_status_t decoder_create(
+    const sox_dsd_decode_options_t *options, sox_dsd_decoder_t **out,
+    unsigned want_pair)
 {
   sox_dsd_decoder_t *ctx;
   sox_dsd_decode_options_t resolved;
@@ -173,8 +194,21 @@ sox_dsd_status_t sox_dsd_decoder_create(
   rc.bandwidth_0db_pct = 95.;
   rc.rejection_db = 180.;
   rc.phase_percent = 50;
+  ctx->paired = want_pair || rc.input_hz != rc.output_hz;
+  if (ctx->paired) {
+    st=lsx_dsd_reconstruction_create_kernel(resolved.native_hz,
+        (lsx_dsd_decode)resolved.profile, resolved.channels,
+        resolved.kernel_fir,&ctx->front_ref);
+    if (st!=SOX_DSD_OK) {
+      sox_dsd_decoder_destroy(ctx);
+      return st;
+    }
+    ctx->intermediate_ref = lsx_dsd_calloc(resolved.channels, sizeof(double));
+    if (!ctx->intermediate_ref) goto fail;
+  }
   for (c = 0; c < resolved.channels; ++c)
-    if (lsx_rate_f64_create(&rc, &ctx->src[c]) != SOX_DSD_OK)
+    if ((ctx->paired ? lsx_rate_f64_create_decoder_pair(&rc, &ctx->src[c]) :
+         lsx_rate_f64_create(&rc, &ctx->src[c])) != SOX_DSD_OK)
       goto fail;
   if (rc.input_hz != rc.output_hz) {
     /* P >= 400 / min(in, out) seconds of input (10 / transition width; the
@@ -194,6 +228,8 @@ sox_dsd_status_t sox_dsd_decoder_create(
       }
     }
     st = lsx_dsd_reconstruction_set_edge_frames(ctx->front, P, P);
+    if (st == SOX_DSD_OK)
+      st = lsx_dsd_reconstruction_set_edge_frames(ctx->front_ref, P, P);
     if (st != SOX_DSD_OK) {
       sox_dsd_decoder_destroy(ctx);
       return st;
@@ -203,16 +239,40 @@ sox_dsd_status_t sox_dsd_decoder_create(
     ctx->trim_frames = P / step * (rc.output_hz / a);
     for (c = 0; c < resolved.channels; ++c) ctx->trim[c] = ctx->trim_frames;
   }
+  if (ctx->paired) {
+    st = lsx_dsd_reconstruction_reference_boundary(ctx->front_ref);
+    if (st != SOX_DSD_OK) {
+      sox_dsd_decoder_destroy(ctx);
+      return st;
+    }
+  }
   ctx->native_limit = lsx_dsd_reconstruction_real_frame_limit(ctx->front);
   ctx->qcap = DSD_QUEUE;
   ctx->queue = lsx_dsd_calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
   ctx->tmp = lsx_dsd_calloc(ctx->qcap, sizeof(double));
   if (!ctx->queue || !ctx->tmp) goto fail;
+  if (ctx->paired) {
+    ctx->queue_ref = lsx_dsd_calloc((size_t)resolved.channels * ctx->qcap, sizeof(double));
+    ctx->ptmp = lsx_dsd_calloc(ctx->qcap, sizeof(lsx_rate_pair));
+    if (!ctx->queue_ref || !ctx->ptmp) goto fail;
+  }
   *out = ctx;
   return SOX_DSD_OK;
 fail:
   sox_dsd_decoder_destroy(ctx);
   return SOX_DSD_NUMERIC_ERROR;
+}
+
+sox_dsd_status_t sox_dsd_decoder_create(
+    const sox_dsd_decode_options_t *options, sox_dsd_decoder_t **out)
+{
+  return decoder_create(options, out, 0);
+}
+
+sox_dsd_status_t lsx_dsd_decoder_create_paired(
+    const sox_dsd_decode_options_t *options, sox_dsd_decoder_t **out)
+{
+  return decoder_create(options, out, 1);
 }
 
 static unsigned qmin(const sox_dsd_decoder_t *ctx)
@@ -231,9 +291,14 @@ static sox_dsd_status_t enqueue(sox_dsd_decoder_t *ctx, unsigned c,
   size_t j;
   if (produced - drop > ctx->qcap - ctx->qlen[c])
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
-  for (j = drop; j < produced; ++j)
-    ctx->queue[(size_t)c * ctx->qcap +
-        (ctx->qhead[c] + ctx->qlen[c] + j - drop) % ctx->qcap] = tmp[j];
+  for (j = drop; j < produced; ++j) {
+    const size_t at = (size_t)c * ctx->qcap +
+        (ctx->qhead[c] + ctx->qlen[c] + j - drop) % ctx->qcap;
+    if (ctx->paired) {
+      ctx->queue_ref[at] = ctx->ptmp[j].reference;
+      ctx->queue[at] = ctx->ptmp[j].continued;
+    } else ctx->queue[at] = tmp[j];
+  }
   ctx->trim[c] -= drop;
   ctx->qlen[c] += (unsigned)(produced - drop);
   return SOX_DSD_OK;
@@ -244,7 +309,12 @@ static sox_dsd_status_t enqueue(sox_dsd_decoder_t *ctx, unsigned c,
 static sox_dsd_status_t push_one(sox_dsd_decoder_t *ctx, unsigned c, double x)
 {
   size_t consumed = 1, produced = ctx->qcap - ctx->qlen[c];
-  sox_dsd_status_t st = lsx_rate_f64_process(ctx->src[c], &x, &consumed, ctx->tmp, &produced);
+  sox_dsd_status_t st;
+  if (ctx->paired) {
+    const lsx_rate_pair w = {ctx->intermediate_ref[c], x};
+    st = lsx_rate_f64_process_pair(ctx->src[c], &w, &consumed, ctx->ptmp, &produced);
+  } else
+    st = lsx_rate_f64_process(ctx->src[c], &x, &consumed, ctx->tmp, &produced);
   if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) || consumed != 1)
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   return enqueue(ctx, c, ctx->tmp, produced);
@@ -266,8 +336,17 @@ static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, int real)
 static sox_dsd_status_t accept_mid(sox_dsd_decoder_t *ctx)
 {
   const uint64_t idx = ctx->mid_seen++;
-  return push_mid(ctx, !ctx->edge2 || (idx >= ctx->pre_frames &&
-      (!ctx->finishing || idx - ctx->pre_frames < ctx->real_mid)));
+  const int real = !ctx->edge2 || (idx >= ctx->pre_frames &&
+      (!ctx->finishing || idx - ctx->pre_frames < ctx->real_mid));
+  /* The pre-edge-fix SRC saw numeric zero (its initial history and its
+   * finishing padding) where the continuation supplies edge frames. A
+   * zero-history decode of those frames is not zero: its lookahead reaches
+   * real decisions. The reference word is therefore exactly +0. */
+  if (!real && ctx->paired) {
+    unsigned c;
+    for (c = 0; c < ctx->cfg.channels; ++c) ctx->intermediate_ref[c] = 0.;
+  }
+  return push_mid(ctx, real);
 }
 
 /* Finish, after the reconstruction is done: give channel c (whose queue is
@@ -275,19 +354,24 @@ static sox_dsd_status_t accept_mid(sox_dsd_decoder_t *ctx)
 static sox_dsd_status_t refill(sox_dsd_decoder_t *ctx, unsigned c)
 {
   size_t produced = ctx->qcap - ctx->qlen[c];
-  sox_dsd_status_t st = lsx_rate_f64_finish(ctx->src[c],
+  sox_dsd_status_t st = ctx->paired ?
+      lsx_rate_f64_finish_pair(ctx->src[c], ctx->target + ctx->trim_frames,
+          ctx->ptmp, &produced) :
+      lsx_rate_f64_finish(ctx->src[c],
       ctx->target + ctx->trim_frames, ctx->tmp, &produced);
   if (st != SOX_DSD_NEED_OUTPUT && st != SOX_DSD_DONE) return ctx->error = st;
   if (!produced) return ctx->error = SOX_DSD_NUMERIC_ERROR;
   return enqueue(ctx, c, ctx->tmp, produced);
 }
 
-static int pop(sox_dsd_decoder_t *ctx, double *output)
+static int pop(sox_dsd_decoder_t *ctx, double *output, double *output_ref)
 {
   unsigned c;
   if (!qmin(ctx) || ctx->delivered >= ctx->target) return 0;
   for (c = 0; c < ctx->cfg.channels; ++c) {
-    output[c] = ctx->gain * ctx->queue[(size_t)c * ctx->qcap + ctx->qhead[c]];
+    const size_t at = (size_t)c * ctx->qcap + ctx->qhead[c];
+    output[c] = ctx->gain * (ctx->output_reference ? ctx->queue_ref : ctx->queue)[at];
+    if (output_ref) output_ref[c] = ctx->gain * ctx->queue_ref[at];
     ctx->qhead[c] = (unsigned)((ctx->qhead[c] + 1) % ctx->qcap);
     --ctx->qlen[c];
   }
@@ -298,7 +382,7 @@ static int pop(sox_dsd_decoder_t *ctx, double *output)
 /* Common finite SRC/count pipeline for expanded and packed first stages. */
 static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
     const sox_sample_t *input, const sox_dsd_packed_block_t *packed,
-    size_t start, size_t *input_frames, double *output,
+    size_t start, size_t *input_frames, double *output, double *output_ref,
     size_t *output_frames)
 {
   size_t avail, cap, used = 0, made = 0;
@@ -321,7 +405,8 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   while (made < cap) {
     if (qmin(ctx) && ctx->delivered < ctx->target) {
-      pop(ctx, output + made * ctx->cfg.channels);
+      pop(ctx, output + made * ctx->cfg.channels,
+          output_ref ? output_ref + made * ctx->cfg.channels : NULL);
       ++made;
       continue;
     }
@@ -346,6 +431,19 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
           lsx_dsd_reconstruction_process(ctx->front,
               input + used * ctx->cfg.channels, &consumed,
               ctx->intermediate, &produced);
+      if (ctx->paired && (st == SOX_DSD_NEED_INPUT || st == SOX_DSD_NEED_OUTPUT)) {
+        /* Same native words, same scheduler: the reference must take
+         * exactly the same count and reach the same output event. */
+        size_t rc = consumed, rp = 1;
+        sox_dsd_status_t rs = packed ?
+            lsx_dsd_reconstruction_process_packed(ctx->front_ref, packed,
+                start + used, &rc, ctx->intermediate_ref, &rp) :
+            lsx_dsd_reconstruction_process(ctx->front_ref,
+                input + used * ctx->cfg.channels, &rc, ctx->intermediate_ref, &rp);
+        if ((rs != SOX_DSD_NEED_INPUT && rs != SOX_DSD_NEED_OUTPUT) ||
+            rc != consumed || rp != produced)
+          return ctx->error = SOX_DSD_NUMERIC_ERROR;
+      }
       /* Invalid native data can follow an accepted prefix. Account for
        * that prefix exactly as the former one-frame loop did, even though
        * the public error return still exposes zero consumed/produced counts. */
@@ -371,7 +469,7 @@ sox_dsd_status_t sox_dsd_decoder_process(sox_dsd_decoder_t *ctx,
     const sox_sample_t *input, size_t *input_frames, double *output,
     size_t *output_frames)
 {
-  return decoder_process(ctx,input,NULL,0,input_frames,output,output_frames);
+  return decoder_process(ctx,input,NULL,0,input_frames,output,NULL,output_frames);
 }
 
 sox_dsd_status_t sox_dsd_decoder_process_packed(sox_dsd_decoder_t *ctx,
@@ -383,11 +481,11 @@ sox_dsd_status_t sox_dsd_decoder_process_packed(sox_dsd_decoder_t *ctx,
     return SOX_DSD_BAD_ARGUMENT;
   }
   return decoder_process(ctx,NULL,packed,start_frame,
-      input_frames,output,output_frames);
+      input_frames,output,NULL,output_frames);
 }
 
-sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
-    double *output, size_t *output_frames)
+static sox_dsd_status_t decoder_finish(sox_dsd_decoder_t *ctx,
+    double *output, double *output_ref, size_t *output_frames)
 {
   size_t cap, made = 0;
   if (!ctx) return SOX_DSD_BAD_ARGUMENT;
@@ -412,12 +510,19 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
   }
   while (made < cap && ctx->delivered < ctx->target) {
     if (qmin(ctx)) {
-      pop(ctx, output + made * ctx->cfg.channels);
+      pop(ctx, output + made * ctx->cfg.channels,
+          output_ref ? output_ref + made * ctx->cfg.channels : NULL);
       ++made;
     } else if (!ctx->front_done) {
       size_t produced = 1;
       sox_dsd_status_t st = lsx_dsd_reconstruction_finish(ctx->front,
           ctx->intermediate, &produced);
+      if (ctx->paired && (st == SOX_DSD_DONE || st == SOX_DSD_NEED_OUTPUT)) {
+        size_t rp = 1;
+        sox_dsd_status_t rs = lsx_dsd_reconstruction_finish(ctx->front_ref,
+            ctx->intermediate_ref, &rp);
+        if (rs != st || rp != produced) return ctx->error = SOX_DSD_NUMERIC_ERROR;
+      }
       if (st == SOX_DSD_DONE) ctx->front_done = 1;
       else if (st != SOX_DSD_NEED_OUTPUT) return ctx->error = st;
       if (produced && accept_mid(ctx) != SOX_DSD_OK) return ctx->error;
@@ -433,6 +538,34 @@ sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
     return SOX_DSD_DONE;
   }
   return SOX_DSD_NEED_OUTPUT;
+}
+
+sox_dsd_status_t sox_dsd_decoder_finish(sox_dsd_decoder_t *ctx,
+    double *output, size_t *output_frames)
+{
+  return decoder_finish(ctx, output, NULL, output_frames);
+}
+
+/* Paired decoder only: also deliver the reference words, frame-aligned. */
+sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *ctx,
+    const sox_sample_t *input, size_t *input_frames, double *output,
+    double *output_ref, size_t *output_frames)
+{
+  if (!ctx || !ctx->paired || !output_ref) {
+    if (ctx) ctx->error = SOX_DSD_BAD_ARGUMENT;
+    return SOX_DSD_BAD_ARGUMENT;
+  }
+  return decoder_process(ctx,input,NULL,0,input_frames,output,output_ref,output_frames);
+}
+
+sox_dsd_status_t lsx_dsd_decoder_finish_ref(sox_dsd_decoder_t *ctx,
+    double *output, double *output_ref, size_t *output_frames)
+{
+  if (!ctx || !ctx->paired || !output_ref) {
+    if (ctx) ctx->error = SOX_DSD_BAD_ARGUMENT;
+    return SOX_DSD_BAD_ARGUMENT;
+  }
+  return decoder_finish(ctx, output, output_ref, output_frames);
 }
 
 sox_dsd_status_t sox_dsd_decoder_report(const sox_dsd_decoder_t *ctx,

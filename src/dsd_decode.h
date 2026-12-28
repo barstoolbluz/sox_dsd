@@ -42,6 +42,15 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
 /* Private numeric-zero R15 boundary, before input and without decoder SRC. */
 sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstruction *);
 sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);
+/* Zero-spill pairing: a paired decoder runs a numeric-zero reference
+ * reconstruction in lock step (always for a non-identity SRC). */
+sox_dsd_status_t lsx_dsd_decoder_create_paired(const sox_dsd_decode_options_t *,
+    sox_dsd_decoder_t **);
+int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *);
+sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *,
+    const sox_sample_t *, size_t *, double *, double *, size_t *);
+sox_dsd_status_t lsx_dsd_decoder_finish_ref(sox_dsd_decoder_t *,
+    double *, double *, size_t *);
 /* Private read-only introspection for context-selection regression tests. */
 const char *lsx_dsd_reconstruction_kernel_name(const lsx_dsd_reconstruction *);
 const char *lsx_dsd_decoder_kernel_name(const sox_dsd_decoder_t *);

@@ -38,6 +38,9 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *, uint64_t final_frames,
 typedef struct { double reference, continued; } lsx_rate_pair;
 sox_dsd_status_t lsx_rate_f64_create_pair(const lsx_rate_f64_config *,
     unsigned exact_encoder_clock, lsx_rate_f64_t **);
+/* Unpaced paired SRC for the decoder; accepts lsx_rate_f64_align_decode_prefix. */
+sox_dsd_status_t lsx_rate_f64_create_decoder_pair(const lsx_rate_f64_config *,
+    lsx_rate_f64_t **);
 sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *,const lsx_rate_pair *,
     size_t *,lsx_rate_pair *,size_t *);
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *,uint64_t,lsx_rate_pair *,size_t *);

@@ -313,13 +313,15 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   return SOX_DSD_OK;
 }
 
-/* Private transcode reference: preserve the continuation scheduler but
- * start on pristine numeric-zero histories and use zero at the tail.
- * Only identity decoder SRC is admitted by this implementation. */
+/* Private zero-spill reference: preserve the continuation scheduler but
+ * start on pristine numeric-zero histories and use zero at the tail. With
+ * extra edge frames (set first), those frames are decoded from numeric
+ * zero: the pre-edge-fix SRC saw the same zeros as its initial history and
+ * as its finishing padding, on the same aligned DFT grid. */
 sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstruction *ctx)
 {
   if (!ctx || ctx->real_frames || !ctx->holding || ctx->finish_started ||
-      ctx->pre_frames || ctx->post_frames || ctx->error)
+      ctx->error)
     return SOX_DSD_BAD_ARGUMENT;
   ctx->reference_boundary=1;
   return SOX_DSD_OK;
@@ -428,8 +430,9 @@ static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
   unsigned c, j;
   uint64_t i;
   if (ctx->reference_boundary) {
+    /* pre[] was zero-filled by set_edge_frames and is never written here */
     ctx->holding=0;ctx->replaying=1;
-    ctx->replay_pos=0;ctx->replay_end=n;
+    ctx->replay_pos=0;ctx->replay_end=n ? P + n : 0;
     return;
   }
   for (c = 0; c < ctx->info.channels; ++c) {

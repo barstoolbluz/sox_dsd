@@ -126,6 +126,11 @@ typedef struct stage {
   unsigned   ordered_fft_tier; /* private finite SRC only; immutable */
   int        dft_filter_num; /* Which, if any, of the 2 DFT filters to use */
   size_t     edge_discard; /* initial DFT output padding, decoder only */
+  /* Paired decoder SRC: leading outputs (after edge_discard) that lie
+   * before the real origin. The pre-edge-fix SRC started every stage on a
+   * zero history, so their reference words are +0; continued words keep
+   * the stage's own outputs (the continuation and its filter ringing). */
+  size_t     ref_zero;
   /* Paired SRC only: per-context scratch, empty between calls. */
   struct rate_pair_work *pair_work;
 
@@ -556,7 +561,7 @@ static void dft_pair_run(stage_t *p,fifo_t *output_fifo,size_t blocks)
     div_t divd=div(f->dft_length-overlap-p->remL+p->L-1,p->L);
     window=lsx_is_power_of_2(p->L)?length/(size_t)p->L:
         (length-(size_t)p->remL+(size_t)p->L-1)/(size_t)p->L;
-    if (!w || p->edge_discard || window>num_in || window>w->cap) {p->failed=1;return;}
+    if (!w || window>num_in || window>w->cap) {p->failed=1;return;}
     dirty=pair_split(lsx_fifo_read_ptr(&p->fifo),window,w->in[0],w->in[1]);
     out=(lsx_rate_pair *)stage_reserve(p,output_fifo,f->dft_length);
     if (p->failed) return;
@@ -573,6 +578,12 @@ static void dft_pair_run(stage_t *p,fifo_t *output_fifo,size_t blocks)
         out[k]=(lsx_rate_pair){w->blk[0][k],w->mark[k]?w->blk[1][k]:w->blk[0][k]};
     } else for (size_t k=0;k<kept;++k)
       out[k]=(lsx_rate_pair){w->blk[0][k],w->blk[0][k]};
+    if (p->edge_discard) { /* decoder prefix alignment, as dft_stage_run */
+      const size_t drop=min(kept,p->edge_discard);
+      memmove(out,out+drop,(kept-drop)*sizeof(*out));
+      kept-=drop;p->edge_discard-=drop;
+    }
+    for (size_t k=0;k<kept && p->ref_zero;++k,--p->ref_zero) out[k].reference=0.;
     lsx_fifo_trim_by(output_fifo,length-kept);
   }
 }
@@ -615,6 +626,8 @@ static void direct_pair_run(stage_t *p,fifo_t *output_fifo)
   a=lsx_fifo_read(&w->out[0],made,NULL);
   b=dirty?lsx_fifo_read(&w->out[1],made,NULL):a;
   for (size_t k=0;k<made;++k) out[k]=(lsx_rate_pair){a[k],b[k]};
+  /* r is copied back into *p below: count the prefix there */
+  for (size_t k=0;k<made && r.ref_zero;++k,--r.ref_zero) out[k].reference=0.;
   lsx_fifo_read(&p->fifo,used,NULL);
   {
     fifo_t keep=p->fifo;
@@ -1771,7 +1784,7 @@ sox_dsd_status_t lsx_rate_f64_create(
 sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
     uint64_t prefix)
 {
-  if (!ctx || ctx->shared.paired || ctx->paced || ctx->accepted || ctx->delivered || ctx->finishing)
+  if (!ctx || ctx->paced || ctx->accepted || ctx->delivered || ctx->finishing)
     return SOX_DSD_BAD_ARGUMENT;
   if (ctx->identity) return SOX_DSD_OK;
   for (int i = 0; i < ctx->rate.num_stages; ++i) {
@@ -1791,7 +1804,7 @@ sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
       if (a > UINT64_MAX / (b / rate_gcd64(a, b))) return SOX_DSD_NUMERIC_ERROR;
       period = a * (b / rate_gcd64(a, b));
       pad = (period - prefix % period) % period;
-      if (pad > SIZE_MAX / sizeof(double) || pad > UINT64_MAX / L ||
+      if (pad > SIZE_MAX / s->fifo.item_size || pad > UINT64_MAX / L ||
           (pad * L) % M) return SOX_DSD_NUMERIC_ERROR;
       drop = pad * L / M;
       if (drop > SIZE_MAX) return SOX_DSD_NUMERIC_ERROR;
@@ -1799,7 +1812,7 @@ sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
         void *zeros;
         if (!lsx_fifo_reserve_checked(&s->fifo, (size_t)pad, &zeros))
           return SOX_DSD_NUMERIC_ERROR;
-        memset(zeros, 0, (size_t)pad * sizeof(double));
+        memset(zeros, 0, (size_t)pad * s->fifo.item_size);
         s->edge_discard = (size_t)drop;
       }
       lsx_debug("decode prefix=%" PRIu64 " DFT hop=%" PRIu64
@@ -1819,6 +1832,10 @@ sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
     if (!L || !M || prefix > UINT64_MAX / L || (prefix * L) % M)
       return SOX_DSD_NUMERIC_ERROR;
     prefix = prefix * L / M;
+    if (ctx->shared.paired) {
+      if (prefix > SIZE_MAX) return SOX_DSD_NUMERIC_ERROR;
+      s->ref_zero = (size_t)prefix;
+    }
   }
   return SOX_DSD_OK;
 }
@@ -1835,6 +1852,13 @@ sox_dsd_status_t lsx_rate_f64_create_legacy_effect(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
   return rate_f64_create(cfg, out, 1, 0,0);
+}
+
+/* Paired decoder SRC: the unpaced decoder scheduler with pair words. */
+sox_dsd_status_t lsx_rate_f64_create_decoder_pair(const lsx_rate_f64_config *cfg,
+    lsx_rate_f64_t **out)
+{
+  return rate_f64_create(cfg,out,0,0,1);
 }
 
 sox_dsd_status_t lsx_rate_f64_create_pair(const lsx_rate_f64_config *cfg,
