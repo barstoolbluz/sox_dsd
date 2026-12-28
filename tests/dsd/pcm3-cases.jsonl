@@ -1,0 +1,22 @@
+{"effects": ["rate", "-q", "48000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-q", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-l", "48000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-l", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-h", "48000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-h", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-v", "48000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-v", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-u", "48000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-u", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-v", "-M", "96000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-phase-M", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["sinc", "-M", "-8k"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-sinc-phase-M", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-v", "-I", "96000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-phase-I", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["sinc", "-I", "-8k"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-sinc-phase-I", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-v", "-L", "96000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-phase-L", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["sinc", "-L", "-8k"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-sinc-phase-L", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["rate", "-v", "-p", "85", "96000"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-rate-phase-p", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["sinc", "-p", "85", "-8k"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-sinc-phase-p", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["sinc", "-a", "180", "2k-9k"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-sinc-band", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["loudness", "-12", "65", "255"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-loudness", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["firfit", "0", "0", "1000", "-3", "8000", "-6", "22050", "-12"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-firfit", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["bend", "0.1,50,0.2"], "expect": 0, "extra": [], "group": "effects", "name": "pcm-bend", "post": ["-b", "32"], "pre": [], "src": "stereo-sines.wav", "suffix": "wav"}
+{"effects": ["spectrogram", "-w", "Hann", "-x", "120", "-y", "129", "-o", "@OUTPUT@"], "expect": 0, "extra": ["null-output"], "group": "effects", "name": "pcm-spectrum-Hann", "post": [], "pre": [], "src": "stereo-sines.wav", "suffix": "png"}
+{"effects": ["spectrogram", "-w", "Kaiser", "-x", "120", "-y", "129", "-o", "@OUTPUT@"], "expect": 0, "extra": ["null-output"], "group": "effects", "name": "pcm-spectrum-Kaiser", "post": [], "pre": [], "src": "stereo-sines.wav", "suffix": "png"}
+{"effects": ["spectrogram", "-w", "Dolph", "-x", "120", "-y", "129", "-o", "@OUTPUT@"], "expect": 0, "extra": ["null-output"], "group": "effects", "name": "pcm-spectrum-Dolph", "post": [], "pre": [], "src": "stereo-sines.wav", "suffix": "png"}
+{"effects": ["noiseprof", "@OUTPUT@"], "expect": 0, "extra": ["null-output"], "group": "effects", "name": "pcm-noiseprof", "post": [], "pre": [], "src": "stereo-sines.wav", "suffix": "prof"}
+{"effects": ["stat", "-freq"], "expect": 0, "extra": ["null-output", "stderr-output"], "group": "effects", "name": "pcm-stat-freq", "post": [], "pre": [], "src": "stereo-sines.wav", "suffix": "txt"}

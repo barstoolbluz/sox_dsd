@@ -1131,3 +1131,18 @@ check-dsd-sdm1024: all
 
 EXTRA_DIST += tests/dsd/test_sdm1024_cli.py docs/dsd/SDM1024_INTEGRATION.md
 EXTRA_DIST += tests/dsd/qualify_sdm1024.py
+
+# W2: historical shared PCM effects, actual configured ELF and loader modes.
+PCM3_FIXTURE =
+PCM3_JSON =
+.PHONY: check-dsd-pcm3
+check-dsd-pcm3: all
+	test -n "$(PCM3_FIXTURE)"
+	@if test -x "$(abs_builddir)/src/.libs/sox"; then \
+	  python3 "$(srcdir)/tests/dsd/pcm3.py" --fixture "$(PCM3_FIXTURE)" \
+	    --candidate "$(abs_builddir)/src/.libs/sox" --candidate-libdir "$(abs_builddir)/src/.libs" $(if $(PCM3_JSON),--json "$(PCM3_JSON)"); \
+	else \
+	  python3 "$(srcdir)/tests/dsd/pcm3.py" --fixture "$(PCM3_FIXTURE)" \
+	    --candidate "$(abs_builddir)/src/sox" $(if $(PCM3_JSON),--json "$(PCM3_JSON)"); \
+	fi
+EXTRA_DIST += tests/dsd/pcm3.py tests/dsd/pcm3-cases.jsonl
