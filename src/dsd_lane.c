@@ -27,11 +27,12 @@
 #include <math.h>
 #include <string.h>
 
-typedef enum {LANE_SOURCE, LANE_SINK, LANE_PASS, LANE_EXACT, LANE_NATIVE,
-    LANE_REACH, LANE_UNSPLICED} lane_class;
+typedef enum {LANE_SOURCE, LANE_SINK, LANE_ENCODER, LANE_PASS, LANE_EXACT,
+    LANE_NATIVE, LANE_REACH, LANE_SETTLE, LANE_UNSPLICED} lane_class;
 
 static char const * const lane_class_name[] =
-    {"source", "sink", "pass", "exact", "native", "reach", "unspliced"};
+    {"source", "sink", "encoder", "pass", "exact", "native", "reach", "settle",
+     "unspliced"};
 
 typedef struct {
   int64_t (*iv)[2];      /* differing input words, absolute [a, b), sorted */
@@ -45,8 +46,10 @@ typedef struct {
   sox_effect_t *inner, *shadow; /* flow arrays (shadow: NULL for source/sink) */
   size_t flows;
   unsigned ich, och;
-  double ratio;          /* output words per input word (reach class) */
-  double reach;          /* input words, both directions (reach class) */
+  double ratio;          /* output words per input word (reach, settle) */
+  double reach;          /* input words before an output that it reads (lookahead) */
+  double tail;           /* input words after an output that it reads (FIR
+                            reach, or the settle length of a recursive effect) */
   double window;         /* edge-predictor window, input words (reach class) */
   lane_dirty *dirty;     /* per flow, reach class */
   size_t cap;            /* words per planar buffer */
@@ -72,6 +75,7 @@ static lane_class classify(char const *name, int first)
   size_t i;
   if (first) return LANE_SOURCE;
   if (!strcmp(name, "output")) return LANE_SINK;
+  if (!strcmp(name, "pcmdsd")) return LANE_ENCODER; /* ends the lane */
   for (i = 0; pass[i]; ++i) if (!strcmp(name, pass[i])) return LANE_PASS;
   if (!strcmp(name, "rate")) return LANE_NATIVE;
   for (i = 0; exact[i]; ++i) if (!strcmp(name, exact[i])) return LANE_EXACT;
@@ -116,13 +120,14 @@ static int dirty_scan(lane_dirty *d, const sox_sample_t *c,
   return 1;
 }
 
-/* Output word at absolute index J depends on input time J / ratio. */
+/* Output word at absolute index J depends on input times
+ * [J / ratio - tail, J / ratio + reach]. */
 static int dirty_at(const lane_priv *p, const lane_dirty *d, int64_t J)
 {
   const double t = (double)J / p->ratio;
   size_t k;
   for (k = d->n; k--;) {
-    if ((double)d->iv[k][1] - 1. + p->reach < t) return 0;
+    if ((double)d->iv[k][1] - 1. + p->tail < t) return 0;
     if ((double)d->iv[k][0] - p->reach <= t) return 1;
   }
   return 0;
@@ -226,7 +231,8 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
   const unsigned ich = p->ich, och = p->och;
   const unsigned istride = p->cls == LANE_SOURCE ? ich : 2 * ich;
   size_t in_frames = draining ? 0 : *isamp / istride;
-  size_t out_frames = *osamp / (p->cls == LANE_SINK ? 1 : 2 * och);
+  const unsigned ostride = p->cls == LANE_ENCODER ? och : 2 * och;
+  size_t out_frames = *osamp / (p->cls == LANE_SINK ? 1 : ostride);
   size_t used = 0, made = 0, f;
   int st = SOX_SUCCESS, st2;
 
@@ -288,6 +294,11 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
         s = draining ? lsx_dsdpcm_drain_lane(&p->inner[f], co, ro, &uo) :
             lsx_dsdpcm_flow_lane(&p->inner[f], ci, co, ro, &ui, &uo);
         s2 = s; ui2 = ui; uo2 = uo;
+      } else if (p->cls == LANE_ENCODER) {
+        /* pcmdsd takes the reference words with the graph words */
+        s = draining ? lsx_pcmdsd_drain(&p->inner[f], co, &uo) :
+            lsx_pcmdsd_flow_lane(&p->inner[f], ci, ri, co, &ui, &uo);
+        s2 = s; ui2 = ui; uo2 = uo;
       } else if (p->cls == LANE_NATIVE) {
         /* rate pairs internally (literal-support selection per stage) */
         s = draining ? lsx_rate_drain_lane(&p->inner[f], ro, co, &uo) :
@@ -313,7 +324,7 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
         return LSX_EFF_FATAL;
       }
       if (!f) {first_used = ui; first_made = uo; st = s;}
-      if (p->cls == LANE_REACH) {
+      if (p->cls == LANE_REACH || p->cls == LANE_SETTLE) {
         lane_dirty *d = &p->dirty[f];
         if (!draining) {
           if (!dirty_scan(d, ci, ri, ui)) return LSX_EFF_FATAL;
@@ -324,11 +335,11 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
       }
     }
     used = first_used; made = first_made;
-    inter(p->co, p->cap, made, och, 2 * och, 0, obuf);
-    inter(p->ro, p->cap, made, och, 2 * och, och, obuf);
+    inter(p->co, p->cap, made, och, ostride, 0, obuf);
+    if (p->cls != LANE_ENCODER) inter(p->ro, p->cap, made, och, ostride, och, obuf);
   }
   if (!draining) *isamp = used * istride;
-  *osamp = made * 2 * och;
+  *osamp = made * ostride;
   sum_clips(effp, p);
   return st;
 }
@@ -405,6 +416,7 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   lane_class cls;
   size_t f;
   int ret;
+  double settle = 0.;
   if (!lsx_dsd_lane_is_open(chain)) return 0;
   {
     size_t e;
@@ -420,6 +432,7 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
     }
     lsx_dsdpcm_enable_lane(effp);
   }
+  if (cls == LANE_ENCODER) lsx_pcmdsd_enable_lane(effp);
   /* The shadow is a pristine copy of the options-parsed effect. */
   proto = lsx_malloc(sizeof(*proto));
   *proto = *effp;
@@ -428,7 +441,9 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   if (ret == SOX_EFF_NULL) {free(proto->priv); free(proto); *result = SOX_SUCCESS; return 1;}
   if (ret != SOX_SUCCESS) {free(proto->priv); free(proto); *result = ret; return 1;}
   if ((cls == LANE_REACH || cls == LANE_NATIVE) && inner[0].flows == 1) cls = LANE_UNSPLICED;
-  if (cls == LANE_EXACT || cls == LANE_REACH || cls == LANE_UNSPLICED) {
+  if (cls == LANE_UNSPLICED && inner[0].flows > 1 && lsx_biquad_settle(&inner[0], &settle))
+    cls = LANE_SETTLE;
+  if (cls == LANE_EXACT || cls == LANE_REACH || cls == LANE_SETTLE || cls == LANE_UNSPLICED) {
     in1 = in0;
     if (in0.mult) in1.mult = NULL; /* the guard multiplier belongs to the inner effect */
     ret = lsx_effect_instantiate(chain, proto, &in1, out, &shadow);
@@ -463,11 +478,17 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
       free(p->ci); free(p->ri); free(p->co); free(p->ro); free(p);
       *result = SOX_EOF; return 1;
     }
+    p->tail = p->reach;
     p->dirty = lsx_calloc(p->flows, sizeof(*p->dirty));
   }
-  lsx_debug("DSD zero-spill lane: %s %s (flows=%lu ratio=%.9g reach=%.6g window=%.6g)",
+  if (cls == LANE_SETTLE) {
+    /* causal: an output reads the inputs up to its own time */
+    p->ratio = 1.; p->reach = 0.; p->tail = settle; p->window = 0.;
+    p->dirty = lsx_calloc(p->flows, sizeof(*p->dirty));
+  }
+  lsx_debug("DSD zero-spill lane: %s %s (flows=%lu ratio=%.9g reach=%.6g tail=%.6g window=%.6g)",
       effp->handler.name, lane_class_name[cls], (unsigned long)p->flows,
-      p->ratio, p->reach, p->window);
+      p->ratio, p->reach, p->tail, p->window);
 
   wrap = lsx_calloc(1, sizeof(*wrap));
   *wrap = inner[0];
@@ -487,6 +508,8 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   for (f = 0; f < p->flows; ++f)
     if (inner[f].imin) wrap->imin = inner[f].imin * 2 * (p->flows == 1 ? 1 : p->flows);
   lsx_effects_chain_append(chain, wrap);
+  /* After the encoder the stream is native DSD: no reference words. */
+  if (cls == LANE_ENCODER) lsx_dsd_lane_close();
   *result = SOX_SUCCESS;
   return 1;
 }

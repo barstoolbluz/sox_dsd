@@ -199,6 +199,11 @@ typedef struct {
   lsx_dsd_effect_options options; /* parser prefix; owns nothing */
   lsx_pcmdsd *encoder;           /* allocated after channel cloning */
   sox_effect_t *reference_source; /* adjacent decoder flow array, borrowed */
+  /* DSD zero-spill lane (dsd_lane.c): the reference words arrive with the
+   * graph words; lsx_pcmdsd_flow_lane offers them for one flow call. */
+  unsigned lane;
+  lsx_dsd_int32_pair *lane_pairs;
+  size_t lane_cap, lane_n, lane_pos;
   double resolved_reference;
   double applied_gain;
   FILE *scan_file;              /* AUTO: PCM-rate disk spool, bounded RAM. */

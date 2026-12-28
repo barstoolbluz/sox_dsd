@@ -342,6 +342,11 @@ int lsx_dsd_lane_is_open(sox_effects_chain_t const *);
 int lsx_rate_flow_lane(sox_effect_t *, const sox_sample_t *, const sox_sample_t *,
     sox_sample_t *, sox_sample_t *, size_t *, size_t *);
 int lsx_rate_drain_lane(sox_effect_t *, sox_sample_t *, sox_sample_t *, size_t *);
+void lsx_pcmdsd_enable_lane(sox_effect_t *);
+int lsx_biquad_settle(sox_effect_t const *, double *);
+int lsx_pcmdsd_flow_lane(sox_effect_t *, const sox_sample_t *, const sox_sample_t *,
+    sox_sample_t *, size_t *, size_t *);
+int lsx_pcmdsd_drain(sox_effect_t *, sox_sample_t *, size_t *);
 const char *lsx_dsd_encode_id(lsx_dsd_encode, uint32_t);
 const char *lsx_dsd_encode_name(lsx_dsd_encode);
 const char *lsx_dsd_encode_rates(lsx_dsd_encode, char *, size_t);

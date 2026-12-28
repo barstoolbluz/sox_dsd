@@ -216,3 +216,27 @@ sox_effect_handler_t const * lsx_biquad_effect_fn(void)
   };
   return &handler;
 }
+
+/* Zero-spill lane (dsd_lane.c; owner decision 2026-12-28, settle-length
+ * cut): the number of output words after a changed input word until the
+ * change has decayed by 2^-64, below the binary64 resolution of any output
+ * value. From the poles of 1 + a1 z^-1 + a2 z^-2 (a0 already 1 after start);
+ * a repeated pole decays as n r^n, hence the second pass. Zero if unstable
+ * or not a biquad. */
+int lsx_biquad_settle(sox_effect_t const * effp, double * settle)
+{
+  priv_t const * p = (priv_t const *)effp->priv;
+  double disc, r, s;
+  if (effp->handler.flow != lsx_biquad_flow) return 0;
+  disc = p->a1 * p->a1 - 4 * p->a2;
+  if (disc < 0) r = sqrt(p->a2);
+  else {
+    s = sqrt(disc);
+    r = fmax(fabs((-p->a1 + s) / 2), fabs((-p->a1 - s) / 2));
+  }
+  if (!(r < 1.) || !isfinite(r)) return 0;
+  if (r == 0.) {*settle = 3.; return 1;}
+  s = ceil(64. * M_LN2 / -log(r));
+  *settle = ceil((64. * M_LN2 + log(s + 1.)) / -log(r)) + 3.;
+  return 1;
+}

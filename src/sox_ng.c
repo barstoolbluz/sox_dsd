@@ -1596,13 +1596,14 @@ static int dsd_legacy_pair(void)
       p->native_output_hz,p->encoder_id);
 }
 /* Zero-spill reference lane (dsd_lane.c): a single DSD input decoded once
- * in the graph to a PCM output. The lane opens at the decoder and closes
- * after the output effect. */
+ * in the graph, to a PCM output or to one encoder (which the adjacent
+ * decoder/encoder pair does not already cover). The lane opens at the
+ * decoder and closes after the encoder or the output effect. */
 static int dsd_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
   return dsd_runtime_active && input_count==1 && eff_chain_count==1 &&
-      p->graph_decode_count==1 && !p->input_decode_count && !p->encode_count &&
+      p->graph_decode_count==1 && !p->input_decode_count && p->encode_count<=1 &&
       !dsd_legacy_pair();
 }
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
