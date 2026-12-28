@@ -23,6 +23,8 @@ struct lsx_dsdpcm_reference {
 };
 void lsx_dsdpcm_enable_reference(sox_effect_t *e)
 {((lsx_dsdpcm_private *)e->priv)->paired_reference=1;}
+void lsx_dsdpcm_enable_lane(sox_effect_t *e)
+{((lsx_dsdpcm_private *)e->priv)->lane=1;}
 const lsx_dsd_int32_pair *lsx_dsdpcm_reference_peek(sox_effect_t *e,size_t n)
 {
   lsx_dsdpcm_private *p=e->priv;
@@ -91,7 +93,8 @@ int lsx_dsdpcm_start(sox_effect_t *effect)
   opts.profile=(sox_dsd_decode_profile_t)priv->options.profile;
   opts.level=(sox_dsd_decode_level_t)priv->options.level;
   opts.bandwidth=(sox_dsd_decode_bandwidth_t)priv->options.bandwidth;
-  rc=sox_dsd_decoder_create(&opts,&priv->decoder);
+  rc=priv->lane ? lsx_dsd_decoder_create_paired(&opts,&priv->decoder) :
+      sox_dsd_decoder_create(&opts,&priv->decoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("dsdpcm: cannot initialize %.0f Hz -> %u Hz reconstruction: %d",
         effect->in_signal.rate,output_hz,(int)rc);
@@ -193,6 +196,66 @@ int lsx_dsdpcm_drain(sox_effect_t *effect,sox_sample_t *output,size_t *out_count
       lsx_fail("dsdpcm: paired reference drain disagrees with graph");return LSX_EFF_FATAL;
     }
   }
+  *out_count=n;
+  return rc==SOX_DSD_DONE ? SOX_EOF : SOX_SUCCESS;
+}
+
+/* Lane source: the continued words through the graph conversion (clip
+ * accounting, policy), the reference words through the same saturating
+ * conversion without accounting. */
+static void reference_convert(const double *in,sox_sample_t *out,size_t n)
+{
+  sox_sample_t dummy_clips=0;
+  size_t i;
+  SOX_SAMPLE_LOCALS;
+  for (i=0;i<n;i++) out[i]=SOX_FLOAT_64BIT_TO_SAMPLE(in[i],dummy_clips);
+  (void)dummy_clips;
+}
+
+int lsx_dsdpcm_flow_lane(sox_effect_t *effect,const sox_sample_t *input,
+    sox_sample_t *output,sox_sample_t *output_ref,size_t *in_count,size_t *out_count)
+{
+  lsx_dsdpcm_private *priv=effect->priv;
+  double temp[DSDPCM_BATCH],temp_ref[DSDPCM_BATCH];
+  size_t in_cap=*in_count, out_cap=*out_count;
+  size_t produced=out_cap<DSDPCM_BATCH?out_cap:DSDPCM_BATCH;
+  sox_dsd_status_t rc;
+  *in_count=*out_count=0;
+  if (!priv->lane || priv->edge_reference) {
+    lsx_fail("dsdpcm: lane flow without a paired decoder");return LSX_EFF_FATAL;
+  }
+  if (!produced) return SOX_SUCCESS;
+  rc=lsx_dsd_decoder_process_ref(priv->decoder,input,&in_cap,temp,temp_ref,&produced);
+  if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_NEED_INPUT) {
+    lsx_fail("dsdpcm: binary64 stream failed (%d)",(int)rc);
+    return LSX_EFF_FATAL;
+  }
+  if (pcm_convert(effect,temp,output,produced)==LSX_EFF_FATAL)
+    return LSX_EFF_FATAL;
+  reference_convert(temp_ref,output_ref,produced);
+  *in_count=in_cap;
+  *out_count=produced;
+  return SOX_SUCCESS;
+}
+
+int lsx_dsdpcm_drain_lane(sox_effect_t *effect,sox_sample_t *output,
+    sox_sample_t *output_ref,size_t *out_count)
+{
+  lsx_dsdpcm_private *priv=effect->priv;
+  double temp[DSDPCM_BATCH],temp_ref[DSDPCM_BATCH];
+  size_t n=*out_count<DSDPCM_BATCH?*out_count:DSDPCM_BATCH;
+  sox_dsd_status_t rc;
+  *out_count=0;
+  if (!priv->lane) {lsx_fail("dsdpcm: lane drain without a paired decoder");return LSX_EFF_FATAL;}
+  if (!n) return SOX_EOF;
+  rc=lsx_dsd_decoder_finish_ref(priv->decoder,temp,temp_ref,&n);
+  if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {
+    lsx_fail("dsdpcm: binary64 finalization failed (%d)",(int)rc);
+    return LSX_EFF_FATAL;
+  }
+  if (pcm_convert(effect,temp,output,n)==LSX_EFF_FATAL)
+    return LSX_EFF_FATAL;
+  reference_convert(temp_ref,output_ref,n);
   *out_count=n;
   return rc==SOX_DSD_DONE ? SOX_EOF : SOX_SUCCESS;
 }

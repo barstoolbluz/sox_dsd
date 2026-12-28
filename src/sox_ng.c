@@ -1595,6 +1595,16 @@ static int dsd_legacy_pair(void)
       (sox_dsd_decode_profile_t)dsd_policy.decode,(uint32_t)p->steps[0].rate_after,
       p->native_output_hz,p->encoder_id);
 }
+/* Zero-spill reference lane (dsd_lane.c): a single DSD input decoded once
+ * in the graph to a PCM output. The lane opens at the decoder and closes
+ * after the output effect. */
+static int dsd_lane_eligible(void)
+{
+  const lsx_dsd_plan *p=&dsd_runtime_plan;
+  return dsd_runtime_active && input_count==1 && eff_chain_count==1 &&
+      p->graph_decode_count==1 && !p->input_decode_count && !p->encode_count &&
+      !dsd_legacy_pair();
+}
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
     sox_signalinfo_t *signal,int *guard,size_t index)
 {
@@ -1629,6 +1639,10 @@ static void dsd_insert_boundary(sox_effects_chain_t *chain,
     if (sox_effect_options(e,5,argv)!=SOX_SUCCESS) exit(2);
     lsx_dsd_effect_apply_policy(e,&dsd_policy);
     if (dsd_legacy_pair()) lsx_dsdpcm_enable_reference(e);
+    if (dsd_lane_eligible()) {
+      lsx_dsd_lane_open(chain);
+      lsx_debug("DSD zero-spill lane: open");
+    }
     if (add_effect(chain,e,signal,&ofile->ft->signal,guard)!=SOX_SUCCESS) exit(2);
     free(e);
   }
@@ -1857,9 +1871,14 @@ static int add_effects(sox_effects_chain_t *chain)
   }
   else
   {
+    if (lsx_dsd_lane_is_open(chain)) {
+      lsx_fail("DSD zero-spill lane: a reused output effect cannot join a lane");
+      exit(2);
+    }
     sox_push_effect_last(chain, save_output_eff);
     save_output_eff = NULL;
   }
+  lsx_dsd_lane_close();
 
   for (i = 0; i < chain->length; ++i) {
     char const * format = sox_globals.verbosity > 3?

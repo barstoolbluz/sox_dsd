@@ -125,11 +125,17 @@ int lsx_effect_set_imin(sox_effect_t * effp, size_t imin)
  * output rate and channels the effect does produce are written back to *in,
  * ready for the next effect in the chain.
  */
-int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signalinfo_t * in, sox_signalinfo_t const * out)
+/* Start every flow of effp (as sox_add_effect does) into a new array,
+ * without adding it to a chain. Returns SOX_SUCCESS with *array set,
+ * SOX_EFF_NULL (no effect in this configuration; effp's flow-0 state
+ * killed and its priv freed, effp itself kept), or SOX_EOF (effp freed). */
+int lsx_effect_instantiate(sox_effects_chain_t * chain, sox_effect_t * effp,
+    sox_signalinfo_t * in, sox_signalinfo_t const * out, sox_effect_t **array)
 {
   int ret, (*start)(sox_effect_t * effp) = effp->handler.start;
   size_t f;
   sox_effect_t eff0;  /* Copy of effect for flow 0 before calling start */
+  sox_effect_t *flows;
 
   effp->global_info = &chain->global_info;
   effp->in_signal = *in;
@@ -159,7 +165,7 @@ int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signali
     effp->handler.kill(effp);
     free(effp->priv);
     effp->priv = NULL;
-    return SOX_SUCCESS;
+    return SOX_EFF_NULL;
   }
   if (ret != SOX_SUCCESS) {
     free(eff0.priv);
@@ -184,37 +190,54 @@ int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signali
 
   *in = effp->out_signal;
 
-  if (chain->length == chain->table_size) {
-    chain->table_size += EFF_TABLE_STEP;
-    lsx_debug_more("sox_add_effect: extending effects table, "
-      "new size = %" PRIuPTR, chain->table_size);
-    lsx_revalloc(chain->effects, chain->table_size);
-  }
-
-  chain->effects[chain->length] =
-    lsx_calloc(effp->flows, sizeof(chain->effects[chain->length][0]));
-  chain->effects[chain->length][0] = *effp;
+  flows = lsx_calloc(effp->flows, sizeof(*flows));
+  flows[0] = *effp;
 
   for (f = 1; f < effp->flows; ++f) {
-    chain->effects[chain->length][f] = eff0;
-    chain->effects[chain->length][f].flow = f;
-    chain->effects[chain->length][f].priv = lsx_memdup(eff0.priv, eff0.handler.priv_size);
-    if (start(&chain->effects[chain->length][f]) != SOX_SUCCESS) {
+    flows[f] = eff0;
+    flows[f].flow = f;
+    flows[f].priv = lsx_memdup(eff0.priv, eff0.handler.priv_size);
+    if (start(&flows[f]) != SOX_SUCCESS) {
       /* The failing start owns its own partial-state cleanup. Stop and
        * release only the flows whose start succeeded, then kill once. */
-      sox_effect_t *partial = chain->effects[chain->length];
-      free(partial[f].priv);
-      partial[0].flows = f;
-      sox_delete_effect(partial);
-      chain->effects[chain->length] = NULL;
+      free(flows[f].priv);
+      flows[0].flows = f;
+      sox_delete_effect(flows);
       free(eff0.priv);
       free(effp);
       return SOX_EOF;
     }
   }
 
-  ++chain->length;
   free(eff0.priv);
+  *array = flows;
+  return SOX_SUCCESS;
+}
+
+/* Append an instantiated effect (array of its flows) to the chain. */
+void lsx_effects_chain_append(sox_effects_chain_t * chain, sox_effect_t * array)
+{
+  if (chain->length == chain->table_size) {
+    chain->table_size += EFF_TABLE_STEP;
+    lsx_debug_more("sox_add_effect: extending effects table, "
+      "new size = %" PRIuPTR, chain->table_size);
+    lsx_revalloc(chain->effects, chain->table_size);
+  }
+  chain->effects[chain->length++] = array;
+}
+
+int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signalinfo_t * in, sox_signalinfo_t const * out)
+{
+  sox_effect_t *array = NULL;
+  int ret;
+  /* DSD zero-spill reference lane (OI-W2-02): while a lane is open on
+   * this chain, every effect is added through its lane wrapper. */
+  if (lsx_dsd_lane_wrap(chain, effp, in, out, &ret))
+    return ret;
+  ret = lsx_effect_instantiate(chain, effp, in, out, &array);
+  if (ret == SOX_EFF_NULL) return SOX_SUCCESS;
+  if (ret != SOX_SUCCESS) return ret;
+  lsx_effects_chain_append(chain, array);
   return SOX_SUCCESS;
 }
 

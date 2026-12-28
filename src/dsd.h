@@ -316,7 +316,7 @@ void lsx_dsd_plan_json(FILE *, lsx_dsd_plan_spec const *, lsx_dsd_plan const *);
 typedef struct {
   lsx_dsd_effect_options options; /* Must remain first for P05 parser. */
   sox_dsd_decoder_t *decoder;
-  unsigned paired_reference;
+  unsigned paired_reference, lane;
   struct lsx_dsdpcm_reference *edge_reference;
   uint64_t graph_clips;
   double max_preclip;
@@ -331,6 +331,17 @@ int lsx_dsdpcm_flow(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
     size_t *, size_t *);
 int lsx_dsdpcm_drain(sox_effect_t *, sox_sample_t *, size_t *);
 int lsx_dsdpcm_stop(sox_effect_t *);
+/* Zero-spill reference lane (dsd_lane.c): dsdpcm as the lane source. */
+void lsx_dsdpcm_enable_lane(sox_effect_t *);
+int lsx_dsdpcm_flow_lane(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
+    sox_sample_t *, size_t *, size_t *);
+int lsx_dsdpcm_drain_lane(sox_effect_t *, sox_sample_t *, sox_sample_t *, size_t *);
+void lsx_dsd_lane_open(sox_effects_chain_t *);
+void lsx_dsd_lane_close(void);
+int lsx_dsd_lane_is_open(sox_effects_chain_t const *);
+int lsx_rate_flow_lane(sox_effect_t *, const sox_sample_t *, const sox_sample_t *,
+    sox_sample_t *, sox_sample_t *, size_t *, size_t *);
+int lsx_rate_drain_lane(sox_effect_t *, sox_sample_t *, sox_sample_t *, size_t *);
 const char *lsx_dsd_encode_id(lsx_dsd_encode, uint32_t);
 const char *lsx_dsd_encode_name(lsx_dsd_encode);
 const char *lsx_dsd_encode_rates(lsx_dsd_encode, char *, size_t);

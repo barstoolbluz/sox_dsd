@@ -483,4 +483,12 @@ void lsx_close_dllibrary(
      function + "_stub". */
 #define LSX_DLFUNC_IS_STUB(ptr_container, func) ((ptr_container)->func == func##_stub)
 
+
+/* Effects chain internals shared with the DSD zero-spill reference lane. */
+int lsx_effect_instantiate(sox_effects_chain_t *, sox_effect_t *,
+    sox_signalinfo_t *, sox_signalinfo_t const *, sox_effect_t **);
+void lsx_effects_chain_append(sox_effects_chain_t *, sox_effect_t *);
+int lsx_dsd_lane_wrap(sox_effects_chain_t *, sox_effect_t *,
+    sox_signalinfo_t *, sox_signalinfo_t const *, int *);
+
 #endif
