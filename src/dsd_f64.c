@@ -1109,15 +1109,15 @@ void lsx_dsd_f64_transcode_destroy(lsx_dsd_f64_transcode *t)
   memset(t,0,sizeof(*t));
 }
 
+/* Every encoder profile and SRC stage type carries the pair. The numeric-
+ * zero reference decoder exists only without decoder SRC, so the decoder
+ * must deliver its own intermediate rate (every implicit transcode does). */
 int lsx_dsd_f64_transcode_pair_supported(uint32_t native_hz,sox_dsd_decode_profile_t profile,
     uint32_t pcm_hz,uint32_t out_hz,const char *id)
 {
   const lsx_dsd_frontend_profile *front=lsx_dsd_frontend_profile_find(native_hz,(lsx_dsd_decode)profile);
   const lsx_pcmdsd_profile *enc=lsx_pcmdsd_profile_find_id(out_hz,id);
-  if (!front || !enc || !enc->sdm256_r5 || !pcm_hz || pcm_hz!=front->intermediate_hz ||
-      pcm_hz>enc->working_hz || enc->working_hz%pcm_hz) return 0;
-  unsigned ratio=enc->working_hz/pcm_hz;
-  return ratio==1 || lsx_is_power_of_2(ratio);
+  return front && enc && pcm_hz && pcm_hz==front->intermediate_hz;
 }
 sox_dsd_status_t lsx_dsd_f64_transcode_init_selected(lsx_dsd_f64_transcode *t,
     const sox_dsd_decode_options_t *options, bool known, uint64_t native_frames,

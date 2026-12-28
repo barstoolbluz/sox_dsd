@@ -1681,6 +1681,9 @@ static void dsd_insert_encoder(sox_effects_chain_t *chain,
   if (sox_effect_options(e,1,args)!=SOX_SUCCESS) exit(2);
   lsx_dsd_effect_apply_policy(e,&dsd_policy);
   lsx_pcmdsd_set_reference(e,plan->reference);
+  /* Observable route admission for the transcode pairing regression. */
+  if (dsd_runtime_plan.graph_decode_count || dsd_runtime_plan.input_decode_count)
+    lsx_debug("DSD transcode reference: %s",dsd_legacy_pair()?"paired":"unpaired");
   if (dsd_legacy_pair()) {
     sox_effect_t *decoder=chain->length?chain->effects[chain->length-1]:NULL;
     if (!decoder || strcmp(decoder->handler.name,"dsdpcm") ||
@@ -5789,6 +5792,7 @@ static int dsd_run_native_transcode(void)
   /* Both stages have independently checked counts. The capture file and
    * destination can coexist during replay, so admit their combined extent. */
   paired=lsx_dsd_f64_transcode_pair_supported(in_hz,(sox_dsd_decode_profile_t)selected,pcm_hz,out_hz,plan->encoder_id);
+  lsx_debug("DSD transcode reference: %s",paired?"paired":"unpaired");
   const size_t spool_frame_bytes=channels*sizeof(double)*(paired?2u:1u);
   if (auto_headroom) {
     if (have_length && pcm_total>(uint64_t)INT64_MAX/spool_frame_bytes) {
