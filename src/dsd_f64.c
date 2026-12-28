@@ -372,7 +372,7 @@ static int frontend_mask(cpu_set_t *allowed,unsigned minimum,unsigned maximum)
 }
 static int frontend_start_ready(const lsx_dsd_f64_encoder *e)
 {
-  return e && !e->edge_planar && !e->frontend_selected && !e->predictive && !e->fast_batch &&
+  return e && !e->frontend_selected && !e->predictive && !e->fast_batch &&
       e->channels==2 && !e->peak_only && !e->source_frames && !e->encoded_frames &&
       !e->finishing && !e->done && !e->error && !e->owned_frames &&
       sox_globals.use_threads && omp_get_level()==0 && omp_get_max_threads()>=2 &&
@@ -421,14 +421,19 @@ static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available
     }
     if (run) {
       predictive_step *r=&result[lane];
-      const double *in=finish?NULL:e->planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
+      const double *in=finish || !e->planar?NULL:e->planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
+      const lsx_rate_pair *edges=finish || !e->edge_planar?NULL:e->edge_planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
       r->used=available;r->made=capacity;
       if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],1);
-      if (packed) r->status=lsx_pcmdsd_pump_packed(e->channel[lane],in,&r->used,
+      if (packed) r->status=e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[lane],edges,&r->used,
+          (uint8_t *)e->bits+lane*ENCODE_PACKED_STRIDE,&r->made,finish):
+          lsx_pcmdsd_pump_packed(e->channel[lane],in,&r->used,
           (uint8_t *)e->bits+lane*ENCODE_PACKED_STRIDE,&r->made,finish);
       else if (finish) r->status=lsx_pcmdsd_finish(e->channel[lane],
           e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
-      else r->status=lsx_pcmdsd_process(e->channel[lane],in,&r->used,
+      else r->status=e->edge_planar?lsx_pcmdsd_process_pair(e->channel[lane],edges,&r->used,
+          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made):
+          lsx_pcmdsd_process(e->channel[lane],in,&r->used,
           e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
       if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],0);
     }
@@ -706,7 +711,9 @@ static void fast_run_channel(lsx_dsd_f64_encoder *e,unsigned ch,size_t offset,
     size_t available,fast_step *r)
 {
   r->used=available;r->made=LSX_DSD_F64_ENCODE_OUTPUT;
-  r->status=lsx_pcmdsd_pump_packed(e->channel[ch],
+  r->status=e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[ch],
+      e->edge_planar+ch*LSX_DSD_F64_ENCODE_INPUT+offset,&r->used,r->bits,&r->made,0):
+      lsx_pcmdsd_pump_packed(e->channel[ch],
       e->planar+ch*LSX_DSD_F64_ENCODE_INPUT+offset,&r->used,r->bits,&r->made,0);
 }
 static int fast_ok(sox_dsd_status_t status)
