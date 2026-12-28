@@ -109,7 +109,7 @@ libsox_ng_la_SOURCES += \
         dolbyb.c dop.c downsample.c \
         earwax.c echo.c echos.c \
         effects.c effects.h effects_i.c effects_i_dsp.c \
-        fade.c ffmpeg.c fft4g.c fft4g.h r7_spectral.h fifo.c fifo.h \
+        fade.c ffmpeg.c fft4g.c fft4g.h dsd_compat_math/legacy-trig.c dsd_compat_math/legacy-trig.h dsd_compat_math/legacy-trig-i.h dsd_compat_math/legacy-table.h dsd_compat_math/gen-table.py dsd_compat_math/README.md dsd_compat_math/COPYING.LESSER r7_spectral.h fifo.c fifo.h \
         fir.c firfit.c flanger.c \
         gain.c hilbert.c input.c ladspa.h ladspa.c loudness.c \
         mcompand.c mcompand_xover.h noiseprof.c noisered.c noisered.h \
@@ -197,6 +197,10 @@ coremath_gain_objects = coremath/libsox_ng_la-exp10.lo libsox_ng_la-gain.lo libs
 # The private P08 qualification program has its own prefixed objects.
 coremath_program_objects = $(filter %sox_ng.$(OBJEXT) %exp10.$(OBJEXT),$(sox_OBJECTS) $(sox_p08_qualification_OBJECTS))
 $(coremath_gain_objects) $(coremath_program_objects): override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
+
+# Legacy-compatible trig is a private, strictly evaluated setup routine.
+legacy_trig_objects = dsd_compat_math/libsox_ng_la-legacy-trig.lo
+$(legacy_trig_objects): override CFLAGS += $(PCM_F64_STRICT_CFLAGS)
 
 if NATIVE_F64
 # Catch unsafe flags passed to make *after* configure (configuring safely is

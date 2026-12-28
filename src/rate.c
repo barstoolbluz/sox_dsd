@@ -36,6 +36,7 @@
 #endif
 
 #include "sox_i.h"
+#include "dsd_compat_math/legacy-trig.h"
 #include "dsd_kernels.h"
 #include "fft4g.h"
 #include "dft_filter.h"
@@ -475,7 +476,11 @@ static void extend_signal_out(sox_sample_t *x, int before, int after, int channe
   }
 
   {
+#if PCM_F64_NATIVE_ENABLED
+    const sample_t LPC_GOERTZEL_CONST = (sample_t)(2.0 * dsd_compat_cos(M_PI / after));
+#else
     const sample_t LPC_GOERTZEL_CONST = (sample_t)(2.0 * cos(M_PI / after));
+#endif
     /* Generate Window using a resonating IIR aka Goertzel's algorithm. */
     sample_t m0 = 1, m1 = 0.5 * LPC_GOERTZEL_CONST;
     sample_t a1 = LPC_GOERTZEL_CONST;

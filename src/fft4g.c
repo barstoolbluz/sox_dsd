@@ -294,6 +294,7 @@ Appendix :
 #include "sox_i.h"	/* for lsx_fail() */
 #include <math.h>
 #include "fft4g.h"
+#include "dsd_compat_math/legacy-trig.h"
 
 #if !defined(FFT4G_FLOAT) && defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
@@ -772,15 +773,27 @@ static void makewt(size_t nw, unsigned *ip, double *w)
     ip[1] = 1;
     if (nw > 2) {
         nwh = nw >> 1;
+#if PCM_F64_NATIVE_ENABLED && !defined(FFT4G_FLOAT)
+        delta = 0x1.921fb54442d18p-1 / nwh;
+#else
         delta = atan(1.0) / nwh;
+#endif
         w[0] = 1;
         w[1] = 0;
+#if PCM_F64_NATIVE_ENABLED && !defined(FFT4G_FLOAT)
+        w[nwh] = dsd_compat_cos(delta * nwh);
+#else
         w[nwh] = cos(delta * nwh);
+#endif
         w[nwh + 1] = w[nwh];
         if (nwh > 2) {
             for (j = 2; j < nwh; j += 2) {
+#if PCM_F64_NATIVE_ENABLED && !defined(FFT4G_FLOAT)
+                dsd_compat_sincos(delta * j, &y, &x);
+#else
                 x = cos(delta * j);
                 y = sin(delta * j);
+#endif
                 w[j] = x;
                 w[j + 1] = y;
                 w[nw - j] = y;
@@ -800,12 +813,24 @@ static void makect(size_t nc, unsigned *ip, double *c)
     ip[1] = nc;
     if (nc > 1) {
         nch = nc >> 1;
+#if PCM_F64_NATIVE_ENABLED && !defined(FFT4G_FLOAT)
+        delta = 0x1.921fb54442d18p-1 / nch;
+        c[0] = dsd_compat_cos(delta * nch);
+#else
         delta = atan(1.0) / nch;
         c[0] = cos(delta * nch);
+#endif
         c[nch] = 0.5 * c[0];
         for (j = 1; j < nch; j++) {
+#if PCM_F64_NATIVE_ENABLED && !defined(FFT4G_FLOAT)
+            double sv, cv;
+            dsd_compat_sincos(delta * j, &sv, &cv);
+            c[j] = 0.5 * cv;
+            c[nc - j] = 0.5 * sv;
+#else
             c[j] = 0.5 * cos(delta * j);
             c[nc - j] = 0.5 * sin(delta * j);
+#endif
         }
     }
 }

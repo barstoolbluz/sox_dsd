@@ -32,6 +32,7 @@
 #endif
 
 #include "sox_i.h"
+#include "dsd_compat_math/legacy-trig.h"
 
 /* Concurrent Control with "Readers" and "Writers", P.J. Courtois et al, 1971:*/
 
@@ -467,7 +468,11 @@ static double * make_lpf(int num_taps, double Fc, double beta, double rho,
 
   for (i = 0; i <= m / 2; ++i) {
     double z = i - .5 * m, x = z * M_PI, y = z * mult1;
+#if PCM_F64_NATIVE_ENABLED
+    h[i] = x? dsd_compat_sin(Fc * x) / x : Fc;
+#else
     h[i] = x? sin(Fc * x) / x : Fc;
+#endif
     sum += h[i] *= lsx_bessel_I_0(beta * sqrt(1 - y * y)) * mult;
     if (m - i != i)
       sum += h[m - i] = h[i];
@@ -587,8 +592,15 @@ void lsx_fir_to_phase(double * * h, int * len, size_t * post_len, double phase)
   work[0] = exp(work[0]), work[1] = exp(work[1]);
   for (i = 2; i < work_len; i += 2) {
     double x = exp(work[i]);
+#if PCM_F64_NATIVE_ENABLED
+    double sv, cv;
+    dsd_compat_sincos(work[i + 1], &sv, &cv);
+    work[i    ] = x * cv;
+    work[i + 1] = x * sv;
+#else
     work[i    ] = x * cos(work[i + 1]);
     work[i + 1] = x * sin(work[i + 1]);
+#endif
   }
 
   lsx_safe_rdft(work_len, -1, work);
