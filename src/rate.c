@@ -131,6 +131,10 @@ typedef struct stage {
    * zero history, so their reference words are +0; continued words keep
    * the stage's own outputs (the continuation and its filter ringing). */
   size_t     ref_zero;
+  /* This stage's FIFO carries lsx_rate_pair words now. Set from
+   * shared->paired at init; the rate effect may switch it per context
+   * (rate_set_single / rate_set_paired) while both streams agree. */
+  unsigned   paired;
   /* Paired SRC only: per-context scratch, empty between calls. */
   struct rate_pair_work *pair_work;
 
@@ -640,7 +644,7 @@ static void direct_pair_run(stage_t *p,fifo_t *output_fifo)
 /* One stage of the private finite SRC, paired or not. */
 static void rate_stage_run(stage_t *s,size_t blocks)
 {
-  if (!s->shared->paired) {
+  if (!s->paired) {
     if (blocks==SIZE_MAX) s->fn(s,&(s+1)->fifo);
     else dft_stage_run(s,&(s+1)->fifo,blocks);
   } else if (s->fn==dft_stage_fn) dft_pair_run(s,&(s+1)->fifo,blocks);
@@ -1203,6 +1207,7 @@ static int rate_init(
   }
   const size_t item_size=shared->paired?sizeof(lsx_rate_pair):sizeof(sample_t);
   for (i = 0, s = p->stages; i < p->num_stages; ++i, ++s) {
+    s->paired=shared->paired!=0;
     lsx_fifo_create(&s->fifo, item_size);
     s->checked=checked!=0;
     if (checked) {
@@ -1213,6 +1218,7 @@ static int rate_init(
     lsx_debug("%5i|%-5i preload=%i remL=%i",
         (int)s->pre, (int)(s->pre_post - s->pre), (int)s->preload, s->remL);
   }
+  s->paired=shared->paired!=0;
   lsx_fifo_create(&s->fifo,item_size);
 
   return SOX_SUCCESS;
@@ -1475,7 +1481,60 @@ static int start_rate(sox_effect_t * effp)
  * without them, the reference input is the input itself. */
 static int rate_is_paired(rate_t const *rp)
 {
-  return rp->num_stages && rp->stages[0].shared->paired;
+  return rp->num_stages && rp->stages[0].paired;
+}
+
+/* The pairing changes only edge words. In the interior both streams are
+ * equal, and carrying pairs there costs time for nothing. Every word in
+ * every FIFO equal (bitwise) means every later output is equal until a
+ * differing word enters: the rate effect then runs single words, and
+ * returns to pairs (each word duplicated) before one does. */
+static int rate_pairs_clean(rate_t * rp)
+{
+  int i;
+  for (i = 0; i <= rp->num_stages; ++i) {
+    fifo_t * f = &rp->stages[i].fifo;
+    lsx_rate_pair const * w = lsx_fifo_read_ptr(f);
+    size_t k, n = lsx_fifo_occupancy(f);
+    for (k = 0; k < n; ++k)
+      if (memcmp(&w[k].reference, &w[k].continued, sizeof(double))) return 0;
+  }
+  return 1;
+}
+
+static void rate_set_single(rate_t * rp)
+{
+  int i;
+  for (i = 0; i <= rp->num_stages; ++i) {
+    fifo_t * f = &rp->stages[i].fifo;
+    size_t k, n = lsx_fifo_occupancy(f);
+    lsx_rate_pair const * w = (lsx_rate_pair const *)(f->data + f->begin);
+    double * d = (double *)(f->data + f->begin);
+    for (k = 0; k < n; ++k) {double r = w[k].reference; d[k] = r;} /* in place, forwards */
+    f->item_size = sizeof(double);
+    f->end = f->begin + n * sizeof(double);
+    rp->stages[i].paired = 0;
+  }
+}
+
+static int rate_set_paired(rate_t * rp)
+{
+  int i;
+  for (i = 0; i <= rp->num_stages; ++i) {
+    fifo_t * f = &rp->stages[i].fifo;
+    size_t k, n = lsx_fifo_occupancy(f);
+    double * tmp = malloc((n ? n : 1) * sizeof(double));
+    lsx_rate_pair * w;
+    if (!tmp) return 0;
+    if (n) memcpy(tmp, f->data + f->begin, n * sizeof(double));
+    f->begin = f->end = 0;
+    f->item_size = sizeof(lsx_rate_pair);
+    w = lsx_fifo_reserve(f, n);
+    for (k = 0; k < n; ++k) w[k] = (lsx_rate_pair){tmp[k], tmp[k]};
+    free(tmp);
+    rp->stages[i].paired = 1;
+  }
+  return 1;
 }
 
 static int rate_scratch(rate_t *rp, size_t n)
@@ -1516,6 +1575,7 @@ static int rate_save(sox_effect_t *effp, rate_t *rp, sox_sample_t *obuf,
   if (!n) return 1;
   if (!rate_is_paired(rp)) {
     lsx_save_samples(obuf, s, n, &effp->clips);
+    if (oref) lsx_save_samples(oref, s, n, &ref_clips); /* streams agree */
     return 1;
   }
   if (!rate_scratch(rp, n)) return 0;
@@ -1604,11 +1664,17 @@ static int rate_flow_impl(sox_effect_t * effp, const sox_sample_t * iref,
     memcpy(rp->lpc_buffer + (rp->lpc_length - keep_new_samples), (ibuf + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
     if (rp->lpc_ref)
       memcpy(rp->lpc_ref + (rp->lpc_length - keep_new_samples), (iref + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
+    if (rp->lpc_ref && !rate_is_paired(rp) && iref != ibuf &&
+        memcmp(iref, ibuf, iavail * sizeof(*ibuf)) && !rate_set_paired(rp))
+      return LSX_EFF_FATAL;
     t = rate_input(&p->rate, NULL, iavail);
     if (!rate_load(rp, t, iref, ibuf, iavail)) return LSX_EFF_FATAL;
     rate_process(&p->rate);
     if (rate_failed(rp)) return LSX_EFF_FATAL;
     used += iavail;
+    if (rp->lpc_ref && rate_is_paired(rp) && rp->lpc_count == rp->lpc_length &&
+        rate_pairs_clean(rp))
+      rate_set_single(rp);
   }
   /* Report exactly the consumed input. Samples taken into the start history
    * above are consumed even if the output is now full; reporting 0 for them
@@ -1649,6 +1715,7 @@ static int rate_drain_impl(sox_effect_t * effp, sox_sample_t * oref,
     if (!rate_save(effp, rp, obuf, oref, s, (N))) return LSX_EFF_FATAL; \
     obuf += (N); if (oref) oref += (N); \
   } while (0)
+  if (rp->lpc_ref && !rate_is_paired(rp) && !rate_set_paired(rp)) return LSX_EFF_FATAL;
   if (!p->drain_started) {
     /* A short input may still reside entirely in the LPC history.  Zero
      * is a legitimate final count, not the sentinel for an unset target. */
@@ -1793,7 +1860,7 @@ int lsx_rate_flow_lane(sox_effect_t * effp, const sox_sample_t * iref,
     size_t * isamp, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  if (!rate_is_paired(&p->rate) || !iref || !oref) {
+  if (!p->shared_ptr->paired || !iref || !oref) { /* configured for pairing */
     lsx_fail("rate: lane flow needs a paired rate effect");
     return LSX_EFF_FATAL;
   }
@@ -1804,7 +1871,7 @@ int lsx_rate_drain_lane(sox_effect_t * effp, sox_sample_t * oref,
     sox_sample_t * obuf, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  if (!rate_is_paired(&p->rate) || !oref) {
+  if (!p->shared_ptr->paired || !oref) {
     lsx_fail("rate: lane drain needs a paired rate effect");
     return LSX_EFF_FATAL;
   }
