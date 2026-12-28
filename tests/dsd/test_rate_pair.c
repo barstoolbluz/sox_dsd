@@ -359,13 +359,17 @@ static void checkpoints(const char *id,unsigned predictive)
     lsx_pcmdsd_set_clip(p,1);lsx_pcmdsd_set_gain(p,.9);
     while (used<n) {
       size_t take=n-used<300?n-used:300,got=512;
-      if (j && (step==1 || step==7)) {
-        /* Advance a speculative step through the dirty edge, then roll back. */
+      if (j && step%3==1) {
+        /* Advance a long speculative run through every paired buffer, then
+         * roll back to the snapshot. */
         lsx_pcmdsd_fast_checkpoint *f=NULL;lsx_pcmdsd_predictive_checkpoint *g=NULL;
-        sox_sample_t scratch[512];size_t a=take,b=512;
+        sox_sample_t scratch[512];size_t ahead=used;
         assert(predictive?lsx_pcmdsd_predictive_save(p,&g,SIZE_MAX):lsx_pcmdsd_fast_save(p,&f,NULL,SIZE_MAX));
-        sox_dsd_status_t ss=lsx_pcmdsd_process_pair(p,in+used,&a,scratch,&b);
-        assert(ss==SOX_DSD_NEED_INPUT||ss==SOX_DSD_NEED_OUTPUT);
+        for (unsigned k=0;k<64 && ahead<n;++k) {
+          size_t a=n-ahead,b=512;
+          sox_dsd_status_t ss=lsx_pcmdsd_process_pair(p,in+ahead,&a,scratch,&b);
+          assert(ss==SOX_DSD_NEED_INPUT||ss==SOX_DSD_NEED_OUTPUT);ahead+=a;
+        }
         assert(predictive?lsx_pcmdsd_predictive_restore(p,g):lsx_pcmdsd_fast_restore(p,f));
         lsx_pcmdsd_predictive_checkpoint_destroy(g);lsx_pcmdsd_fast_checkpoint_destroy(f);
       }
