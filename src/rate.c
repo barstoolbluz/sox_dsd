@@ -105,12 +105,11 @@ static sample_t * prepare_coefs(raw_coef_t const * coefs, int num_coefs,
 typedef struct { /* So generated filter coefs may be shared between channels */
   sample_t   * poly_fir_coefs;
   dft_filter_t dft_filter[2];
-  /* Time-domain taps retained only for an explicitly paired private SRC. */
-  double *edge_taps[2];
-  unsigned paired;
+  unsigned paired; /* private finite SRC carrying lsx_rate_pair words */
 } rate_shared_t;
 
 struct stage;
+struct rate_pair_work;
 typedef void (* stage_fn_t)(struct stage * input, fifo_t * output);
 typedef struct stage {
   /* Common to all stage types: */
@@ -127,6 +126,8 @@ typedef struct stage {
   unsigned   ordered_fft_tier; /* private finite SRC only; immutable */
   int        dft_filter_num; /* Which, if any, of the 2 DFT filters to use */
   size_t     edge_discard; /* initial DFT output padding, decoder only */
+  /* Paired SRC only: per-context scratch, empty between calls. */
+  struct rate_pair_work *pair_work;
 
   /* For a stage with variable L/M: */
   union {               /* 32bit.32bit fixed point arithmetic */
@@ -260,11 +261,89 @@ static void stage_rdft(stage_t const *p, unsigned len, int type, double *output)
   else lsx_safe_rdft(len, type, output);
 }
 
+/* One overlap-save block on the stage-input window `input`, into the
+ * dft_length words at `output`. rem is the block's div remainder. Returns
+ * the kept output count; updates only remL/remM. */
+static size_t dft_block(stage_t * p, sample_t const * input, sample_t * output, int rem)
+{
+  sample_t tmp;
+  size_t i, kept;
+  int j;
+  rate_shared_t const * s = p->shared;
+  dft_filter_t const * f = &s->dft_filter[p->dft_filter_num];
+  int const overlap = f->num_taps - 1;
+
+  if (lsx_is_power_of_2(p->L)) { /* F-domain */
+    size_t portion = f->dft_length / p->L;
+    memcpy(output, input, (unsigned)portion * sizeof(*output));
+    stage_rdft(p, portion, 1, output);
+    for (i = portion + 2; i < (portion << 1); i += 2)
+      output[i] = output[(portion << 1) - i],
+      output[i+1] = -output[(portion << 1) - i + 1];
+    output[portion] = output[1];
+    output[portion + 1] = 0;
+    output[1] = output[0];
+    for (portion <<= 1; i < f->dft_length; i += portion, portion <<= 1) {
+      memcpy(output + i, output, portion * sizeof(*output));
+      output[i + 1] = 0;
+    }
+  } else {
+    if (p->L == 1)
+      memcpy(output, input, f->dft_length * sizeof(*output));
+    else {
+      memset(output, 0, f->dft_length * sizeof(*output));
+      for (j = 0, i = p->remL; i < f->dft_length; ++j, i += p->L)
+        output[i] = input[j];
+      p->remL = p->L - 1 - rem;
+    }
+    stage_rdft(p, f->dft_length, 1, output);
+  }
+  output[0] *= f->coefs[0];
+  if (p->step.parts.integer > 0) {
+    output[1] *= f->coefs[1];
+#ifdef LSX_R7_SPECTRAL_X86
+    if (p->ordered_fft_tier==4) r7_spectral_avx2(output,f->coefs,f->dft_length);
+    else
+#endif
+    for (i = 2; i < f->dft_length; i += 2) {
+      tmp = output[i];
+      output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
+      output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
+    }
+    stage_rdft(p, f->dft_length, -1, output);
+    if (p->step.parts.integer != 1) {
+      for (j = 0, i = p->remM; i < f->dft_length - overlap; ++j,
+          i += p->step.parts.integer)
+        output[j] = output[i];
+      p->remM = i - (f->dft_length - overlap);
+      kept = (size_t)j;
+    }
+    else kept = (size_t)(f->dft_length - overlap);
+  }
+  else { /* F-domain */
+    int m = -p->step.parts.integer;
+#ifdef LSX_R7_SPECTRAL_X86
+    if (p->ordered_fft_tier==4) {
+      i=max(2,f->dft_length >> m);
+      r7_spectral_avx2(output,f->coefs,i);
+    } else
+#endif
+    for (i = 2; i < (f->dft_length >> m); i += 2) {
+      tmp = output[i];
+      output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
+      output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
+    }
+    output[1] = f->coefs[i] * output[i] - f->coefs[i+1] * output[i+1];
+    stage_rdft(p, f->dft_length >> m, -1, output);
+    kept = (size_t)f->dft_length -
+        (size_t)((((1 << m) - 1) * f->dft_length + overlap) >> m);
+  }
+  return kept;
+}
+
 static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
 {
-  sample_t * output, tmp;
-  size_t i;
-  int j;
+  sample_t * output;
   size_t num_in = max(0, lsx_fifo_occupancy(&p->fifo));
   rate_shared_t const * s = p->shared;
   dft_filter_t const * f = &s->dft_filter[p->dft_filter_num];
@@ -272,111 +351,14 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
 
   while (blocks && p->remL + p->L * num_in >= f->dft_length) {
     size_t kept;
-    const lsx_rate_pair *pairs=NULL;
     --blocks;
     div_t divd = div(f->dft_length - overlap - p->remL + p->L - 1, p->L);
     sample_t const * input = lsx_fifo_read_ptr(&p->fifo);
-    if (s->paired) pairs=(const lsx_rate_pair *)input;
     output = stage_reserve(p,output_fifo,f->dft_length);
     if (p->failed) return;
     lsx_fifo_read(&p->fifo, divd.quot, NULL);
     num_in -= divd.quot;
-    if (lsx_is_power_of_2(p->L)) { /* F-domain */
-      size_t portion = f->dft_length / p->L;
-      if (pairs) {
-        for (i=0;i<portion;++i) output[i]=pairs[i].reference;
-      } else memcpy(output, input, (unsigned)portion * sizeof(*output));
-      stage_rdft(p, portion, 1, output);
-      for (i = portion + 2; i < (portion << 1); i += 2)
-        output[i] = output[(portion << 1) - i],
-        output[i+1] = -output[(portion << 1) - i + 1];
-      output[portion] = output[1];
-      output[portion + 1] = 0;
-      output[1] = output[0];
-      for (portion <<= 1; i < f->dft_length; i += portion, portion <<= 1) {
-        memcpy(output + i, output, portion * sizeof(*output));
-        output[i + 1] = 0;
-      }
-    } else {
-      if (p->L == 1)
-        memcpy(output, input, f->dft_length * sizeof(*output));
-      else {
-        memset(output, 0, f->dft_length * sizeof(*output));
-        for (j = 0, i = p->remL; i < f->dft_length; ++j, i += p->L)
-          output[i] = input[j];
-        p->remL = p->L - 1 - divd.rem;
-      }
-      stage_rdft(p, f->dft_length, 1, output);
-    }
-    output[0] *= f->coefs[0];
-    if (p->step.parts.integer > 0) {
-      output[1] *= f->coefs[1];
-#ifdef LSX_R7_SPECTRAL_X86
-      if (p->ordered_fft_tier==4) r7_spectral_avx2(output,f->coefs,f->dft_length);
-      else
-#endif
-      for (i = 2; i < f->dft_length; i += 2) {
-        tmp = output[i];
-        output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
-        output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
-      }
-      stage_rdft(p, f->dft_length, -1, output);
-      if (p->step.parts.integer != 1) {
-        for (j = 0, i = p->remM; i < f->dft_length - overlap; ++j,
-            i += p->step.parts.integer)
-          output[j] = output[i];
-        p->remM = i - (f->dft_length - overlap);
-        kept = (size_t)j;
-      }
-      else kept = (size_t)(f->dft_length - overlap);
-    }
-    else { /* F-domain */
-      int m = -p->step.parts.integer;
-#ifdef LSX_R7_SPECTRAL_X86
-      if (p->ordered_fft_tier==4) {
-        i=max(2,f->dft_length >> m);
-        r7_spectral_avx2(output,f->coefs,i);
-      } else
-#endif
-      for (i = 2; i < (f->dft_length >> m); i += 2) {
-        tmp = output[i];
-        output[i  ] = f->coefs[i  ] * tmp - f->coefs[i+1] * output[i+1];
-        output[i+1] = f->coefs[i+1] * tmp + f->coefs[i  ] * output[i+1];
-      }
-      output[1] = f->coefs[i] * output[i] - f->coefs[i+1] * output[i+1];
-      stage_rdft(p, f->dft_length >> m, -1, output);
-      kept = (size_t)f->dft_length -
-          (size_t)((((1 << m) - 1) * f->dft_length + overlap) >> m);
-    }
-    if (pairs) {
-      /* The overlap-save impulse is h shifted by -(num_taps-1), so
-       * a dirty input at expanded index j touches output indices
-       * max(0,j-overlap)..min(j,kept-1).  This branch only admits
-       * power-of-two integer interpolation with remL=0 and M=1.
-       * The original FFT output is expanded in place, from the end.
-       * Never add a zero correction to an untouched reference word. */
-      lsx_rate_pair *out=(lsx_rate_pair *)output;
-      const double *h=s->edge_taps[p->dft_filter_num];
-      const size_t portion=(size_t)f->dft_length/(size_t)p->L;
-      for (size_t k=kept;k-->0;) {
-        double ref=output[k];
-        out[k].reference=ref;out[k].continued=0.;
-      }
-      for (size_t k=0;k<portion;++k) {
-        double delta=pairs[k].continued-pairs[k].reference;
-        if (delta!=0.) {
-          size_t at=k*(size_t)p->L;
-          size_t lo=at>(size_t)overlap?at-(size_t)overlap:0;
-          size_t hi=min(at,kept-1);
-          for (size_t t=lo;t<=hi;++t)
-            out[t].continued+=(h[t+(size_t)overlap-at]*(double)p->L)*delta;
-        }
-      }
-      for (size_t k=0;k<kept;++k) {
-        double delta=out[k].continued;
-        out[k].continued=delta==0.?out[k].reference:out[k].reference+delta;
-      }
-    }
+    kept = dft_block(p, input, output, divd.rem);
     if (p->edge_discard) {
       const size_t drop = min(kept, p->edge_discard);
       memmove(output, output + drop, (kept - drop) * sizeof(*output));
@@ -427,8 +409,7 @@ static int dft_stage_init(
     for (i = 0; i < num_taps; ++i)
       f->coefs[(i + dft_length - num_taps + 1) & (dft_length - 1)]
         = h[i] / dft_length * 2 * L;
-    if (stage->shared->paired) stage->shared->edge_taps[instance]=h;
-    else if (checked) lsx_dsd_free(h); else free(h);
+    if (checked) lsx_dsd_free(h); else free(h);
     f->num_taps = num_taps;
     f->dft_length = dft_length;
     if (checked) {
@@ -445,6 +426,210 @@ static int dft_stage_init(
   stage->dft_filter_num = instance;
 
   return SOX_SUCCESS;
+}
+
+/* Paired private SRC (OI-W2-02). Every stage FIFO carries lsx_rate_pair
+ * words. The reference stream runs through the unchanged stage arithmetic,
+ * so it equals the unpaired SRC bit for bit. A continued word may differ
+ * only where that output's literal support contains a continued input
+ * word that differs (bitwise) from its reference word; every other
+ * continued word is a copy of the reference word, never a recomputation
+ * or a zero correction. FFT stages run a second block transform only for a
+ * block whose input window has such a word. Direct-form stages (half-band,
+ * polyphase, cubic) run both streams: identical support gives identical
+ * words by construction. */
+typedef struct rate_pair_work {
+  size_t cap;          /* words in each in[] buffer */
+  double *in[2];       /* stage input: reference, continued */
+  double *blk[2];      /* FFT stage block outputs, dft_length words each */
+  ptrdiff_t *mark;     /* FFT stage: dft_length+1 difference counts */
+  fifo_t out[2];       /* direct-form stage outputs */
+} rate_pair_work;
+
+static void pair_work_destroy(rate_pair_work *w)
+{
+  if (!w) return;
+  lsx_dsd_free(w->in[0]);lsx_dsd_free(w->in[1]);
+  lsx_dsd_free(w->blk[0]);lsx_dsd_free(w->blk[1]);lsx_dsd_free(w->mark);
+  for (unsigned i=0;i<2;++i) {
+    lsx_dsd_memory_release(w->out[i].allocation);lsx_fifo_delete(&w->out[i]);
+  }
+  lsx_dsd_free(w);
+}
+
+static int pair_work_reserve(rate_pair_work *w,size_t n)
+{
+  size_t cap=w->cap?w->cap:1024;
+  double *a,*b;
+  if (n<=w->cap) return 1;
+  while (cap<n) {
+    if (cap>SIZE_MAX/2/sizeof(double)) return 0;
+    cap*=2;
+  }
+  a=lsx_dsd_malloc(cap*sizeof(double));b=lsx_dsd_malloc(cap*sizeof(double));
+  if (!a || !b) {lsx_dsd_free(a);lsx_dsd_free(b);return 0;}
+  lsx_dsd_free(w->in[0]);lsx_dsd_free(w->in[1]);
+  w->in[0]=a;w->in[1]=b;w->cap=cap;
+  return 1;
+}
+
+static rate_pair_work *pair_work_create(const stage_t *st)
+{
+  rate_pair_work *w=lsx_dsd_calloc(1,sizeof(*w));
+  if (!w) return NULL;
+  lsx_fifo_create(&w->out[0],sizeof(sample_t));
+  lsx_fifo_create(&w->out[1],sizeof(sample_t));
+  if (st->fn==dft_stage_fn) {
+    const size_t n=(size_t)st->shared->dft_filter[st->dft_filter_num].dft_length;
+    w->blk[0]=lsx_dsd_malloc(n*sizeof(double));
+    w->blk[1]=lsx_dsd_malloc(n*sizeof(double));
+    w->mark=lsx_dsd_malloc((n+1)*sizeof(*w->mark));
+    if (!w->blk[0] || !w->blk[1] || !w->mark || !pair_work_reserve(w,n)) {
+      pair_work_destroy(w);return NULL;
+    }
+  }
+  return w;
+}
+
+static int pair_word_differs(double a,double b)
+{
+  uint64_t x,y;
+  memcpy(&x,&a,sizeof(x));memcpy(&y,&b,sizeof(y));
+  return x!=y;
+}
+
+/* Split n pair words. Returns nonzero when any continued word differs. */
+static int pair_split(const lsx_rate_pair *v,size_t n,double *r,double *c)
+{
+  int dirty=0;
+  for (size_t i=0;i<n;++i) {
+    r[i]=v[i].reference;c[i]=v[i].continued;
+    dirty|=pair_word_differs(r[i],c[i]);
+  }
+  return dirty;
+}
+
+/* Mark the kept outputs of one block whose literal support contains a
+ * differing input word. Window word j sits at upsampled position
+ * pos(j) = remL0 + j*L (zero-stuffed time domain) or j*L (F-domain
+ * replication, where remL does not place words). Output o is the
+ * convolution at upsampled position a(o) = base + o*stride over
+ * positions a(o)..a(o)+overlap. */
+static void pair_dft_marks(const stage_t *p,rate_pair_work *w,size_t window,
+    size_t kept,int remL0,int remM0,int overlap)
+{
+  const int64_t L=p->L,step=p->step.parts.integer;
+  const int64_t base=step>1?remM0:0;
+  const int64_t stride=step>0?step:(int64_t)1<<-step;
+  const int64_t first=lsx_is_power_of_2(p->L)?0:remL0;
+  ptrdiff_t *m=w->mark;
+  for (size_t k=0;k<=kept;++k) m[k]=0;
+  for (size_t j=0;j<window;++j) {
+    int64_t pos,lo,hi;
+    if (!pair_word_differs(w->in[0][j],w->in[1][j])) continue;
+    pos=first+(int64_t)j*L;
+    /* base+o*stride in [pos-overlap,pos] */
+    lo=pos-overlap-base;
+    lo=lo<=0?0:(lo+stride-1)/stride;
+    if (pos<base) continue;
+    hi=(pos-base)/stride;
+    if (hi>(int64_t)kept-1) hi=(int64_t)kept-1;
+    if (lo>hi) continue;
+    ++m[lo];--m[hi+1];
+  }
+  for (size_t k=1;k<kept;++k) m[k]+=m[k-1];
+}
+
+static void dft_pair_run(stage_t *p,fifo_t *output_fifo,size_t blocks)
+{
+  rate_pair_work *w=p->pair_work;
+  dft_filter_t const *f=&p->shared->dft_filter[p->dft_filter_num];
+  int const overlap=f->num_taps-1;
+  const size_t length=(size_t)f->dft_length;
+  size_t num_in=lsx_fifo_occupancy(&p->fifo);
+
+  while (blocks && p->remL + p->L * num_in >= f->dft_length) {
+    size_t kept,window;
+    int dirty,remL0=p->remL,remM0=p->remM;
+    lsx_rate_pair *out;
+    --blocks;
+    div_t divd=div(f->dft_length-overlap-p->remL+p->L-1,p->L);
+    window=lsx_is_power_of_2(p->L)?length/(size_t)p->L:
+        (length-(size_t)p->remL+(size_t)p->L-1)/(size_t)p->L;
+    if (!w || p->edge_discard || window>num_in || window>w->cap) {p->failed=1;return;}
+    dirty=pair_split(lsx_fifo_read_ptr(&p->fifo),window,w->in[0],w->in[1]);
+    out=(lsx_rate_pair *)stage_reserve(p,output_fifo,f->dft_length);
+    if (p->failed) return;
+    lsx_fifo_read(&p->fifo,divd.quot,NULL);
+    num_in-=divd.quot;
+    kept=dft_block(p,w->in[0],w->blk[0],divd.rem);
+    if (dirty) {
+      const int remL1=p->remL,remM1=p->remM;
+      p->remL=remL0;p->remM=remM0;
+      if (dft_block(p,w->in[1],w->blk[1],divd.rem)!=kept ||
+          p->remL!=remL1 || p->remM!=remM1) {p->failed=1;return;}
+      pair_dft_marks(p,w,window,kept,remL0,remM0,overlap);
+      for (size_t k=0;k<kept;++k)
+        out[k]=(lsx_rate_pair){w->blk[0][k],w->mark[k]?w->blk[1][k]:w->blk[0][k]};
+    } else for (size_t k=0;k<kept;++k)
+      out[k]=(lsx_rate_pair){w->blk[0][k],w->blk[0][k]};
+    lsx_fifo_trim_by(output_fifo,length-kept);
+  }
+}
+
+/* Stage state other than its FIFO, as advanced by a stage function. */
+static int pair_state_equal(const stage_t *a,const stage_t *b)
+{
+  return a->at.all==b->at.all && a->remL==b->remL && a->remM==b->remM &&
+      a->exact_phase==b->exact_phase && a->failed==b->failed &&
+      (!a->use_hi_prec_clock || a->at.hi_prec_clock==b->at.hi_prec_clock);
+}
+
+static void direct_pair_run(stage_t *p,fifo_t *output_fifo)
+{
+  rate_pair_work *w=p->pair_work;
+  const size_t n=lsx_fifo_occupancy(&p->fifo);
+  size_t used,made;
+  stage_t r,c;
+  const sample_t *a,*b;
+  lsx_rate_pair *out;
+  int dirty;
+  if (!w || !pair_work_reserve(w,n)) {p->failed=1;return;}
+  dirty=pair_split(lsx_fifo_read_ptr(&p->fifo),n,w->in[0],w->in[1]);
+  r=*p;
+  r.fifo=(fifo_t){(char *)w->in[0],w->cap*sizeof(double),sizeof(double),0,n*sizeof(double)};
+  r.fn(&r,&w->out[0]);
+  if (r.failed) {p->failed=1;return;}
+  used=n-lsx_fifo_occupancy(&r.fifo);made=lsx_fifo_occupancy(&w->out[0]);
+  if (dirty) {
+    c=*p;
+    c.fifo=(fifo_t){(char *)w->in[1],w->cap*sizeof(double),sizeof(double),0,n*sizeof(double)};
+    c.fn(&c,&w->out[1]);
+    if (c.failed || n-lsx_fifo_occupancy(&c.fifo)!=used ||
+        lsx_fifo_occupancy(&w->out[1])!=made || !pair_state_equal(&r,&c)) {
+      p->failed=1;return;
+    }
+  }
+  out=(lsx_rate_pair *)stage_reserve(p,output_fifo,made);
+  if (p->failed) return;
+  a=lsx_fifo_read(&w->out[0],made,NULL);
+  b=dirty?lsx_fifo_read(&w->out[1],made,NULL):a;
+  for (size_t k=0;k<made;++k) out[k]=(lsx_rate_pair){a[k],b[k]};
+  lsx_fifo_read(&p->fifo,used,NULL);
+  {
+    fifo_t keep=p->fifo;
+    *p=r;p->fifo=keep;
+  }
+}
+
+/* One stage of the private finite SRC, paired or not. */
+static void rate_stage_run(stage_t *s,size_t blocks)
+{
+  if (!s->shared->paired) {
+    if (blocks==SIZE_MAX) s->fn(s,&(s+1)->fifo);
+    else dft_stage_run(s,&(s+1)->fifo,blocks);
+  } else if (s->fn==dft_stage_fn) dft_pair_run(s,&(s+1)->fifo,blocks);
+  else direct_pair_run(s,&(s+1)->fifo);
 }
 
 #include "rate_filters.h"
@@ -823,11 +1008,13 @@ static int rate_init(
       return err;
   }
 
+  /* F-domain replication ignores remL when placing words; the block
+   * scheduler and the paired support map assume it is zero there. */
   if (shared->paired) for (i=0;i<p->num_stages;++i) {
-    const stage_t *st=&p->stages[i];
-    if (st->fn!=dft_stage_fn || st->L<1 || !lsx_is_power_of_2(st->L) ||
-        st->step.parts.integer!=1 || st->remL || st->edge_discard ||
-        !shared->edge_taps[st->dft_filter_num]) return SOX_EINVAL;
+    stage_t *st=&p->stages[i];
+    if (!checked || (st->fn==dft_stage_fn && lsx_is_power_of_2(st->L) && st->remL))
+      return SOX_EINVAL;
+    if (!(st->pair_work=pair_work_create(st))) return SOX_ENOMEM;
   }
   const size_t item_size=shared->paired?sizeof(lsx_rate_pair):sizeof(sample_t);
   for (i = 0, s = p->stages; i < p->num_stages; ++i, ++s) {
@@ -915,14 +1102,13 @@ static void rate_close_owned(rate_t * p,int release_coefs)
     size_t capacity=p->stages[i].fifo.allocation;
     lsx_fifo_delete(&p->stages[i].fifo);
     if (p->checked) lsx_dsd_memory_release(capacity);
+    pair_work_destroy(p->stages[i].pair_work);
   }
   if (release_coefs) {
     if (p->checked) {
       lsx_dsd_free(shared->dft_filter[0].coefs);
       lsx_dsd_free(shared->dft_filter[1].coefs);
       lsx_dsd_free(shared->poly_fir_coefs);
-      lsx_dsd_free(shared->edge_taps[0]);
-      lsx_dsd_free(shared->edge_taps[1]);
     } else {
       free(shared->dft_filter[0].coefs);
       free(shared->dft_filter[1].coefs);
@@ -1690,7 +1876,11 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
       void *initial;
       *s=donor->rate.stages[i];
       s->shared=s->shared?&ctx->shared:NULL;
+      s->pair_work=NULL; /* never share scratch with the donor */
       memset(&s->fifo,0,sizeof(s->fifo));
+      if (i+1<count && ctx->shared.paired && !(s->pair_work=pair_work_create(s))) {
+        rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
+      }
       lsx_fifo_create(&s->fifo,donor->rate.stages[i].fifo.item_size);
       if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) {
         rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
@@ -1718,7 +1908,7 @@ static void rate_f64_run(lsx_rate_f64_t *ctx)
   int count=ctx->rate.num_stages-rate_f64_deferred_final(ctx);
   for (int i=0;i<count;++i) {
     stage_t *s=&ctx->rate.stages[i];
-    s->fn(s,&(s+1)->fifo);
+    rate_stage_run(s,SIZE_MAX);
     if (s->failed) {ctx->error=SOX_DSD_NUMERIC_ERROR;return;}
   }
 }
@@ -1747,7 +1937,7 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, void *output,
     if (!rate_f64_deferred_final(ctx)) return 0;
     stage_t *last=&ctx->rate.stages[ctx->rate.num_stages-1];
     if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
-    dft_stage_run(last,&(last+1)->fifo,1);
+    rate_stage_run(last,1);
     if (last->failed) {ctx->error=SOX_DSD_NUMERIC_ERROR;return 0;}
     if (!lsx_fifo_occupancy(&(last+1)->fifo)) return 0;
   }
