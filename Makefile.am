@@ -1146,3 +1146,4 @@ check-dsd-pcm3: all
 	    --candidate "$(abs_builddir)/src/sox" $(if $(PCM3_JSON),--json "$(PCM3_JSON)"); \
 	fi
 EXTRA_DIST += tests/dsd/pcm3.py tests/dsd/pcm3-cases.jsonl
+EXTRA_DIST += tests/dsd/pcm-parent.py
