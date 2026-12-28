@@ -88,6 +88,8 @@ candidate sites; 1,903 need route review, not 1,903 defects).
 | OI-TST-01 | `tests/dsd/checks/test_p10.py` (lines 4 and 76 at 1.1.5) still says the candidate uses "GNU link-time wrappers"; since 1.1.4 it links a renamed copy instead. Text only. | 1.1.6 | The text describes the current candidate. |
 | OI-TST-02 | `check-dsd-destinations` (1.1.5) requires that codecs named in `soxconfig.h` beside the binary are writable; for an installed binary there is no `soxconfig.h`, so the check passes without checking anything. Found in SoX DSD 1.1.5 testing and review (branch `sox_dsd-1.1.5`, db963012c). | 1.1.6; 2.0.x after the port | The required codecs can also be given on the command line, and the release runs (Nix full package) give them. |
 
+| OI-W2-01 | P71: historical T2 stereo-sines.dsd256.decode-88200.pdefault differs at interior output frames 7888, 156991 and 159580 after the R7 edge work. R15 and P70 local output hashes reproduce the owner receipts; edge extent 933 frames. The exact cause within the edge/SRC history remains open. This is a blocking T2 difference, not an owner waiver or a post-release acceptance. | 2.0.0 pending owner adjudication | Failing test tests/dsd/t2-edge-interior.py passes with the exact original fixture and all interior frames agree, or owner explicitly adjudicates the change. See P71 EDGE.tsv and report. |
+
 ## 3. How to add an entry
 
 Use the next free ID in the area (for example OI-W2-01, OI-ISA-02, OI-AM3-01). Give what is
