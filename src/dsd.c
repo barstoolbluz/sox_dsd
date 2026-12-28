@@ -17,7 +17,7 @@ static lsx_dsd_rate const dsd_rates[] = {
   {11289600, 256, "DSD256", CAPS_QUALIFIED,
    "decode.mastering.dsd256", "decode.wideband.dsd256", LSX_DSD_R5_DSD256_ID},
   {22579200, 512, "DSD512", CAPS_QUALIFIED,
-   "decode.mastering.dsd512", "decode.wideband.dsd512", LSX_DSD_V2_DSD512_ID},
+   "decode.mastering.dsd512", "decode.wideband.dsd512", LSX_DSD_R15_DSD512_ID},
   {45158400, 1024, "DSD1024", CAPS_QUALIFIED,
    "decode.mastering.dsd1024", "decode.wideband.dsd1024", LSX_DSD_V2_DSD1024_ID}
 };

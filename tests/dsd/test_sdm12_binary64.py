@@ -52,7 +52,7 @@ def main():
         # Owner 2026-12-24: the binary64 encoder gate no longer omits DSD512;
         # the default DSD512 modulator now runs on the native binary64 route.
         p512=plan(None,'dsd512')
-        assert p512['encoder']['id']=='encode.mastering.v2.dsd512' and \
+        assert p512['encoder']['id']=='encode.mastering.v3.dsd512' and \
             p512['precision']['actual_route']=='native-binary64-encode', p512
         run(src,'-r','dsd512',d/'dsd512.dsf')
         assert (d/'dsd512.dsf').stat().st_size > 0

@@ -53,13 +53,13 @@ static void envelope(void)
     lsx_pcmdsd_destroy(p);p=NULL;
   }
   p=(void *)1;
-  /* P21 promotes v2 at DSD512; the regular constructor must now succeed
+  /* R15 replaces v2 at DSD512; the regular constructor must now succeed
    * and the private candidate constructor must default to that same row. */
   CHECK(lsx_pcmdsd_create(48000,22579200,.5,0,&p)==SOX_DSD_OK && p);
-  CHECK(!strcmp(lsx_pcmdsd_profile_of(p)->id,"encode.mastering.v2.dsd512"));
+  CHECK(!strcmp(lsx_pcmdsd_profile_of(p)->id,"encode.mastering.v3.dsd512"));
   lsx_pcmdsd_destroy(p);p=NULL;
   CHECK(lsx_pcmdsd_candidate_create(48000,22579200,.5,0,NULL,NULL,&p)==SOX_DSD_OK && p);
-  CHECK(!strcmp(lsx_pcmdsd_profile_of(p)->id,"encode.mastering.v2.dsd512"));
+  CHECK(!strcmp(lsx_pcmdsd_profile_of(p)->id,"encode.mastering.v3.dsd512"));
   lsx_pcmdsd_destroy(p);p=NULL;
   /* Both v1 and v2 are still addressable independently by exact candidate ID. */
   {
@@ -70,13 +70,13 @@ static void envelope(void)
     const char *old_id="encode.mastering.v1.dsd512";
     const lsx_pcmdsd_profile *v1=lsx_pcmdsd_profile_find_id(22579200,old_id);
     const sdm_profile_t *old_control=sdm_profile_find(old_id,22579200);
-    CHECK(lsx_pcmdsd_profile_find(22579200)==v2);
-    CHECK(v2 && v2->qualified && !v2->certificate_sha256 && v2->bounds);
+    CHECK(lsx_pcmdsd_profile_find(22579200)->sdm512_r15);
+    CHECK(v2 && !v2->qualified && v2->development_selectable && !v2->certificate_sha256 && v2->bounds);
     CHECK(v1 && !v1->qualified && !v1->certificate_sha256 && old_control);
     CHECK(ctl && sdm_profile_rate(ctl)==22579200);
     CHECK(!sdm_profile_coefficients(ctl,&a,&g,&order) && order==7);
     CHECK(lsx_pcmdsd_create(176400,22579200,.5,0,&p)==SOX_DSD_OK && p);
-    CHECK(lsx_pcmdsd_profile_of(p)==v2);
+    CHECK(lsx_pcmdsd_profile_of(p)->sdm512_r15);
     lsx_pcmdsd_destroy(p);p=NULL;
     CHECK(lsx_pcmdsd_candidate_create(176400,22579200,.5,0,ctl,v2->bounds,&p)==SOX_DSD_OK && p);
     CHECK(lsx_pcmdsd_profile_of(p)==v2);

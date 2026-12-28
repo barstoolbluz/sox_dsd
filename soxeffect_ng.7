@@ -3722,10 +3722,10 @@ native DSD bit clock.  The default,
 .BR mastering ,
 uses the certified mastering v3 switched-resonator encoder at DSD64 and
 DSD128, the owner-qualified mastering v4 R5 encoder at DSD256,
-and the available mastering v2 CLANS-7 encoder at DSD512 and DSD1024; with
+the R15 mastering v3 encoder at DSD512, and the available mastering v2 CLANS-7 encoder at DSD1024; with
 .BR "\-\-precision 64" ,
 DSD1024 uses the SDM1024 (SDM-8) profile instead.
-The DSD512/1024 modulators and the DSD256 v1 replay profile remain usable, but the stability evidence
+The explicit v2 DSD512, standard-precision DSD1024 and DSD256 v1 replay profiles remain usable, but the stability evidence
 for their former front end has not yet been retested with the 1.1.2 front
 end. Their encoder availability flag is not a 1.1.2 stability certificate.
 Versioned selectors such as
@@ -3733,7 +3733,8 @@ Versioned selectors such as
 and
 .B encode.mastering.v2.dsd512
 pin their output rate. The DSD256 v1 encoder is unqualified but remains
-selectable by exact ID for replay at default precision only. The DSD512
+selectable by exact ID for replay at default precision only. The DSD512 v2
+profile is also unqualified and replayable only at default precision. The DSD512
 and DSD1024 v1 encoders cannot be requested as CLI production profiles.  The aliases
 .B default
 and
@@ -3844,3 +3845,6 @@ http://plugin.org.uk
 .SH AUTHORS
 Lance Norskog, Chris Bagwell and many other authors and contributors
 listed in the README file that is distributed with the source code.
+
+.PP
+The DSD512 default is encode.mastering.v3.dsd512 (R15), with unity gain and exact 0.5 admission at both precisions. The explicit v2 profile is development-selectable at default precision only.

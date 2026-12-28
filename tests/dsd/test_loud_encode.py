@@ -215,9 +215,9 @@ def main():
         for native in (512, 1024):
             plan = json.loads(accepted(run(sox, '--plan', hot, '-r', f'dsd{native}',
                                            root/'high.dsf'), 'high plan').stdout)
-            assert plan['encoder']['warning_clip_ceiling'] == 0.45
-            assert abs(plan['encoder']['planned_linear_gain'] - 0.9) < 1e-14
-        print('PASS DSD512/1024 plans: same default ceiling and gain')
+            assert plan['encoder']['warning_clip_ceiling'] == (0.5 if native==512 else 0.45)
+            assert abs(plan['encoder']['planned_linear_gain'] - (1.0 if native==512 else 0.9)) < 1e-14
+        print('PASS DSD512/1024 plans: selected default ceiling and gain')
 
         # A legal 0.95-FS sine must pass DSD64/128 at full requested level:
         # no old 0.9 default cut, no old 0.45 clip, no THD penalty.

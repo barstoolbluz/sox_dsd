@@ -459,6 +459,25 @@ esac
 AM_CONDITIONAL([HAVE_SDM1024_NEON], [test "$have_sdm1024_neon" = yes])
 AM_CONDITIONAL([HAVE_SDM7_WORKERS], [test "$have_sdm7_workers" = yes])
 
+dnl R15 DSD512: independently probe compiler support. Clang requires the
+ dnl AVX-512 options after -mno-fma; strict contraction remains disabled.
+SDM512_AVX512_FLAGS="-mno-fma -mavx512f -mavx512dq -mavx512vl -mavx512vpopcntdq -mpopcnt"
+have_sdm512_avx512=no
+AS_IF([test "$have_sdm7_x86" = yes], [
+  save_sdm512_CFLAGS=$CFLAGS
+  CFLAGS="$CFLAGS $SDM12_BASE_CFLAGS $SDM512_AVX512_FLAGS -ffp-contract=off -fno-fast-math -fno-associative-math"
+  AC_MSG_CHECKING([for R15 AVX-512 VPOPCNTDQ intrinsics])
+  AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <immintrin.h>]], [[
+    __m256i a=_mm256_set1_epi64x(7);
+    __m256i b=_mm256_popcnt_epi64(a);
+    return _mm256_extract_epi32(b,0)!=3 || !__builtin_cpu_supports("avx512vpopcntdq");
+  ]])], [have_sdm512_avx512=yes], [])
+  AC_MSG_RESULT([$have_sdm512_avx512])
+  CFLAGS=$save_sdm512_CFLAGS
+])
+AM_CONDITIONAL([HAVE_SDM512_AVX512], [test "$have_sdm512_avx512" = yes])
+AC_SUBST([SDM512_AVX512_FLAGS])
+
 dnl aligned alloc required for sdm_x86.h using AVX (32-byte) or SSE2 (16-byte)
 AC_CHECK_FUNCS(aligned_alloc memalign posix_memalign)
 

@@ -409,3 +409,22 @@ EXTRA_PROGRAMS += dsd_test_encodinginfo
 dsd_test_encodinginfo_SOURCES = ../tests/dsd/test_encodinginfo.c
 dsd_test_encodinginfo_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_encodinginfo_LDADD = $(TEST_LIBSOX)
+
+EXTRA_PROGRAMS += dsd_test_sdm512_native
+dsd_test_sdm512_native_SOURCES = ../tests/dsd/sdm512_native_driver.c
+dsd_test_sdm512_native_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm512_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
+# The hidden kernel API is not a public shared-library ABI. Static builds
+# link the production archive; shared builds test the same convenience objects.
+if STATIC_LIBSOX_ONLY
+dsd_test_sdm512_native_LDADD = $(top_builddir)/src/libsox_ng.la $(PCM64_STATIC_FLAC_TEST_LIBS) -lm
+else
+dsd_test_sdm512_native_LDADD = $(top_builddir)/src/libsdm512_dispatch.la $(top_builddir)/src/libsdm512_portable.la
+if HAVE_SDM7_X86
+dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx.la $(top_builddir)/src/libsdm512_avx2.la
+endif
+if HAVE_SDM512_AVX512
+dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx512.la
+endif
+dsd_test_sdm512_native_LDADD += -lm
+endif

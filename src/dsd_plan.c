@@ -1024,8 +1024,10 @@ void lsx_dsd_plan_json(FILE *fp, lsx_dsd_plan_spec const *spec, lsx_dsd_plan con
           enc->qualified?"true":"false",enc->working_hz,enc->working_hz,enc->pass_hz,enc->stop_hz);
       if (enc->certificate_sha256) json_string(fp,enc->certificate_sha256);
       else fputs("null",fp);
-      if (enc->native_hz>=11289600 && !enc->sdm256_r5)
+      if (enc->native_hz>=11289600 && !enc->sdm256_r5 && !enc->sdm512_r15)
         fputs(", \"front_end_stability\": \"not yet retested with 1.1.2 front end\"",fp);
+      if (enc->sdm512_r15)
+        fputs(", \"sdm512_candidate\": \"" LSX_SDM512_CANDIDATE_ID "\", \"sdm512_commit_samples\": 96",fp);
       if (enc->sdm1024)
         fputs(", \"sdm1024_candidate\": \"" LSX_SDM1024_ID "\", \"sdm1024_release_qualification\": \"pending\"",fp);
       if (enc->sdm7)
@@ -1200,6 +1202,9 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
   else if (p->encode_count && p->native_output_hz==11289600u &&
       !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
     why="binary64 DSD256 requires the R5 mastering profile; v1 is not qualified";
+  else if (p->encode_count && p->native_output_hz==22579200u &&
+      !lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id)))
+    why="binary64 DSD512 requires the R15 mastering profile; v2 is not qualified";
   else if (p->encode_count &&
       (!p->encoder_id ||
        !lsx_pcmdsd_profile_selectable(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id))))

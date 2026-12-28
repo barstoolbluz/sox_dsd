@@ -67,8 +67,8 @@ full scale* (0.5 with ordinary 0.5 reference scaling), not samples in
 (0.45, 0.5]. The resonator itself enforces the separate certified envelope
 0.5 + 2^-28. A strict conversion fails on values outside that envelope.
 
-The owner-qualified R5 DSD256 default also uses unity gain and a 0.5 ceiling;
-it admits no strict-mode peak above 0.5. DSD512, legacy-precision DSD1024 and the exact-ID
+The owner-qualified R5 DSD256 and R15 DSD512 defaults use unity gain and a 0.5 ceiling;
+they admit no strict-mode peak above 0.5. Explicit v2 DSD512, legacy-precision DSD1024 and the exact-ID
 DSD256 v1 replay profile retain the older 0.9 gain and 0.45 protective ceiling. At every rate, clipping warnings report
 actual alterations; state and numerical guards remain active.
 
@@ -93,16 +93,16 @@ sox --dsd-clip error --auto-headroom --report encode.json \
 `--headroom` accepts a **nonnegative attenuation** in dB (`0` through `120`),
 not a signed gain: `--headroom 2` requests exactly a 2 dB cut. `--headroom 0`
 is equivalent to the default of the unity-gain encoders (DSD64/128, the DSD256 R5
-default and binary64 DSD1024 SDM-8) for input that remains within the nominal 0.5
-ceiling; on DSD512, legacy-precision DSD1024 and DSD256 v1 replay it overrides the
+default, R15 DSD512 default and binary64 DSD1024 SDM-8) for input that remains within the nominal 0.5
+ceiling; on explicit v2 DSD512, legacy-precision DSD1024 and DSD256 v1 replay it overrides the
 historical 0.91515 dB implicit cut. Inter-sample overshoots may still exceed nominal full scale,
 regardless of source sample peaks.
 
 `--auto-headroom` measures the actual source-rate conversion, prefilter,
 final interpolation and finite tail. It applies **one shared attenuation
 across all channels**, without boosting quiet audio, and only if needed.
-Its target is **0.5 at the DSD64/128/256 defaults and binary64 DSD1024** and **0.45 at
-DSD512, legacy-precision DSD1024 or DSD256 v1 replay** (native
+Its target is **0.5 at the DSD64/128/256/512 defaults and binary64 DSD1024** and **0.45 at
+explicit v2 DSD512, legacy-precision DSD1024 or DSD256 v1 replay** (native
 modulator input units). The certified rate's target is nominal full scale, not
 a lower stability margin. The plain and measured defaults are bit-identical
 for a signal whose interpolated peak is within the relevant target. The two
@@ -272,12 +272,12 @@ sox --encode encode.mastering.v3.dsd128 source.wav -r dsd128 output.dsf
 
 For encoding, `--encode default` and `--encode mastering` select the certified mastering-v3
 switched-resonator modulator for DSD64/128, mastering-v4 R5 for DSD256 and
-mastering-v2 CLANS-7 for DSD512 (both precisions) and DSD1024 in legacy precision.
+mastering-v3 R15 for DSD512 (both precisions) and mastering-v2 CLANS-7 for DSD1024 in legacy precision.
 With `--precision 64`, DSD1024 selects the development SDM-8 `sdm1024` instead. The DSD256 R5 profile is qualified
 by owner decision at both precisions. `--encode encode.mastering.v1.dsd256`
 retains the old profile for exact-ID replay at default precision only
 (`qualified: false`); it retains the old gain, guards and warning. The
-DSD256 v1 replay, DSD512 and DSD1024 encoders
+DSD256 v1 replay, explicit v2 DSD512 and legacy DSD1024 encoders
 remain usable, but stability with the 1.1.2 front end has **not yet been
 retested**. P15/P21 stability results apply only to their former front end.
 The v1 IDs at DSD64/128 are not selected on this binary64 line; 2.0.0 has
@@ -285,12 +285,16 @@ not been released. A mismatched version-pinned native bit clock causes an error.
 Unsupported or unqualified legacy composite profiles do not acquire
 qualification through these selectors. Only interpolated samples above the warning ceiling are clipped;
 nonfinite samples and modulator-state guard failures still stop the
-conversion. The warning ceiling is 0.5 for the DSD64/128/256 defaults, equal to
-the nominal strict-input threshold; the DSD512, legacy-precision DSD1024 and DSD256 v1 warning ceiling
+conversion. The warning ceiling is 0.5 for the DSD64/128/256/512 defaults, equal to
+the nominal strict-input threshold; the explicit v2 DSD512, legacy-precision DSD1024 and DSD256 v1 warning ceiling
 is 0.45, below that threshold. Use
 `--dsd-clip error` to turn input-level overshoots into fatal errors, or
 `--headroom` / `--auto-headroom` to avoid clipping without modifying the
 mastering profile. See [Loud PCM masters](#loud-pcm-masters-clipping-and-headroom).
+
+### DSD512 R15
+
+The default `encode.mastering.v3.dsd512` uses unity SACD gain and exact 0.5 admission at both precisions. Explicit `encode.mastering.v2.dsd512` remains development-selectable at default precision only (0.9 gain, 0.45 warning ceiling). See [controller and tier details](SDM512_R15_INTEGRATION.md).
 
 ### DSD1024 SDM-8 (binary64)
 
@@ -305,9 +309,7 @@ This development candidate is pending production qualification. It uses
 unity SACD gain and rejects interpolated native amplitudes above 0.5,
 including in warn mode; it never silently clips or recovers a failed state.
 Explicit fixed or measured headroom remains available. Auto and 32-bit PCM
-precision retain the incumbent profile. With `--precision 64`, DSD512 encodes
-with mastering-v2 CLANS-7 on the native binary64 route (owner directive,
-2026-12-24); its stability with the 1.1.2 front end has not yet been retested.
+precision retain the incumbent DSD1024 profile. DSD512 uses R15 at both precisions.
 See [qualification](SDM1024_INTEGRATION.md).
 
 ### Explicit SDM-10 DSD64 encoder
@@ -357,9 +359,9 @@ units and the interpolation clip ceiling is ±0.5. `--headroom 0` is unity;
 positive `--headroom` attenuates, and `--auto-headroom` measures against 0.5
 without boosting. Strict clipping and state/search errors fail the job.
 The default DSD64/128/256 profiles also use unity gain and a 0.5 ceiling;
-DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain 0.9 gain and a 0.45 ceiling in warn mode.
+explicit v2 DSD512, legacy-precision DSD1024 and DSD256 v1 replay retain 0.9 gain and a 0.45 ceiling in warn mode.
 Both precision modes support SDM-12. Native binary64 encoding is available
-at DSD64/128/256/512/1024 (R5 only at DSD256, CLANS-7 v2 at DSD512, SDM-8 only at DSD1024);
+at DSD64/128/256/512/1024 (R5 only at DSD256, R15 v3 at DSD512, SDM-8 only at DSD1024);
 binary64 decoding and transcoding are available at every rate with a reconstruction
 front end, DSD64 to DSD1024 (owner directive, 2026-12-24).
 `pcmdsd --reference auto|pcm|dsd` sets the native amplitude per PCM unit:

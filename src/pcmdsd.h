@@ -7,6 +7,7 @@
 #include "dsd.h"
 #include "sdm.h"
 #include "dsd_sdm256.h"
+#include "dsd_sdm512.h"
 #include "dsd_sdm1024.h"
 
 typedef struct lsx_pcmdsd lsx_pcmdsd;
@@ -28,12 +29,13 @@ typedef struct {
   int sdm7;
   int sdm256_r5;
   int sdm1024; /* selected SDM-8; binary64 only */
+  int sdm512_r15;
 } lsx_pcmdsd_profile;
 
 typedef enum {
   LSX_PCMDSD_NO_ERROR, LSX_PCMDSD_INPUT_NONFINITE, LSX_PCMDSD_INTERPOLATION_OVERLOAD,
   LSX_PCMDSD_STATE_NONFINITE, LSX_PCMDSD_STATE_BOUND, LSX_PCMDSD_STREAM_ERROR,
-  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE, LSX_PCMDSD_SDM256_FAILURE, LSX_PCMDSD_SDM1024_FAILURE
+  LSX_PCMDSD_SDM12_FAILURE, LSX_PCMDSD_SDM10_FAILURE, LSX_PCMDSD_SDM7_FAILURE, LSX_PCMDSD_SDM256_FAILURE, LSX_PCMDSD_SDM1024_FAILURE, LSX_PCMDSD_SDM512_FAILURE
 } lsx_pcmdsd_failure;
 typedef struct {
   uint64_t input_frames, committed_frames, first_bad_frame, clipped_native_samples;
@@ -59,6 +61,8 @@ typedef struct {
   int sdm7_status;
   int sdm256_status;
   unsigned sdm1024_status;
+  int sdm512_status;
+  unsigned sdm512_failed_depth;
 } lsx_pcmdsd_report;
 
 /* Private diagnostic observer, optional and never enabled by production routing.

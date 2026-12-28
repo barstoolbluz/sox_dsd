@@ -43,9 +43,9 @@ def main():
             p,r=run(*precision,backend='invalid',ok=False);assert not dst.exists()
         p,r=run('--encode',old);assert 'stability not yet retested' in p.stderr and all(x['profile_id']==old and x['clip_ceiling_applied']==.45 and abs(x['headroom_applied_db']+20*math.log10(.9))<1e-10 for x in r['processing']['encoder']),r
         p,r=run('--precision','64','--encode',old,ok=False);assert 'requires the R5 mastering profile' in p.stderr and not dst.exists()
-        # Owner 2026-12-24: binary64 DSD512 encoding runs (CLANS-7 v2).
+        # Owner 2026-12-24: binary64 DSD512 encoding runs (R15 v3).
         for rate in ['dsd512']:
-            p,r=run('--precision','64',rate=rate);assert r['status']=='complete' and dst.exists() and all(x['profile_id']=='encode.mastering.v2.dsd512' for x in r['processing']['encoder']),r
+            p,r=run('--precision','64',rate=rate);assert r['status']=='complete' and dst.exists() and all(x['profile_id']=='encode.mastering.v3.dsd512' for x in r['processing']['encoder']),r
         p,r=run('--encode','sdm8',ok=False);assert not dst.exists()
         # Only the output-side binary64 encoder gate changes; an eligible
         # DSD64 decode can feed the new DSD256 encoder in the composed route.

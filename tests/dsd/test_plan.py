@@ -171,12 +171,15 @@ def main() -> int:
         # evidence obtained with the former FIR front end as current proof.
         for rate, profile in ((22579200, 'encode.mastering.v2.dsd512'),
                               (45158400, 'encode.mastering.v2.dsd1024')):
-            run(f'am5_encoder_evidence_{rate}', [w88, '-r', str(rate), '@OUT@'],
-                inspect=expect(encoder__id=profile, encoder__qualified=True,
+            run(f'am5_encoder_evidence_{rate}', ['--encode',profile,w88, '-r', str(rate), '@OUT@'],
+                inspect=expect(encoder__id=profile, encoder__qualified=rate==45158400,
                     encoder__certificate_sha256=None,
                     encoder__front_end_stability='not yet retested with 1.1.2 front end'),
                 suffix='.dsf')
 
+        run('r15_encoder_evidence', [w88, '-r', '22579200', '@OUT@'],
+            inspect=expect(encoder__id='encode.mastering.v3.dsd512', encoder__qualified=True,
+                encoder__certificate_sha256=None), suffix='.dsf')
         run('r5_encoder_evidence', [w88, '-r', '11289600', '@OUT@'],
             inspect=expect(encoder__id='encode.mastering.v4.dsd256', encoder__qualified=True,
                 encoder__certificate_sha256=None), suffix='.dsf')

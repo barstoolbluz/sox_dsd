@@ -224,6 +224,28 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# Qualification-only R15 controller identity table; not activated by AM3.
+AM8_NEW = {'src/dsd_sdm512.c': '68e75be2fe2180cb5ebb9d7180c25ce5aa18982b39abd41986d4a46a04a1af5b',
+ 'src/dsd_sdm512.h': 'd00411f04682268c343859c997eb885d6f15e4f9bb81b4b987f3ab6761d649e2',
+ 'src/sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam': 'dd8492b9f984e781bf695ee31c1bf3e13bd7f6f45a24fb4bfc6cd3672b9306e9',
+ 'src/sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json': 'eedd21187e4d98c32f4d1ec4bd4a3a0b757baccce5acaa6e591ba5b689edfa0e',
+ 'src/sdm512/avx.c': '1aac4edb299ddf7ec968ec45cc8ca3d49713e8a28580d31bd0c0cc90ff59976e',
+ 'src/sdm512/avx2.c': 'd8be7951e312be5c3934defa07df60b9709e4567c099188603aa502448a3ba18',
+ 'src/sdm512/avx512.c': '6bb1eeb5fa36d59eed21e375d079c3acc1221a551598654ce441d9c6aac56bf3',
+ 'src/sdm512/config-data.h': 'ed40f0a05fb37cda68673a15ffa7b699d53426f02eee9e82356b536f9d6d1f47',
+ 'src/sdm512/generate-config.py': '894ead21add0d6c86c057d1ddcb663e746e8e3be5461df072ab63f618efe5934',
+ 'src/sdm512/lower-tier.h': '79b879c473821a2e736cfe0ef067ee9dc2f90500644f92735097796859a92f1c',
+ 'src/sdm512/portable.c': '7a1c3f176255de9fc70ebc4137238f5fa6b054181b5380b4663b370ce4a0b0d1',
+ 'src/sdm512/reference/beam.c': '8963e503058526ef9f522286739969d36c606b071555efe6373ffc23094a977c',
+ 'src/sdm512/reference/beam_block.h': '79477fa921ab6f5933a243993959f98b609bf90ce7472ce68272c675b7f97102',
+ 'src/sdm512/reference/beam_rankset.h': '212dff2db70328e0e9c60be977c592f3ab769b6000cc56f1de108d9bee934bd3',
+ 'src/sdm512/reference/beam_soa.h': '920c5f2df6d1b2a637a4b258e1d6d040dd66a268c9464da3d3493394af6c6ab9',
+ 'src/sdm512/reference/native.c': 'c0fd529474167b836dc91fe8840a3531fef95990cc5bab3bb3707626805cb470',
+ 'src/sdm512/reference/r15_select.h': '53742a01ceaadf8a7468ae2404ec017df5281dfb9174b7a544beb4bbfd4671b6',
+ 'src/sdm512/reference/r7_factor.h': 'd1d36bf2542e908b04fbf9a556ea199181fea89d252ae23d1bc614e96dfd3935',
+ 'src/sdm512/reference/r7_factor_soa.h': '62a9594ed41861cfe20bdee47913d4b3e71eaa9b98971f5990a3e63a2b7b9dd7',
+ 'src/sdm512/reference/r8_factor_topk.h': '79d9da91b179d94cf5418575fd7e0b556b99b14fd6673e8a0174359e63ea5c65'}
+
 def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None) -> dict:
     before, after = AM3_SOURCE_PINS[path]
     amendments = ['AM7', 'AM8', 'AM9']

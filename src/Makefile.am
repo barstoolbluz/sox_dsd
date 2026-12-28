@@ -334,6 +334,47 @@ SDM1024_NEON_OBJECTS = sdm1024/libsdm1024_neon_la-tree_neon.lo sdm1024/libsdm102
 $(SDM1024_NEON_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 endif
 
+# R15 DSD512: dispatch and each instruction set are separate objects.
+SDM512_FLAGS = $(SDM12_FLAGS) -Wno-unused-function
+noinst_LTLIBRARIES += libsdm512_dispatch.la libsdm512_portable.la
+libsdm512_dispatch_la_SOURCES = dsd_sdm512.c dsd_sdm512.h
+libsdm512_dispatch_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm512_dispatch_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS)
+libsdm512_portable_la_SOURCES = sdm512/portable.c
+libsdm512_portable_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm512_portable_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS)
+libsox_ng_la_LIBADD += libsdm512_dispatch.la libsdm512_portable.la
+SDM512_BASE_OBJECTS = libsdm512_dispatch_la-dsd_sdm512.lo sdm512/libsdm512_portable_la-portable.lo
+$(SDM512_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS)
+if HAVE_SDM7_X86
+libsdm512_dispatch_la_CPPFLAGS += -DSDM512_X86
+noinst_LTLIBRARIES += libsdm512_avx.la libsdm512_avx2.la
+libsdm512_avx_la_SOURCES = sdm512/avx.c
+libsdm512_avx_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm512_avx_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) -mavx -mno-fma -mno-popcnt
+libsdm512_avx2_la_SOURCES = sdm512/avx2.c
+libsdm512_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm512_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) -mavx2 -mno-fma -mno-popcnt
+libsox_ng_la_LIBADD += libsdm512_avx.la libsdm512_avx2.la
+SDM512_AVX_OBJECTS = sdm512/libsdm512_avx_la-avx.lo
+$(SDM512_AVX_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) -mavx -mno-fma -mno-popcnt
+SDM512_AVX2_OBJECTS = sdm512/libsdm512_avx2_la-avx2.lo
+$(SDM512_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) -mavx2 -mno-fma -mno-popcnt
+endif
+if HAVE_SDM512_AVX512
+libsdm512_dispatch_la_CPPFLAGS += -DSDM512_AVX512
+noinst_LTLIBRARIES += libsdm512_avx512.la
+SDM512_R15_DEFINES = -DBEAM_FAST -DBEAM_PROJECTION -DBEAM_INDEX -DBEAM_BLOCK -DBEAM_BLOCK_FAST -DBEAM_SOA -DBEAM_FACTOR -DBEAM_FACTOR_SOA -DBEAM_FACTOR_TOPK -DBEAM_FACTOR_NETWORK -DBEAM_FULL_COMMIT -DBEAM_FACTOR_PURE -DBEAM_R9_GUARDED -DBEAM_R9_COMMIT -DBEAM_R11_LOWGUARD -DR15_NETWORK_ONLY
+libsdm512_avx512_la_SOURCES = sdm512/avx512.c
+libsdm512_avx512_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM512_R15_DEFINES)
+libsdm512_avx512_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@
+libsox_ng_la_LIBADD += libsdm512_avx512.la
+SDM512_AVX512_OBJECTS = sdm512/libsdm512_avx512_la-avx512.lo
+$(SDM512_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@
+endif
+
+
+
 # SDM-7: preserve the frozen sources, namespace each translation unit, and
 # keep dispatch and portable entry points at the baseline ISA.
 SDM7_FLAGS = $(SDM12_FLAGS) -fopenmp-simd
@@ -670,3 +711,10 @@ EXTRA_DIST += sdm7/avx/overlap_simd.inc sdm7/avx2.c sdm7/avx2/overlap_simd.inc \
 EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
+
+EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
+  sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
+  sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \
+  sdm512/reference/beam.c sdm512/reference/native.c sdm512/reference/beam_soa.h \
+  sdm512/reference/beam_rankset.h sdm512/reference/beam_block.h sdm512/reference/r7_factor.h \
+  sdm512/reference/r7_factor_soa.h sdm512/reference/r8_factor_topk.h sdm512/reference/r15_select.h

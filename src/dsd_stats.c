@@ -39,7 +39,7 @@ struct lsx_dsd_stats {
 typedef struct {sox_dsd_report_t base; lsx_dsd_decode profile;
   lsx_dsd_level level; char kernel[24]; uint64_t clips;double peak;} decode_record;
 typedef struct {lsx_pcmdsd_report base; char kernel[24];
-  uint32_t native_hz; double reference_scale; int sdm12, sdm10, sdm7, sdm256_r5, sdm1024, qualified;
+  uint32_t native_hz; double reference_scale; int sdm12, sdm10, sdm7, sdm256_r5, sdm1024, sdm512_r15, qualified;
   char profile[64], certificate[68];} encode_record;
 struct lsx_dsd_report_context {
   decode_record *dec; size_t ndecs;
@@ -461,6 +461,7 @@ void lsx_dsd_report_note_encode(const lsx_pcmdsd *encoder)
     r->sdm10=profile->sdm10;
     r->sdm7=profile->sdm7;
     r->sdm256_r5=profile->sdm256_r5;
+    r->sdm512_r15=profile->sdm512_r15;
     r->sdm1024=profile->sdm1024;
     r->qualified=profile->qualified;
     snprintf(r->profile,sizeof(r->profile),"%s",profile->id);
@@ -590,6 +591,12 @@ static void json_enc(FILE *f,const encode_record *r)
     fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
     fputs(",\"sdm1024_candidate\":",f);jstr(f,LSX_SDM1024_ID);
     fprintf(f,",\"sdm1024_status\":%u",r->base.sdm1024_status);
+  }
+  if (!strcmp(r->profile,LSX_DSD_V2_DSD512_ID)) fputs(",\"qualified\":false",f);
+  if (r->sdm512_r15) {
+    fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
+    fputs(",\"sdm512_candidate\":",f);jstr(f,LSX_SDM512_CANDIDATE_ID);
+    fprintf(f,",\"sdm512_status\":%d,\"sdm512_failed_depth\":%u,\"sdm512_commit_samples\":96",r->base.sdm512_status,r->base.sdm512_failed_depth);
   }
   if (r->sdm256_r5) {
     fprintf(f,",\"qualified\":%s",r->qualified?"true":"false");
