@@ -1459,6 +1459,10 @@ static sox_format_t * open_write(
   sox_format_t * ft;
   sox_format_handler_t const * handler;
   lsx_dsd_output_target target={0};
+#if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
+  struct stat created_identity;
+  sox_bool created_empty_candidate=sox_false;
+#endif
 
   if (!format_claim(sizeof(*ft))) return NULL;
   ft=lsx_calloc(sizeof(*ft),1);
@@ -1552,6 +1556,22 @@ static sox_format_t * open_write(
         lsx_fail("cannot overwrite `%s'", path);
         goto error;
       }
+#if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
+      /* For a legacy DSD conversion to a non-managed destination, record
+       * ownership at the actual exclusive open, not from a pathname probe
+       * alone. Existing native/WAV target cleanup retains its own contract. */
+      if (!buffer && !buffer_ptr && lsx_dsd_memory_active() &&
+          strcmp(handler->names[0],"dsf") && strcmp(handler->names[0],"dff") &&
+          strcmp(handler->names[0],"wav") && lstat(path,&st) && errno==ENOENT) {
+        int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0666);
+        if (fd>=0) {
+          created_empty_candidate=!fstat(fd,&created_identity) &&
+              S_ISREG(created_identity.st_mode);
+          ft->fp=fdopen(fd,"w+b");
+          if (!ft->fp) close(fd);
+        }
+      } else
+#endif
       ft->fp =
 #ifdef HAVE_FMEMOPEN
         buffer? fmemopen(buffer, buffer_size, "w+b") :
@@ -1646,6 +1666,14 @@ static sox_format_t * open_write(
 error:
   if (ft->fp && ft->fp != stdout)
     xfclose(ft->fp, ft->io_type);
+#if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
+  if (created_empty_candidate) {
+    struct stat entry;
+    if (!lstat(path,&entry) && S_ISREG(entry.st_mode) && entry.st_size==0 &&
+        entry.st_dev==created_identity.st_dev && entry.st_ino==created_identity.st_ino)
+      lsx_unlink(path);
+  }
+#endif
   {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
     if (state) sox_dsd_layout_free(state->layout);
