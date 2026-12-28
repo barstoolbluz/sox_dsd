@@ -1022,3 +1022,16 @@ https://gcc.gnu.org/onlinedocs/gcc-12.5.0/gcc/x86-Function-Attributes.html
 ```
 
 The supplied handoff's vendor performance numbers are deliberately not promoted into acceptance thresholds. The actual design-session JSON/logs remain the authority for what was run here. Requirements, future tests and proposed profile envelopes are labeled as such throughout.
+
+## Legacy PCM destination negotiation (P72)
+
+The CLI resolves precision before applying the legacy destination format
+contract. Native strict64 and PCM64 graph output remain WAV-only. For a
+legacy DSD-to-PCM route, the writer supplies supported rates and sample
+encoding constraints. If implicit rate substitution changes the requested
+endpoint, the CLI frees the old plan and builds a replacement before
+admission and execution. It validates channel order, codec limits and
+sequence constraints before opening output. It does not add codec-library
+allocations to the frozen W10 ledger (OI-W10-01); OI-IO-01 and OI-IO-02
+remain applicable. On POSIX the legacy failed-open path only unlinks a
+new empty regular file whose identity matches the file it created.

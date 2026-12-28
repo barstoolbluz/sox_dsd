@@ -178,6 +178,43 @@ when packaging unmodified native bits. Wrong carrier rates and output
 precision are errors, not automatic substitutions. File support does not
 guarantee that a particular DAC or media player can accept the stream.
 
+### PCM output destinations
+
+Subject to the codecs compiled into SoX, default-precision decoding can
+write WAV, AIFF, AU, W64, CAF, FLAC, WavPack, MP3, MP2, Ogg Vorbis and Opus.
+Strict binary64 decoding and the PCM64 graph retain their WAV-only output
+contract; they do not silently fall back to the legacy codec path.
+
+```sh
+sox source.dsf decoded.flac
+sox source.dsf -b 16 -r 44100 decoded.flac
+sox source.dsf -r 44100 decoded.mp3
+```
+
+FLAC and WavPack default to 24-bit PCM; use `-b` to request a supported
+precision. Lossy codecs do not accept an explicit sample precision.
+For destinations with a discrete rate list, an implicit unsupported rate
+is replaced by a supported rate with a warning; an unsupported explicit
+`-r` fails. MP3 and MP2 accept 44.1 or 48 kHz for DSD decode; Opus accepts
+48 kHz. A terminal rate effect may also be adjusted with a warning.
+FLAC accepts at most eight channels and 1,048,575 Hz; Vorbis at most
+255 channels and 200 kHz; MP3/MP2 at most two channels; Opus at most eight.
+The CLI checks these limits before opening the destination.
+
+Mono and stereo have conventional order for every destination. FLAC uses
+its defined channel orders (side channels for 5.0/5.1); WavPack carries
+the supported mask order (back channels for DSF 5.1). Other known layouts
+that a writer cannot represent fail unless `--dsd-layout-loss warn`
+authorizes metadata loss. This does not permute samples. For example,
+Vorbis and Opus use FL, FC, FR, BL, BR, LFE for 5.1; writing a different
+source order with the warning can assign samples to unintended speakers.
+See [layout contract](LAYOUT_CONTRACT.md).
+
+On POSIX, a failed legacy codec open removes a newly created empty regular
+file only after verifying its identity; existing paths and links are not
+unlinked. This does not promise atomic replacement or full codec resource
+admission (see OI-W10-01 and OI-W10-09).
+
 ## See what will happen without converting
 
 ```sh

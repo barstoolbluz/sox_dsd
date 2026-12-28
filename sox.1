@@ -771,7 +771,11 @@ The assignment names samples; it does not interchange or mix them.
 .TP
 \fB\-\-dsd\-layout\-loss error\fR|\fBwarn\fR
 The default, \fBerror\fR, refuses to discard known DSD channel identity
-when writing a format that cannot represent it. Choose \fBwarn\fR to
+when writing a format that cannot represent it. Every format represents
+mono and stereo; FLAC also represents the channel orders that libFLAC
+assumes for 3, 4, 5, 6 and 8 channels (side, not back, channels in 5.0 and
+5.1), and WavPack the order of the channel mask that SoX writes.
+Choose \fBwarn\fR to
 permit intentional metadata loss with a diagnostic. An unknown WAV layout
 has an unspecified speaker mask. DSF still rejects any assignment that
 cannot be encoded without a false channel type. This does not change the

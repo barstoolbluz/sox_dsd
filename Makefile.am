@@ -301,6 +301,7 @@ DSD_PHASE ?= P18
 # DSD_RESULTS=... for comparison or archival qualification.
 DSD_RESULTS ?= $(abs_builddir)/.dsd-check-results/$(DSD_PHASE)
 check-dsd: all
+	$(MAKE) check-dsd-destinations
 	$(MAKE) check-dsd-sdm12
 	$(MAKE) check-dsd-optimization
 	$(MAKE) check-sdm-guard-policy
@@ -762,7 +763,9 @@ EXTRA_DIST += docs/dsd/handoffs/P14.md docs/dsd/handoffs/P14_CHECKPOINT.md \
 .PHONY: check-dsd-destinations
 check-dsd-destinations: all
 	python3 $(srcdir)/tests/dsd/test_destinations.py --sox $(abs_builddir)/src/sox$(EXEEXT)
-EXTRA_DIST += tests/dsd/test_destinations.py
+EXTRA_DIST += tests/dsd/test_destinations.py \
+  tests/dsd/check_edge_neon_contract.py \
+  tests/dsd/check_legacy_sdm_portable.sh
 
 .PHONY: check-sdm-guard-policy
 check-sdm-guard-policy: all
