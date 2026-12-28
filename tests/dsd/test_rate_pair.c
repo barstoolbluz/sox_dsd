@@ -2,6 +2,7 @@
  * short DSD64 fixture, independently decoded by R15 and head. */
 #include "rate_internal.h"
 #include "pcmdsd.h"
+#include "dsd_decode.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -134,13 +135,55 @@ static void core(const lsx_rate_pair *in,size_t n,unsigned exact,unsigned peak)
   printf("PASS composite exact=%u peak=%u native words %zu differences %zu\n",exact,peak,cap,dirty);
   lsx_pcmdsd_destroy(r);lsx_pcmdsd_destroy(p);free(x.v);free(y.v);free(ref);free(same);
 }
+static void decoder_reference(const char *fixture,const char *raw)
+{
+  sox_format_t *file;
+  sox_dsd_decode_options_t options;
+  sox_dsd_decoder_t *r=NULL,*c=NULL;
+  sox_sample_t native[1024];
+  double reference[512],continued[512],expected[512];
+  size_t total=0,dirty=0;
+  FILE *f=fopen(raw,"rb");assert(f);
+  assert(sox_init()==SOX_SUCCESS);
+  file=sox_open_read(fixture,NULL,NULL,NULL);assert(file && file->signal.channels==2 && file->signal.rate==2822400);
+  sox_dsd_decode_options_init(&options);options.native_hz=2822400;options.output_hz=88200;options.channels=2;
+  assert(sox_dsd_decoder_create(&options,&r)==SOX_DSD_OK);
+  assert(sox_dsd_decoder_create(&options,&c)==SOX_DSD_OK);
+  assert(lsx_dsd_decoder_reference_boundary(r)==SOX_DSD_OK);
+  for(;;){
+    size_t n=sox_read(file,native,1024),used=0;assert(!(n%2));
+    if(!n)break;
+    while(used<n/2){
+      size_t a=n/2-used,b=a,x=256,y=x;
+      sox_dsd_status_t rs=sox_dsd_decoder_process(r,native+used*2,&a,reference,&x);
+      sox_dsd_status_t cs=sox_dsd_decoder_process(c,native+used*2,&b,continued,&y);
+      assert(rs==cs && (rs==SOX_DSD_NEED_INPUT||rs==SOX_DSD_NEED_OUTPUT) && a==b&&x==y&&(a||x));
+      assert(fread(expected,sizeof(double),x*2,f)==x*2);
+      assert(!memcmp(expected,reference,x*2*sizeof(double)));
+      for(size_t i=0;i<x*2;++i)if(memcmp(reference+i,continued+i,sizeof(double)))++dirty;
+      total+=x;used+=a;
+    }
+  }
+  for(;;){
+    size_t x=256,y=x;sox_dsd_status_t rs=sox_dsd_decoder_finish(r,reference,&x),cs=sox_dsd_decoder_finish(c,continued,&y);
+    assert(rs==cs && (rs==SOX_DSD_NEED_OUTPUT||rs==SOX_DSD_DONE) && x==y);
+    assert(fread(expected,sizeof(double),x*2,f)==x*2);
+    assert(!memcmp(expected,reference,x*2*sizeof(double)));
+    for(size_t i=0;i<x*2;++i)if(memcmp(reference+i,continued+i,sizeof(double)))++dirty;
+    total+=x;if(rs==SOX_DSD_DONE)break;assert(x);
+  }
+  assert(total==8820&&dirty&&fgetc(f)==EOF&&!ferror(f));assert(!fclose(f));
+  printf("PASS reference decoder %zu stereo frames, %zu changed channel words\n",total,dirty);
+  sox_dsd_decoder_destroy(r);sox_dsd_decoder_destroy(c);assert(sox_close(file)==SOX_SUCCESS);sox_quit();
+}
 int main(int argc,char **argv)
 {
   enum {N=10000};
   double *ref=calloc(N,sizeof(*ref)),*edge=calloc(N,sizeof(*edge));
   lsx_rate_pair *in=calloc(N,sizeof(*in));
   size_t n,m,dirty=0;
-  assert(argc==3 && ref && edge && in);
+  assert(argc==5 && ref && edge && in);
+  decoder_reference(argv[3],argv[4]);
   n=read_words(argv[1],ref,N);m=read_words(argv[2],edge,N);assert(n==m);
   for(size_t i=0;i<n;++i){in[i].reference=ref[i];in[i].continued=edge[i];if(memcmp(ref+i,edge+i,sizeof(double)))++dirty;}
   assert(dirty);
