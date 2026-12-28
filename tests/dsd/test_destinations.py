@@ -6,8 +6,9 @@ count and precision of the same decode to WAV. A lossy codec (MP3, MP2,
 Vorbis) gets the rate that SoX substitutes for PCM input, with its warning,
 and the level of the decode. Every destination carries mono and stereo; a
 channel order that the destination cannot state is refused unless
---dsd-layout-loss warn is given, and a refusal creates no file. Cases for a
-format that the build cannot write are skipped.
+--dsd-layout-loss warn is given. Refusals give their reason and create no
+file. A format that the build cannot write is skipped, but a codec that
+soxconfig.h beside the binary says is built must be writable.
 Run from any directory with --sox <built binary>.
 """
 from __future__ import annotations
@@ -82,6 +83,14 @@ def main():
         d = Path(td)
         can = {e for e in ('flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg')
                if writable(exe, d, e)}
+        config = exe.parent / 'soxconfig.h'
+        built = set()
+        if config.is_file():
+            text = config.read_text()
+            built = {e for e, m in (('flac', 'HAVE_FLAC'), ('wv', 'HAVE_WAVPACK'),
+                                    ('mp3', 'HAVE_LAME'), ('mp2', 'HAVE_TWOLAME'),
+                                    ('ogg', 'HAVE_OGG_VORBIS'))
+                     if f'#define {m} 1' in text}
         two = fixtures.bits(FRAMES, 2, 'distinct')
         (d / 'stereo.dsf').write_bytes(fixtures.make_dsf(two))
         (d / 'stereo.dff').write_bytes(fixtures.make_dff(two))
@@ -97,6 +106,10 @@ def main():
         run(exe, '-n', '-r', '88200', '-c', '2', '-b', '24', d / 'tone.wav',
             'synth', '0.5', 'sine', '1000', 'vol', '0.5')
         run(exe, d / 'tone.wav', '-r', '2822400', d / 'tone.dsf')
+        run(exe, d / 'tone.wav', '-r', '5644800', d / 'tone128.dsf')
+        (d / 'dsd256.dsf').write_bytes(
+            fixtures.make_dsf(fixtures.bits(FRAMES, 2, 'distinct'),
+                              rate=44100 * 256))
         (d / 'dsd1024.dsf').write_bytes(
             fixtures.make_dsf(fixtures.bits(FRAMES, 2, 'distinct'),
                               rate=44100 * 1024))
@@ -111,20 +124,21 @@ def main():
                 failed += 1
                 print(f'FAIL {name}: {e}')
 
-        def same_as_wav(src, ext, pre=(), post=()):
+        def same_as_wav(src, ext, pre=(), post=(), glob=()):
             ref, out = d / 'ref.wav', d / f'out.{ext}'
             for p in (ref, out):
                 p.unlink(missing_ok=True)
-            run(exe, src, *pre, ref, *post)
-            run(exe, src, *pre, out, *post)
+            run(exe, *glob, src, *pre, ref, *post)
+            run(exe, *glob, src, *pre, out, *post)
             check(header(exe, ref) == header(exe, out),
                   f'{ext} header {header(exe, out)} != wav {header(exe, ref)}')
             a, b = samples(exe, ref), samples(exe, out)
             check(len(a) > 0 and a == b, f'{ext} samples differ from wav')
 
-        def refused(src, out, *args, flag=None):
+        def refused(src, out, *args, why, flag=None, glob=(), post=()):
             out.unlink(missing_ok=True)
-            run(exe, src, *args, out, ok=False)
+            err = run(exe, *glob, src, *args, out, *post, ok=False).stderr
+            check(why in err, f'refusal without {why!r}: {err[-600:]!r}')
             check(not out.exists(), f'refusal created {out.name}')
             if flag:
                 warn = run(exe, *flag, src, *args, out).stderr
@@ -147,6 +161,9 @@ def main():
             check(abs(level[0] - level[1]) < 1.0,
                   f'{ext} level {level[0]:.2f} dB, wav {level[1]:.2f} dB')
 
+        identity = b'cannot carry named channel identity'
+        case('codecs that soxconfig.h names are writable',
+             lambda: check(built <= can, f'not writable: {sorted(built - can)}'))
         stereo_options = [((), ()), (('-b', '16'), ()), (('-r', '44100'), ()),
                           (('--decode', 'wideband'), ()),
                           (('-b', '16'), ('rate', '-u', '88200'))]
@@ -166,20 +183,44 @@ def main():
                  lambda: same_as_wav(d / 'six.dsf', 'wv'))
 
         if 'flac' in can:
-            # FLAC's 6-channel order has side, not back, left and right.
-            case('5.1 with back channels to flac needs --dsd-layout-loss warn',
-                 lambda: refused(d / 'six.dsf', d / 'x.flac',
-                                 flag=('--dsd-layout-loss', 'warn')))
             case('quad DSF to flac keeps FLAC\'s quad order',
                  lambda: same_as_wav(d / 'quad.dsf', 'flac'))
+            # FLAC's 6-channel order has side, not back, left and right.
+            case('5.1 with side channels to flac',
+                 lambda: same_as_wav(d / 'six.dsf', 'flac', glob=(
+                     '--dsd-layout', 'FL,FR,FC,LFE,SL,SR')))
+            case('5.1 with back channels to flac needs --dsd-layout-loss warn',
+                 lambda: refused(d / 'six.dsf', d / 'x.flac', why=identity,
+                                 flag=('--dsd-layout-loss', 'warn')))
             case('32-bit flac is refused before output',
-                 lambda: refused(d / 'stereo.dsf', d / 'x.flac', '-b', '32'))
+                 lambda: refused(d / 'stereo.dsf', d / 'x.flac', '-b', '32',
+                                 why=b'unsupported by flac'))
             case('a rate above 1048575 Hz is refused for flac before output',
                  lambda: refused(d / 'dsd1024.dsf', d / 'x.flac',
-                                 '--decode', 'wideband'))
+                                 '--decode', 'wideband',
+                                 why=b'flac encodes at most 1048575 Hz'))
+            case('9 channels are refused for flac before output',
+                 lambda: refused(d / 'stereo.dsf', d / 'x.flac',
+                                 why=b'flac encodes at most 8 channels',
+                                 post=('remix', '1', '2', '1', '2', '1', '2',
+                                       '1', '2', '1')))
+            case('a writer that fails when it starts leaves no file',
+                 lambda: refused(d / 'stereo.dsf', d / 'x.flac', '-C', '99',
+                                 why=b'compression level'))
+            def failed_open_existing():
+                old = d / 'existing.flac'
+                old.write_bytes(b'')
+                run(exe, d / 'stereo.dsf', '-C', '99', old, ok=False)
+                check(old.is_file(), 'failed open removed an existing file')
+                if os.name != 'nt':
+                    link = d / 'link.flac'
+                    link.symlink_to(old)
+                    run(exe, d / 'stereo.dsf', '-C', '99', link, ok=False)
+                    check(link.is_symlink() and old.is_file(), 'failed open removed a link or its target')
+            case('failed open preserves existing files and links', failed_open_existing)
         if 'wv' in can:
             case('quad DSF to wv needs --dsd-layout-loss warn',
-                 lambda: refused(d / 'quad.dsf', d / 'x.wv',
+                 lambda: refused(d / 'quad.dsf', d / 'x.wv', why=identity,
                                  flag=('--dsd-layout-loss', 'warn')))
             case('wv plan has the requested precision',
                  lambda: check(json.loads(run(exe, '--plan', d / 'stereo.dsf',
@@ -188,7 +229,7 @@ def main():
                                'plan precision'))
         if 'aiff' in can:
             case('5.1 DSF to aiff needs --dsd-layout-loss warn',
-                 lambda: refused(d / 'six.dsf', d / 'x.aiff',
+                 lambda: refused(d / 'six.dsf', d / 'x.aiff', why=identity,
                                  flag=('--dsd-layout-loss', 'warn')))
 
         for ext, rate in (('mp3', 48000), ('mp2', 48000)):
@@ -199,18 +240,40 @@ def main():
             case('stereo DSF to mp3 at an explicit rate, no warning',
                  lambda: lossy('mp3', 44100, ('-r', '44100'), warned=False))
             case('mp3 with -b 16 is refused before output',
-                 lambda: refused(d / 'stereo.dsf', d / 'x.mp3', '-b', '16'))
+                 lambda: refused(d / 'stereo.dsf', d / 'x.mp3', '-b', '16',
+                                 why=b'unsupported by mp3'))
+            case('6 channels are refused for mp3 before output',
+                 lambda: refused(d / 'six.dsf', d / 'x.mp3',
+                                 why=b'mp3 encodes at most 2 channels',
+                                 glob=('--dsd-layout-loss', 'warn')))
+            case('a DSD64 and DSD128 sequence to mp3 gets one rate',
+                 lambda: (run(exe, '--combine', 'sequence', d / 'tone.dsf',
+                              d / 'tone128.dsf', d / 'seq.mp3'),
+                          check(header(exe, d / 'seq.mp3')[0] == '48000',
+                                'sequence rate')))
+            case('the plan for mp3 has the substituted rate',
+                 lambda: check(json.loads(run(exe, '--plan', d / 'stereo.dsf',
+                                              d / 'p.mp3').stdout)
+                               ['output']['rate_hz'] == 48000, 'plan rate'))
         if 'ogg' in can:
             case('stereo DSF to ogg at the decode rate',
                  lambda: lossy('ogg', 88200, warned=False))
             case('5.1 DSF to ogg needs --dsd-layout-loss warn',
-                 lambda: refused(d / 'six.dsf', d / 'x.ogg',
+                 lambda: refused(d / 'six.dsf', d / 'x.ogg', why=identity,
                                  flag=('--dsd-layout-loss', 'warn')))
+            case('a DSD256 decode to ogg above 200 kHz is refused before output',
+                 lambda: refused(d / 'dsd256.dsf', d / 'x.ogg',
+                                 why=b'vorbis encodes at most 200000 Hz'))
+            case('a DSD256 decode to ogg at -r 192000',
+                 lambda: (run(exe, d / 'dsd256.dsf', '-r', '192000', d / 'y.ogg'),
+                          check(header(exe, d / 'y.ogg')[0] == '192000',
+                                'ogg rate')))
 
         case('stereo DSF to the null output',
              lambda: run(exe, d / 'stereo.dsf', '-n'))
         case('5.1 DSF to the null output needs --dsd-layout-loss warn',
-             lambda: (run(exe, d / 'six.dsf', '-n', ok=False),
+             lambda: (check(identity in run(exe, d / 'six.dsf', '-n',
+                                            ok=False).stderr, 'null refusal'),
                       run(exe, '--dsd-layout-loss', 'warn', d / 'six.dsf', '-n')))
 
     skipped = sorted({'flac', 'wv', 'aiff', 'au', 'mp3', 'mp2', 'ogg'} - can)
