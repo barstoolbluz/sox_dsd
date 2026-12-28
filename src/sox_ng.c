@@ -177,6 +177,11 @@ static sox_option_t show_progress = sox_option_default;
 
 /* Input & output files */
 
+/* Zero-spill reference lane with per-input decoders (dsd_lane.c): the
+ * input combiner is the lane source and emits continued and reference
+ * words. Set before the combiner starts its inputs. */
+static sox_bool dsd_input_lane = sox_false;
+
 /* P08: a decoder is owned by one physical input, not by the combiner or
  * a graph effect.  Reader metadata remains native throughout its lifetime. */
 typedef struct {
@@ -185,6 +190,7 @@ typedef struct {
   sox_dsd_packed_block_t packed;
   sox_bool use_packed;
   double *pcm;
+  double *pcm_ref; /* zero-spill lane: the paired decoder's reference words */
   size_t pending, cursor;
   unsigned channels;
   uint64_t native_seen, native_expected;
@@ -743,6 +749,7 @@ static void dsd_adapter_destroy(file_t *f)
   sox_dsd_decoder_destroy(a->decoder);
   lsx_dsd_free(a->native);
   lsx_dsd_free(a->pcm);
+  lsx_dsd_free(a->pcm_ref);
   lsx_dsd_free(a);
   f->dsd_adapter=NULL;
 }
@@ -787,6 +794,13 @@ static int dsd_adapter_start(file_t *f)
   else
     a->native=lsx_dsd_malloc(DSD_ADAPTER_NATIVE_FRAMES*a->channels*sizeof(*a->native));
   a->pcm=lsx_dsd_malloc(DSD_ADAPTER_PCM_FRAMES*a->channels*sizeof(*a->pcm));
+  if (dsd_input_lane) {
+    a->pcm_ref=lsx_dsd_malloc(DSD_ADAPTER_PCM_FRAMES*a->channels*sizeof(*a->pcm_ref));
+    if (!a->pcm_ref) {
+      lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);
+      return SOX_EOF;
+    }
+  }
   if ((!a->use_packed && !a->native) || !a->pcm) {
     lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);
     return SOX_EOF;
@@ -798,7 +812,7 @@ static int dsd_adapter_start(file_t *f)
   opt.profile=(sox_dsd_decode_profile_t)f->dsd_profile;
   opt.level=(sox_dsd_decode_level_t)f->dsd_level;
   opt.bandwidth=(sox_dsd_decode_bandwidth_t)f->dsd_bandwidth;
-  rc=sox_dsd_decoder_create(&opt,&a->decoder);
+  rc=(a->pcm_ref?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&opt,&a->decoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("P08: unable to create input decoder for '%s' (%d)",f->filename,(int)rc);
     lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);return SOX_EOF;
@@ -807,7 +821,7 @@ static int dsd_adapter_start(file_t *f)
   return SOX_SUCCESS;
 }
 
-static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
+static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref,size_t frames)
 {
   dsd_input_adapter_t *a=f->dsd_adapter;
   size_t total=0;
@@ -860,7 +874,8 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
       }
     }
     if (a->eof && a->cursor==a->pending) {
-      rc=sox_dsd_decoder_finish(a->decoder,a->pcm,&made);
+      rc=out_ref?lsx_dsd_decoder_finish_ref(a->decoder,a->pcm,a->pcm_ref,&made):
+          sox_dsd_decoder_finish(a->decoder,a->pcm,&made);
       if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {
         lsx_fail("P08: input decoder finalization failed for '%s' (%d)",
             f->filename,(int)rc);
@@ -869,7 +884,11 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
       if (rc==SOX_DSD_DONE) a->done=sox_true;
     } else {
       used=a->pending-a->cursor;
-      rc=a->use_packed ? sox_dsd_decoder_process_packed(a->decoder,
+      rc=out_ref ? (a->use_packed ? lsx_dsd_decoder_process_packed_ref(a->decoder,
+          &a->packed,a->cursor,&used,a->pcm,a->pcm_ref,&made) :
+          lsx_dsd_decoder_process_ref(a->decoder,
+              a->native+a->cursor*a->channels,&used,a->pcm,a->pcm_ref,&made)) :
+          a->use_packed ? sox_dsd_decoder_process_packed(a->decoder,
           &a->packed,a->cursor,&used,a->pcm,&made) :
           sox_dsd_decoder_process(a->decoder,
               a->native+a->cursor*a->channels,&used,a->pcm,&made);
@@ -897,6 +916,12 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,size_t frames)
         }
       }
       out[total*a->channels+j]=SOX_FLOAT_64BIT_TO_SAMPLE(sample,f->volume_clips);
+      if (out_ref) {
+        sox_uint64_t ref_clips=0;
+        out_ref[total*a->channels+j]=
+            SOX_FLOAT_64BIT_TO_SAMPLE(a->pcm_ref[j]*f->volume,ref_clips);
+        (void)ref_clips;
+      }
     }
     if (a->failed) break;
     total+=made;
@@ -930,11 +955,11 @@ static int progress_to_next_input_file(file_t * f, sox_effect_t * effp)
 
 /* Lengths and return values here are *effective* wide frames, while native
  * reader metadata and its sample counter retain the original clock. */
-static size_t sox_read_wide(file_t *f, sox_sample_t *buf, size_t max)
+static size_t sox_read_wide_ref(file_t *f, sox_sample_t *buf, sox_sample_t *ref, size_t max)
 {
   sox_format_t *ft=f->ft;
   size_t len=max/combiner_signal.channels;
-  if (f->dsd_adapter) return dsd_adapter_read(f,buf,len);
+  if (f->dsd_adapter) return dsd_adapter_read(f,buf,ref,len);
   len=sox_read(ft,buf,len*ft->signal.channels)/ft->signal.channels;
   if (!dsd_observe_input(f,buf,len*ft->signal.channels)) {
     lsx_fail("P14: native source observation counter failed");
@@ -943,17 +968,24 @@ static size_t sox_read_wide(file_t *f, sox_sample_t *buf, size_t max)
   }
   if (!len && ft->sox_errno)
     lsx_fail("`%s' %s: %s",ft->filename,ft->sox_errstr,sox_strerror(ft->sox_errno));
+  /* A PCM input has no edge continuation: its reference words are its words. */
+  if (ref && len) memcpy(ref,buf,len*ft->signal.channels*sizeof(*buf));
   return len;
 }
 
-static void balance_input(sox_sample_t *buf,size_t ws,file_t *f)
+static void balance_input_counted(sox_sample_t *buf,size_t ws,file_t *f,
+    sox_uint64_t *clips)
 {
   size_t s=ws*f->ft->signal.channels;
   if (f->dsd_adapter) return; /* binary64 decoder already consumed file gain */
   if (f->volume!=1) while (s--) {
     double d=f->volume**buf;
-    *buf++=SOX_ROUND_CLIP_COUNT(d,f->volume_clips);
+    *buf++=SOX_ROUND_CLIP_COUNT(d,*clips);
   }
+}
+static void balance_input(sox_sample_t *buf,size_t ws,file_t *f)
+{
+  balance_input_counted(buf,ws,f,&f->volume_clips);
 }
 
 /* The input combiner: contains one sample buffer per input file, but only
@@ -961,6 +993,10 @@ static void balance_input(sox_sample_t *buf,size_t ws,file_t *f)
 typedef struct {
   sox_sample_t * * ibuf;
   size_t *         ilen;
+  /* Zero-spill lane: reference words per input, and the two combined
+   * streams before they are interleaved into lane frames. */
+  sox_sample_t * * ibuf_ref;
+  sox_sample_t *   lane[2];
 } input_combiner_t;
 
 static void combiner_release(input_combiner_t *z)
@@ -971,6 +1007,13 @@ static void combiner_release(input_combiner_t *z)
     lsx_dsd_free(z->ibuf);
     z->ibuf=NULL;
   }
+  if (z->ibuf_ref) {
+    for (i=0;i<input_count;i++) lsx_dsd_free(z->ibuf_ref[i]);
+    lsx_dsd_free(z->ibuf_ref);
+    z->ibuf_ref=NULL;
+  }
+  lsx_dsd_free(z->lane[0]);lsx_dsd_free(z->lane[1]);
+  z->lane[0]=z->lane[1]=NULL;
   lsx_dsd_free(z->ilen);z->ilen=NULL;
   for (i=0;i<input_count;i++) dsd_adapter_destroy(files[i]);
 }
@@ -988,14 +1031,25 @@ static int combiner_start(sox_effect_t *effp)
     ws = 0;
     z->ibuf=lsx_dsd_calloc(input_count,sizeof(*z->ibuf));
     if (!z->ibuf) goto failed;
+    if (dsd_input_lane) {
+      z->ibuf_ref=lsx_dsd_calloc(input_count,sizeof(*z->ibuf_ref));
+      if (!z->ibuf_ref) goto failed;
+    }
     for (i = 0; i < input_count; i++) {
       z->ibuf[i]=lsx_dsd_calloc(sox_globals.bufsiz,sizeof(*z->ibuf[i]));
-      if (!z->ibuf[i] ||
+      if (z->ibuf_ref)
+        z->ibuf_ref[i]=lsx_dsd_calloc(sox_globals.bufsiz,sizeof(*z->ibuf_ref[i]));
+      if (!z->ibuf[i] || (z->ibuf_ref && !z->ibuf_ref[i]) ||
           progress_to_next_input_file(files[i],effp)!=SOX_SUCCESS)
         goto failed;
       ws = max(ws, input_wide_samples);
     }
     input_wide_samples = ws; /* Output length is that of longest input file. */
+  }
+  if (dsd_input_lane) {
+    z->lane[0]=lsx_dsd_calloc(sox_globals.bufsiz,sizeof(*z->lane[0]));
+    z->lane[1]=lsx_dsd_calloc(sox_globals.bufsiz,sizeof(*z->lane[1]));
+    if (!z->lane[0] || !z->lane[1]) goto failed;
   }
   z->ilen=lsx_dsd_calloc(input_count,sizeof(*z->ilen));
   if (!z->ilen) goto failed;
@@ -1017,16 +1071,57 @@ static sox_bool can_segue(size_t i)
     files[i]->ft->signal.rate     == files[i - 1]->ft->signal.rate;
 }
 
+/* Combine one parallel block of wide samples into p. */
+static void combine_parallel(sox_effect_t *effp, sox_sample_t * const *ibuf,
+    const size_t *ilen, size_t olen, sox_sample_t *p, sox_uint64_t *clips)
+{
+  size_t ws, s, i;
+  for (ws = 0; ws < olen; ++ws) { /* wide samples */
+    if (combine_method == sox_mix || combine_method == sox_mix_power) {
+      for (s = 0; s < effp->in_signal.channels; ++s, ++p) { /* sum samples */
+        *p = 0;
+        for (i = 0; i < input_count; ++i)
+          if (ws < ilen[i] && s < files[i]->ft->signal.channels) {
+            /* Cast to double prevents integer overflow */
+            double sample = *p + (double)ibuf[i][ws * files[i]->ft->signal.channels + s];
+            *p = SOX_ROUND_CLIP_COUNT(sample, *clips);
+          }
+      }
+    } /* sox_mix */ else if (combine_method == sox_multiply)  {
+      for (s = 0; s < effp->in_signal.channels; ++s, ++p) { /* multiply samples */
+        i = 0;
+        *p = ws < ilen[i] && s < files[i]->ft->signal.channels?
+          ibuf[i][ws * files[i]->ft->signal.channels + s] : 0;
+        for (++i; i < input_count; ++i) {
+          double sample = *p * (-1. / SOX_SAMPLE_MIN) * (ws < ilen[i] && s < files[i]->ft->signal.channels? ibuf[i][ws * files[i]->ft->signal.channels + s] : 0);
+          *p = SOX_ROUND_CLIP_COUNT(sample, *clips);
+        }
+      }
+    } /* sox_multiply */ else { /* sox_merge: like a multi-track recorder */
+      for (i = 0; i < input_count; ++i)
+        for (s = 0; s < files[i]->ft->signal.channels; ++s)
+          *p++ = (ws < ilen[i]) * ibuf[i][ws * files[i]->ft->signal.channels + s];
+    } /* sox_merge */
+  } /* wide samples */
+}
+
 static int combiner_drain(sox_effect_t *effp, sox_sample_t * obuf, size_t * osamp)
 {
   input_combiner_t * z = (input_combiner_t *) effp->priv;
-  size_t ws, s, i;
+  size_t i;
   size_t olen = 0;
+  /* Zero-spill lane: combine the continued and the reference words in two
+   * passes of the same arithmetic, then emit N + N words per frame. */
+  const sox_bool lane = dsd_input_lane;
+  const size_t ch = effp->in_signal.channels;
+  size_t cap = lane ? *osamp / (2 * ch) * ch : *osamp;
+  sox_sample_t *cont = lane ? z->lane[0] : obuf, *ref = lane ? z->lane[1] : NULL;
 
+  if (lane && cap > sox_globals.bufsiz) cap = sox_globals.bufsiz / ch * ch;
   if (is_serial(combine_method)) {
     while (sox_true) {
       if (!user_skip)
-        olen = sox_read_wide(files[current_input], obuf, *osamp);
+        olen = sox_read_wide_ref(files[current_input], cont, ref, cap);
       if (files[current_input]->dsd_adapter &&
           files[current_input]->dsd_adapter->failed) return LSX_EFF_FATAL;
       if (olen == 0) {   /* If EOF, go to the next input file. */
@@ -1041,49 +1136,43 @@ static int combiner_drain(sox_effect_t *effp, sox_sample_t * obuf, size_t * osam
       }
       if (files[current_input]->dsd_adapter &&
           files[current_input]->dsd_adapter->failed) return LSX_EFF_FATAL;
-      balance_input(obuf, olen, files[current_input]);
+      balance_input(cont, olen, files[current_input]);
+      if (ref) {
+        sox_uint64_t ref_clips = 0;
+        balance_input_counted(ref, olen, files[current_input], &ref_clips);
+      }
       break;
     } /* while */
   } /* is_serial */ else { /* else is_parallel() */
-    sox_sample_t * p = obuf;
     for (i = 0; i < input_count; ++i) {
-      z->ilen[i] = sox_read_wide(files[i], z->ibuf[i], *osamp);
+      z->ilen[i] = sox_read_wide_ref(files[i], z->ibuf[i],
+          lane ? z->ibuf_ref[i] : NULL, cap);
       if (files[i]->dsd_adapter && files[i]->dsd_adapter->failed)
         return LSX_EFF_FATAL;
       balance_input(z->ibuf[i], z->ilen[i], files[i]);
+      if (lane) {
+        sox_uint64_t ref_clips = 0;
+        balance_input_counted(z->ibuf_ref[i], z->ilen[i], files[i], &ref_clips);
+      }
       olen = max(olen, z->ilen[i]);
     }
-    for (ws = 0; ws < olen; ++ws) { /* wide samples */
-      if (combine_method == sox_mix || combine_method == sox_mix_power) {
-        for (s = 0; s < effp->in_signal.channels; ++s, ++p) { /* sum samples */
-          *p = 0;
-          for (i = 0; i < input_count; ++i)
-            if (ws < z->ilen[i] && s < files[i]->ft->signal.channels) {
-              /* Cast to double prevents integer overflow */
-              double sample = *p + (double)z->ibuf[i][ws * files[i]->ft->signal.channels + s];
-              *p = SOX_ROUND_CLIP_COUNT(sample, mixing_clips);
-            }
-        }
-      } /* sox_mix */ else if (combine_method == sox_multiply)  {
-        for (s = 0; s < effp->in_signal.channels; ++s, ++p) { /* multiply samples */
-          i = 0;
-          *p = ws < z->ilen[i] && s < files[i]->ft->signal.channels?
-            z->ibuf[i][ws * files[i]->ft->signal.channels + s] : 0;
-          for (++i; i < input_count; ++i) {
-            double sample = *p * (-1. / SOX_SAMPLE_MIN) * (ws < z->ilen[i] && s < files[i]->ft->signal.channels? z->ibuf[i][ws * files[i]->ft->signal.channels + s] : 0);
-            *p = SOX_ROUND_CLIP_COUNT(sample, mixing_clips);
-          }
-        }
-      } /* sox_multiply */ else { /* sox_merge: like a multi-track recorder */
-        for (i = 0; i < input_count; ++i)
-          for (s = 0; s < files[i]->ft->signal.channels; ++s)
-            *p++ = (ws < z->ilen[i]) * z->ibuf[i][ws * files[i]->ft->signal.channels + s];
-      } /* sox_merge */
-    } /* wide samples */
+    combine_parallel(effp, z->ibuf, z->ilen, olen, cont, &mixing_clips);
+    if (lane) {
+      sox_uint64_t ref_clips = 0;
+      combine_parallel(effp, z->ibuf_ref, z->ilen, olen, ref, &ref_clips);
+    }
   } /* is_parallel */
+  if (lane) {
+    size_t ws, s;
+    for (ws = 0; ws < olen; ++ws)
+      for (s = 0; s < ch; ++s) {
+        obuf[ws * 2 * ch + s] = cont[ws * ch + s];
+        obuf[ws * 2 * ch + ch + s] = ref[ws * ch + s];
+      }
+  }
   read_wide_samples += olen;
-  olen *= effp->in_signal.channels;
-  *osamp = olen;
+  *osamp = olen * ch * (lane ? 2 : 1);
+  olen *= ch;
 
   input_eof = olen ? sox_false : sox_true;
 
@@ -1602,9 +1691,18 @@ static int dsd_legacy_pair(void)
 static int dsd_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
-  return dsd_runtime_active && input_count==1 && eff_chain_count==1 &&
+  return dsd_runtime_active && combine_method!=sox_sequence && eff_chain_count==1 &&
       p->graph_decode_count==1 && !p->input_decode_count && p->encode_count<=1 &&
       !dsd_legacy_pair();
+}
+/* The same lane when the inputs are decoded before the combiner (input
+ * volume, mix, merge, multiply, PCM and DSD together): the combiner is the
+ * lane's source. Sequence mode restarts the chain per input: not yet. */
+static int dsd_input_lane_eligible(void)
+{
+  const lsx_dsd_plan *p=&dsd_runtime_plan;
+  return dsd_runtime_active && combine_method!=sox_sequence && eff_chain_count==1 &&
+      p->input_decode_count && !p->graph_decode_count && p->encode_count<=1;
 }
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
     sox_signalinfo_t *signal,int *guard,size_t index)
@@ -1757,6 +1855,11 @@ static int add_effects(sox_effects_chain_t *chain)
   /* 1st `effect' in the chain is the input combiner_signal.
    * add it only if its not there from a previous run.  */
   if (chain->length == 0) {
+    dsd_input_lane = dsd_input_lane_eligible() ? sox_true : sox_false;
+    if (dsd_input_lane) {
+      lsx_dsd_lane_open(chain);
+      lsx_debug("DSD zero-spill lane: open");
+    }
     effp = sox_create_effect(input_combiner_effect_fn());
     if (sox_add_effect(chain, effp, &signal, &ofile->ft->signal)!=SOX_SUCCESS)
       return LSX_EFF_FATAL;

@@ -57,9 +57,10 @@ typedef struct {
 } lane_priv;
 
 static sox_effects_chain_t *lane_chain;
+static int lane_source; /* the lane's source effect is in the chain */
 
-void lsx_dsd_lane_open(sox_effects_chain_t *chain) {lane_chain = chain;}
-void lsx_dsd_lane_close(void) {lane_chain = NULL;}
+void lsx_dsd_lane_open(sox_effects_chain_t *chain) {lane_chain = chain; lane_source = 0;}
+void lsx_dsd_lane_close(void) {lane_chain = NULL; lane_source = 0;}
 int lsx_dsd_lane_is_open(sox_effects_chain_t const *chain)
 {return chain && chain == lane_chain;}
 
@@ -418,13 +419,19 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   int ret;
   double settle = 0.;
   if (!lsx_dsd_lane_is_open(chain)) return 0;
-  {
-    size_t e;
-    int first = 1;
-    for (e = 0; e < chain->length; ++e)
-      if (chain->effects[e][0].handler.flow == lane_flow) first = 0;
-    cls = classify(effp->handler.name, first);
+  /* The input combiner with per-input decoders emits lane frames itself
+   * (sox_ng.c): it joins the chain as is, as the lane's source. */
+  if (!lane_source && !strcmp(effp->handler.name, "input")) {
+    sox_effect_t *array = NULL;
+    lane_source = 1;
+    ret = lsx_effect_instantiate(chain, effp, in, out, &array);
+    if (ret == SOX_SUCCESS) lsx_effects_chain_append(chain, array);
+    *result = ret == SOX_EFF_NULL ? SOX_SUCCESS : ret;
+    lsx_debug("DSD zero-spill lane: input source");
+    return 1;
   }
+  cls = classify(effp->handler.name, !lane_source);
+  lane_source = 1;
   if (cls == LANE_SOURCE) {
     if (strcmp(effp->handler.name, "dsdpcm")) {
       lsx_fail("lane: the first lane effect must be dsdpcm, not %s", effp->handler.name);
@@ -486,9 +493,9 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
     p->ratio = 1.; p->reach = 0.; p->tail = settle; p->window = 0.;
     p->dirty = lsx_calloc(p->flows, sizeof(*p->dirty));
   }
-  lsx_debug("DSD zero-spill lane: %s %s (flows=%lu ratio=%.9g reach=%.6g tail=%.6g window=%.6g)",
+  lsx_debug("DSD zero-spill lane: %s %s (flows=%lu ratio=%.9g reach=%.6g tail=%.6g window=%.6g rate=%.17g)",
       effp->handler.name, lane_class_name[cls], (unsigned long)p->flows,
-      p->ratio, p->reach, p->tail, p->window);
+      p->ratio, p->reach, p->tail, p->window, inner[0].in_signal.rate);
 
   wrap = lsx_calloc(1, sizeof(*wrap));
   *wrap = inner[0];
