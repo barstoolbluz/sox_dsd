@@ -151,12 +151,14 @@ dsd_test_p11_SOURCES = ../tests/dsd/test_p11.c ../src/sdm.c
 dsd_test_p11_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_p11_LDADD = $(TEST_LIBSOX)
 
-# Explicit, uninstalled qualification CLI, supported on GNU-linker hosts.
+# Explicit, uninstalled qualification CLI with renamed production entry points.
 # Never substitutes for the production binary or its fail-closed certificate.
 EXTRA_PROGRAMS += sox_p10_candidate
-sox_p10_candidate_SOURCES = ../src/sox_ng.c ../src/coremath/exp10.c ../tests/dsd/p10_candidate_cli.c
+sox_p10_candidate_SOURCES = ../src/sox_ng.c ../src/coremath/exp10.c ../tests/dsd/p10_candidate_cli.c \
+  ../tests/dsd/p10_pcmdsd_production.c ../tests/dsd/p10_sdm_private.c \
+  ../tests/dsd/p10_sdm_private.h
 sox_p10_candidate_CPPFLAGS = -I$(top_srcdir)/src
-sox_p10_candidate_LDFLAGS = -Wl,--wrap=lsx_pcmdsd_qualified -Wl,--wrap=lsx_pcmdsd_start
+sox_p10_candidate_LDFLAGS = -static
 sox_p10_candidate_LDADD = $(TEST_LIBSOX)
 
 # P12 protected-page exact FIR span validation (POSIX; clean UNRUN elsewhere).

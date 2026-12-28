@@ -664,7 +664,9 @@ EXTRA_DIST += docs/dsd/briefs/P09_brief.md tests/dsd/sanitize_p09_results.py
 
 # P10 fail-closed composite candidate and executable qualification evidence.
 EXTRA_DIST += tests/dsd/test_p10.c tests/dsd/test_p10.py \
-  tests/dsd/p10_candidate_cli.c tests/dsd/generate_p10_coeffs.py \
+  tests/dsd/p10_candidate_cli.c tests/dsd/p10_pcmdsd_production.c \
+  tests/dsd/p10_sdm_private.c tests/dsd/p10_sdm_private.h tests/dsd/check_p10_portable_link.py \
+  tests/dsd/generate_p10_coeffs.py \
   tests/dsd/p10_corpus.py tests/dsd/qualify_p10.py \
   tests/dsd/reference/p10_prefilters.json tests/dsd/reference/p10_guards.json \
   docs/dsd/handoffs/P10.md docs/dsd/briefs/P10_brief.md
