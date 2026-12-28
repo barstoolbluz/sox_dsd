@@ -32,6 +32,15 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *, const double *,
     size_t *input_frames, double *, size_t *output_frames);
 sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *, uint64_t final_frames,
     double *, size_t *output_frames);
+/* Paired finite integer-interpolation SRC. Reference passes through the
+ * unchanged FFT; continued differs only within literal FIR reach.
+ * Pair creation refuses stages without a supported exact correction. */
+typedef struct { double reference, continued; } lsx_rate_pair;
+sox_dsd_status_t lsx_rate_f64_create_pair(const lsx_rate_f64_config *,
+    unsigned exact_encoder_clock, lsx_rate_f64_t **);
+sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *,const lsx_rate_pair *,
+    size_t *,lsx_rate_pair *,size_t *);
+sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *,uint64_t,lsx_rate_pair *,size_t *);
 typedef struct lsx_rate_f64_checkpoint lsx_rate_f64_checkpoint;
 int lsx_rate_f64_save(const lsx_rate_f64_t *, lsx_rate_f64_checkpoint **);
 /* Ordered batch only: previous is the immediately preceding successful

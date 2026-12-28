@@ -105,6 +105,9 @@ static sample_t * prepare_coefs(raw_coef_t const * coefs, int num_coefs,
 typedef struct { /* So generated filter coefs may be shared between channels */
   sample_t   * poly_fir_coefs;
   dft_filter_t dft_filter[2];
+  /* Time-domain taps retained only for an explicitly paired private SRC. */
+  double *edge_taps[2];
+  unsigned paired;
 } rate_shared_t;
 
 struct stage;
@@ -269,16 +272,20 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
 
   while (blocks && p->remL + p->L * num_in >= f->dft_length) {
     size_t kept;
+    const lsx_rate_pair *pairs=NULL;
     --blocks;
     div_t divd = div(f->dft_length - overlap - p->remL + p->L - 1, p->L);
     sample_t const * input = lsx_fifo_read_ptr(&p->fifo);
+    if (s->paired) pairs=(const lsx_rate_pair *)input;
     output = stage_reserve(p,output_fifo,f->dft_length);
     if (p->failed) return;
     lsx_fifo_read(&p->fifo, divd.quot, NULL);
     num_in -= divd.quot;
     if (lsx_is_power_of_2(p->L)) { /* F-domain */
       size_t portion = f->dft_length / p->L;
-      memcpy(output, input, (unsigned)portion * sizeof(*output));
+      if (pairs) {
+        for (i=0;i<portion;++i) output[i]=pairs[i].reference;
+      } else memcpy(output, input, (unsigned)portion * sizeof(*output));
       stage_rdft(p, portion, 1, output);
       for (i = portion + 2; i < (portion << 1); i += 2)
         output[i] = output[(portion << 1) - i],
@@ -341,6 +348,35 @@ static void dft_stage_run(stage_t * p, fifo_t * output_fifo, size_t blocks)
       kept = (size_t)f->dft_length -
           (size_t)((((1 << m) - 1) * f->dft_length + overlap) >> m);
     }
+    if (pairs) {
+      /* The overlap-save impulse is h shifted by -(num_taps-1), so
+       * a dirty input at expanded index j touches output indices
+       * max(0,j-overlap)..min(j,kept-1).  This branch only admits
+       * power-of-two integer interpolation with remL=0 and M=1.
+       * The original FFT output is expanded in place, from the end.
+       * Never add a zero correction to an untouched reference word. */
+      lsx_rate_pair *out=(lsx_rate_pair *)output;
+      const double *h=s->edge_taps[p->dft_filter_num];
+      const size_t portion=(size_t)f->dft_length/(size_t)p->L;
+      for (size_t k=kept;k-->0;) {
+        double ref=output[k];
+        out[k].reference=ref;out[k].continued=0.;
+      }
+      for (size_t k=0;k<portion;++k) {
+        double delta=pairs[k].continued-pairs[k].reference;
+        if (delta!=0.) {
+          size_t at=k*(size_t)p->L;
+          size_t lo=at>(size_t)overlap?at-(size_t)overlap:0;
+          size_t hi=min(at,kept-1);
+          for (size_t t=lo;t<=hi;++t)
+            out[t].continued+=(h[t+(size_t)overlap-at]*(double)p->L)*delta;
+        }
+      }
+      for (size_t k=0;k<kept;++k) {
+        double delta=out[k].continued;
+        out[k].continued=delta==0.?out[k].reference:out[k].reference+delta;
+      }
+    }
     if (p->edge_discard) {
       const size_t drop = min(kept, p->edge_discard);
       memmove(output, output + drop, (kept - drop) * sizeof(*output));
@@ -391,7 +427,8 @@ static int dft_stage_init(
     for (i = 0; i < num_taps; ++i)
       f->coefs[(i + dft_length - num_taps + 1) & (dft_length - 1)]
         = h[i] / dft_length * 2 * L;
-    if (checked) lsx_dsd_free(h); else free(h);
+    if (stage->shared->paired) stage->shared->edge_taps[instance]=h;
+    else if (checked) lsx_dsd_free(h); else free(h);
     f->num_taps = num_taps;
     f->dft_length = dft_length;
     if (checked) {
@@ -786,18 +823,25 @@ static int rate_init(
       return err;
   }
 
+  if (shared->paired) for (i=0;i<p->num_stages;++i) {
+    const stage_t *st=&p->stages[i];
+    if (st->fn!=dft_stage_fn || st->L<1 || !lsx_is_power_of_2(st->L) ||
+        st->step.parts.integer!=1 || st->remL || st->edge_discard ||
+        !shared->edge_taps[st->dft_filter_num]) return SOX_EINVAL;
+  }
+  const size_t item_size=shared->paired?sizeof(lsx_rate_pair):sizeof(sample_t);
   for (i = 0, s = p->stages; i < p->num_stages; ++i, ++s) {
-    lsx_fifo_create(&s->fifo, (int)sizeof(sample_t));
+    lsx_fifo_create(&s->fifo, item_size);
     s->checked=checked!=0;
     if (checked) {
       void *initial;
       if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) return SOX_ENOMEM;
-      if (s->preload) memset(initial,0,sizeof(sample_t)*s->preload);
-    } else memset(lsx_fifo_reserve(&s->fifo, s->preload), 0, sizeof(sample_t)*s->preload);
+      if (s->preload) memset(initial,0,item_size*s->preload);
+    } else memset(lsx_fifo_reserve(&s->fifo, s->preload), 0, item_size*s->preload);
     lsx_debug("%5i|%-5i preload=%i remL=%i",
         (int)s->pre, (int)(s->pre_post - s->pre), (int)s->preload, s->remL);
   }
-  lsx_fifo_create(&s->fifo, (int)sizeof(sample_t));
+  lsx_fifo_create(&s->fifo,item_size);
 
   return SOX_SUCCESS;
 }
@@ -877,6 +921,8 @@ static void rate_close_owned(rate_t * p,int release_coefs)
       lsx_dsd_free(shared->dft_filter[0].coefs);
       lsx_dsd_free(shared->dft_filter[1].coefs);
       lsx_dsd_free(shared->poly_fir_coefs);
+      lsx_dsd_free(shared->edge_taps[0]);
+      lsx_dsd_free(shared->edge_taps[1]);
     } else {
       free(shared->dft_filter[0].coefs);
       free(shared->dft_filter[1].coefs);
@@ -1459,7 +1505,7 @@ static void rate_f64_free_context(lsx_rate_f64_t *ctx)
 
 static sox_dsd_status_t rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out, unsigned paced,
-    unsigned exact_encoder_clock)
+    unsigned exact_encoder_clock,unsigned paired)
 {
   lsx_rate_f64_t *ctx;
   int err;
@@ -1473,12 +1519,14 @@ static sox_dsd_status_t rate_f64_create(
   ctx = lsx_dsd_calloc(1, sizeof(*ctx));
   if (!ctx) return SOX_DSD_NUMERIC_ERROR;
   ctx->paced = paced;
+  ctx->shared.paired=paired;
   ctx->legacy_padding=!!paced && !exact_encoder_clock;
-  if (ctx->legacy_padding) {
-    if (!lsx_dsd_memory_claim(128*sizeof(double))) {
+  if (ctx->legacy_padding || paired) {
+    size_t bytes=128*(paired?sizeof(lsx_rate_pair):sizeof(double));
+    if (!lsx_dsd_memory_claim(bytes)) {
       rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
     }
-    ctx->padding_charge=128*sizeof(double);
+    ctx->padding_charge=bytes;
   }
   ctx->padding_limit=65536;
   ctx->input_hz = cfg->input_hz;
@@ -1494,7 +1542,7 @@ static sox_dsd_status_t rate_f64_create(
     if (err || !ctx->rate.num_stages) {
       rate_close(&ctx->rate);
       rate_f64_free_context(ctx);
-      return SOX_DSD_NUMERIC_ERROR;
+      return paired && err==SOX_EINVAL?SOX_DSD_UNSUPPORTED:SOX_DSD_NUMERIC_ERROR;
     }
   }
   if (paced && !ctx->identity && !rate_f64_padding_limit(&ctx->rate,&ctx->padding_limit)) {
@@ -1524,7 +1572,7 @@ static sox_dsd_status_t rate_f64_create(
 sox_dsd_status_t lsx_rate_f64_create(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
-  return rate_f64_create(cfg, out, 0, 0);
+  return rate_f64_create(cfg, out, 0, 0,0);
 }
 
 /* The decoder's leading continuation is a whole number of output frames,
@@ -1537,7 +1585,7 @@ sox_dsd_status_t lsx_rate_f64_create(
 sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
     uint64_t prefix)
 {
-  if (!ctx || ctx->paced || ctx->accepted || ctx->delivered || ctx->finishing)
+  if (!ctx || ctx->shared.paired || ctx->paced || ctx->accepted || ctx->delivered || ctx->finishing)
     return SOX_DSD_BAD_ARGUMENT;
   if (ctx->identity) return SOX_DSD_OK;
   for (int i = 0; i < ctx->rate.num_stages; ++i) {
@@ -1592,7 +1640,7 @@ sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
 sox_dsd_status_t lsx_rate_f64_create_paced(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
-  return rate_f64_create(cfg, out, 1, 1);
+  return rate_f64_create(cfg, out, 1, 1,0);
 }
 
 /* Legacy effect pacing changes scheduling only. Keep the historical
@@ -1600,7 +1648,14 @@ sox_dsd_status_t lsx_rate_f64_create_paced(
 sox_dsd_status_t lsx_rate_f64_create_legacy_effect(
     const lsx_rate_f64_config *cfg, lsx_rate_f64_t **out)
 {
-  return rate_f64_create(cfg, out, 1, 0);
+  return rate_f64_create(cfg, out, 1, 0,0);
+}
+
+sox_dsd_status_t lsx_rate_f64_create_pair(const lsx_rate_f64_config *cfg,
+    unsigned exact_encoder_clock,lsx_rate_f64_t **out)
+{
+  if (exact_encoder_clock>1) return SOX_DSD_BAD_ARGUMENT;
+  return rate_f64_create(cfg,out,1,exact_encoder_clock,1);
 }
 
 /* Only the serialized job initializer may clone a pristine paced SRC.
@@ -1636,11 +1691,11 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
       *s=donor->rate.stages[i];
       s->shared=s->shared?&ctx->shared:NULL;
       memset(&s->fifo,0,sizeof(s->fifo));
-      lsx_fifo_create(&s->fifo,sizeof(sample_t));
+      lsx_fifo_create(&s->fifo,donor->rate.stages[i].fifo.item_size);
       if (!lsx_fifo_reserve_checked(&s->fifo,s->preload,&initial)) {
         rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
       }
-      if (s->preload) memset(initial,0,s->preload*sizeof(sample_t));
+      if (s->preload) memset(initial,0,s->preload*s->fifo.item_size);
     }
     ++*ctx->shared_refs;
   }
@@ -1668,18 +1723,18 @@ static void rate_f64_run(lsx_rate_f64_t *ctx)
   }
 }
 
-static int rate_f64_input(lsx_rate_f64_t *ctx,const double *in,size_t n)
+static int rate_f64_input(lsx_rate_f64_t *ctx,const void *in,size_t n)
 {
   void *out;
   if (!lsx_fifo_reserve_checked(&ctx->rate.stages[0].fifo,n,&out)) {
     ctx->error=SOX_DSD_NUMERIC_ERROR;return 0;
   }
-  if (n) memcpy(out,in,n*sizeof(double));
+  if (n) memcpy(out,in,n*ctx->rate.stages[0].fifo.item_size);
   ctx->rate.samples_in+=(int64_t)n;
   return 1;
 }
 
-static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
+static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, void *output,
     size_t limit, uint64_t allowed)
 {
   size_t n;
@@ -1709,12 +1764,13 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, double *output,
   return n;
 }
 
-sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
-    const double *input, size_t *input_frames, double *output, size_t *output_frames)
+static sox_dsd_status_t rate_f64_process(lsx_rate_f64_t *ctx,
+    const void *input, size_t *input_frames, void *output, size_t *output_frames, unsigned paired)
 {
   size_t avail, cap, used = 0, produced = 0;
   uint64_t allowed;
-  if (!ctx) return SOX_DSD_BAD_ARGUMENT;
+  if (!ctx || ctx->shared.paired!=paired) return SOX_DSD_BAD_ARGUMENT;
+  const size_t width=paired?sizeof(lsx_rate_pair):sizeof(double);
   if (!input_frames || !output_frames) return ctx->error = SOX_DSD_BAD_ARGUMENT;
   avail = *input_frames;
   cap = *output_frames;
@@ -1723,13 +1779,13 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
   if (ctx->finishing) return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (!cap) return SOX_DSD_NEED_OUTPUT;
   if ((!input && avail) || !output ||
-      avail > SIZE_MAX / sizeof(*input) || cap > SIZE_MAX / sizeof(*output))
+      avail > SIZE_MAX / width || cap > SIZE_MAX / width)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (ctx->accepted > UINT64_MAX - avail)
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   if (ctx->identity) {
     produced = min(avail, cap);
-    if (produced) memcpy(output, input, produced * sizeof(*output));
+    if (produced) memcpy(output, input, produced * width);
     ctx->accepted += produced;
     ctx->delivered += produced;
     *input_frames = *output_frames = produced;
@@ -1739,7 +1795,7 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
     if (!lsx_dsd_count_convert(ctx->accepted, ctx->input_hz,
                                ctx->output_hz, &allowed))
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
-    size_t got=lsx_rate_f64_available(ctx, output + produced,
+    size_t got=lsx_rate_f64_available(ctx,(char *)output+produced*width,
                                        cap - produced, allowed);
     if (ctx->error) return ctx->error;
     produced += got;
@@ -1757,7 +1813,7 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
       if (ctx->rate.samples_in > INT64_MAX - (int64_t)take)
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
       if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
-      if (!rate_f64_input(ctx,input+used,take)) return ctx->error;
+      if (!rate_f64_input(ctx,(const char *)input+used*width,take)) return ctx->error;
       ctx->accepted += take;
       used += take;
       rate_f64_run(ctx);
@@ -1769,18 +1825,19 @@ sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,
   return used < avail ? SOX_DSD_NEED_OUTPUT : SOX_DSD_NEED_INPUT;
 }
 
-sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
-    uint64_t final_frames, double *output, size_t *output_frames)
+static sox_dsd_status_t rate_f64_finish(lsx_rate_f64_t *ctx,
+    uint64_t final_frames, void *output, size_t *output_frames,unsigned paired)
 {
   size_t cap, produced = 0;
-  if (!ctx) return SOX_DSD_BAD_ARGUMENT;
+  if (!ctx || ctx->shared.paired!=paired) return SOX_DSD_BAD_ARGUMENT;
+  const size_t width=paired?sizeof(lsx_rate_pair):sizeof(double);
   if (!output_frames) return ctx->error = SOX_DSD_BAD_ARGUMENT;
   cap = *output_frames;
   *output_frames = 0;
   if (ctx->error) return ctx->error;
   if (ctx->done) return SOX_DSD_DONE;
   if (!cap) return SOX_DSD_NEED_OUTPUT;
-  if (!output || cap > SIZE_MAX / sizeof(*output))
+  if (!output || cap > SIZE_MAX / width)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   if (ctx->finishing && ctx->final_frames != final_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
@@ -1801,7 +1858,7 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
     return SOX_DSD_DONE;
   }
   while (produced < cap && ctx->delivered < final_frames) {
-    size_t got = lsx_rate_f64_available(ctx, output + produced,
+    size_t got = lsx_rate_f64_available(ctx,(char *)output+produced*width,
                                         cap - produced, final_frames);
     if (ctx->error) return ctx->error;
     produced += got;
@@ -1812,9 +1869,14 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
         (uint64_t)(ctx->rate.samples_in - (int64_t)ctx->accepted) > ctx->padding_limit)
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     {
-      double zeros[128] = {0};
       if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
-      if (!rate_f64_input(ctx,zeros,128)) return ctx->error;
+      if (paired) {
+        lsx_rate_pair zeros[128]={0};
+        if (!rate_f64_input(ctx,zeros,128)) return ctx->error;
+      } else {
+        double zeros[128]={0};
+        if (!rate_f64_input(ctx,zeros,128)) return ctx->error;
+      }
       rate_f64_run(ctx);
       if (ctx->error) return ctx->error;
     }
@@ -1826,6 +1888,17 @@ sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,
   }
   return SOX_DSD_NEED_OUTPUT;
 }
+
+sox_dsd_status_t lsx_rate_f64_process(lsx_rate_f64_t *ctx,const double *input,
+    size_t *ni,double *output,size_t *no)
+{return rate_f64_process(ctx,input,ni,output,no,0);}
+sox_dsd_status_t lsx_rate_f64_finish(lsx_rate_f64_t *ctx,uint64_t n,double *output,size_t *no)
+{return rate_f64_finish(ctx,n,output,no,0);}
+sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *ctx,const lsx_rate_pair *input,
+    size_t *ni,lsx_rate_pair *output,size_t *no)
+{return rate_f64_process(ctx,input,ni,output,no,1);}
+sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *ctx,uint64_t n,lsx_rate_pair *output,size_t *no)
+{return rate_f64_finish(ctx,n,output,no,1);}
 
 /* A channel step is speculative until the coordinator has checked every
  * earlier channel. Save live FIFO bytes, not filter coefficients or unused

@@ -1,7 +1,8 @@
-/* OI-W2-02: the two PCM inputs must be the exact outputs of the restored
- * original short DSD64 fixture, independently decoded by R15 and head. */
+/* OI-W2-02: the inputs must be the exact outputs of the restored original
+ * short DSD64 fixture, independently decoded by R15 and head. */
 #include "rate_internal.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,44 +11,93 @@ static size_t read_words(const char *path,double *v,size_t cap)
   FILE *f=fopen(path,"rb");size_t n;
   assert(f);n=fread(v,sizeof(*v),cap,f);assert(n && feof(f) && !ferror(f));assert(!fclose(f));return n;
 }
+static void process_plain(lsx_rate_f64_t *r,const double *in,size_t n,double *out,size_t cap)
+{
+  size_t used=0,made=0;
+  while(used<n){
+    size_t a=n-used,b=cap-made;
+    sox_dsd_status_t st=lsx_rate_f64_process(r,in+used,&a,out+made,&b);
+    assert(st==SOX_DSD_NEED_INPUT || st==SOX_DSD_NEED_OUTPUT);assert(a||b);used+=a;made+=b;
+  }
+  while(made<cap){
+    size_t b=cap-made;sox_dsd_status_t st=lsx_rate_f64_finish(r,cap,out+made,&b);
+    assert(st==SOX_DSD_DONE || st==SOX_DSD_NEED_OUTPUT);assert(b);made+=b;
+  }
+}
+static void process_pair(lsx_rate_f64_t *p,const lsx_rate_pair *in,size_t n,lsx_rate_pair *out,size_t cap)
+{
+  size_t used=0,made=0;lsx_rate_f64_checkpoint *checkpoint=NULL;
+  /* Capture nonempty FIFO state, then consume and roll back. */
+  {
+    size_t a=17,b=19;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in,&a,out,&b);
+    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a);used=a;made=b;
+  }
+  assert(lsx_rate_f64_save(p,&checkpoint));
+  {
+    size_t a=n-used,b=17;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in+used,&a,out+made,&b);
+    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a||b);
+  }
+  assert(lsx_rate_f64_restore_ready(p,checkpoint));lsx_rate_f64_restore(p,checkpoint);
+  while(used<n){
+    size_t a=n-used,b=cap-made;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in+used,&a,out+made,&b);
+    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a||b);used+=a;made+=b;
+  }
+  while(made<cap){
+    size_t b=cap-made;sox_dsd_status_t st=lsx_rate_f64_finish_pair(p,cap,out+made,&b);
+    assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);assert(b);made+=b;
+  }
+  lsx_rate_f64_checkpoint_destroy(checkpoint);
+}
+static lsx_rate_pair *run(const lsx_rate_pair *in,size_t n,unsigned f,unsigned t,size_t reach,unsigned exact)
+{
+  size_t cap=n*(t/f),dirty=0;
+  double *src=calloc(n,sizeof(*src)),*plain=calloc(cap,sizeof(*plain)),*continued=calloc(cap,sizeof(*continued));
+  lsx_rate_pair *out=calloc(cap,sizeof(*out)),*sibling=calloc(cap,sizeof(*sibling));
+  lsx_rate_f64_t *r=NULL,*c=NULL,*p=NULL,*q=NULL;
+  lsx_rate_f64_config cfg={f,t,180.,95.,50};
+  double max_error=0.;
+  assert(src&&plain&&continued&&out&&sibling);
+  assert((exact?lsx_rate_f64_create_paced(&cfg,&r):lsx_rate_f64_create_legacy_effect(&cfg,&r))==SOX_DSD_OK);
+  assert((exact?lsx_rate_f64_create_paced(&cfg,&c):lsx_rate_f64_create_legacy_effect(&cfg,&c))==SOX_DSD_OK);
+  assert(lsx_rate_f64_create_pair(&cfg,exact,&p)==SOX_DSD_OK);
+  assert(lsx_rate_f64_clone_pristine(p,&q)==SOX_DSD_OK);
+  for(size_t i=0;i<n;++i)src[i]=in[i].reference;
+  process_plain(r,src,n,plain,cap);
+  for(size_t i=0;i<n;++i)src[i]=in[i].continued;
+  process_plain(c,src,n,continued,cap);
+  process_pair(p,in,n,out,cap);
+  lsx_rate_f64_destroy(p); /* shared coefficients must outlive the donor */
+  process_pair(q,in,n,sibling,cap);
+  assert(!memcmp(out,sibling,cap*sizeof(*out)));
+  for(size_t i=0;i<cap;++i){
+    double err=fabs(out[i].continued-continued[i]);
+    if(err>max_error)max_error=err;
+    assert(!memcmp(&out[i].reference,plain+i,sizeof(double)));
+    if(memcmp(&out[i].reference,&out[i].continued,sizeof(double))){
+      assert(i<reach || i>=cap-reach);++dirty;
+    }
+  }
+  assert(dirty && max_error<1e-12);
+  printf("PASS %u -> %u exact=%u reference words %zu, corrected words %zu, maximum continued error %.17g\n",f,t,exact,cap,dirty,max_error);
+  lsx_rate_f64_destroy(r);lsx_rate_f64_destroy(c);lsx_rate_f64_destroy(q);
+  free(src);free(plain);free(continued);free(sibling);return out;
+}
 int main(int argc,char **argv)
 {
-  enum {N=10000,CAP=N*4};
-  double *ref=calloc(N,sizeof(*ref)),*edge=calloc(N,sizeof(*edge)),*plain=calloc(CAP,sizeof(*plain));
-  lsx_rate_pair *in=calloc(N,sizeof(*in)),*out=calloc(CAP,sizeof(*out));
-  lsx_rate_f64_t *r=NULL,*p=NULL;
-  lsx_rate_f64_checkpoint *checkpoint=NULL;
-  lsx_rate_f64_config cfg={88200,352800,180.,95.,50};
-  size_t n,m,used=0,made=0,pr=0,po=0,dirty=0;
-  assert(argc==3 && ref && edge && plain && in && out);
+  enum {N=10000};
+  double *ref=calloc(N,sizeof(*ref)),*edge=calloc(N,sizeof(*edge));
+  lsx_rate_pair *in=calloc(N,sizeof(*in));
+  size_t n,m,dirty=0;
+  assert(argc==3 && ref && edge && in);
   n=read_words(argv[1],ref,N);m=read_words(argv[2],edge,N);assert(n==m);
   for(size_t i=0;i<n;++i){in[i].reference=ref[i];in[i].continued=edge[i];if(memcmp(ref+i,edge+i,sizeof(double)))++dirty;}
   assert(dirty);
-  assert(lsx_rate_f64_create_paced(&cfg,&r)==SOX_DSD_OK);
-  assert(lsx_rate_f64_create_pair(&cfg,1,&p)==SOX_DSD_OK);
-  while(used<n) {
-    size_t take=n-used, capacity=CAP-made;
-    sox_dsd_status_t st=lsx_rate_f64_process(r,ref+used,&take,plain+made,&capacity);
-    assert(st==SOX_DSD_NEED_INPUT || st==SOX_DSD_NEED_OUTPUT);assert(take||capacity);used+=take;made+=capacity;
+  /* Conservative original short source support (43 frames), and actual
+   * -V4 filter lengths, not an empirical expansion of the owner bound. */
+  for(unsigned exact=0;exact<=1;++exact){
+    lsx_rate_pair *a=run(in,n,88200,352800,43*4+1945,exact);
+    lsx_rate_pair *b=run(a,n*4,352800,11289600,(43*4+1945)*32+2009*8+273,exact);
+    free(a);free(b);
   }
-  while(made<n*4){size_t cap=CAP-made;sox_dsd_status_t st=lsx_rate_f64_finish(r,n*4,plain+made,&cap);assert(st==SOX_DSD_DONE || st==SOX_DSD_NEED_OUTPUT);assert(cap);made+=cap;}
-  /* Save before consumption, exercise a mixed-size partial call and restore. */
-  assert(lsx_rate_f64_save(p,&checkpoint));
-  {size_t a=n,b=17;assert(lsx_rate_f64_process_pair(p,in,&a,out,&b)>=0);assert(a||b);}
-  assert(lsx_rate_f64_restore_ready(p,checkpoint));lsx_rate_f64_restore(p,checkpoint);
-  while(pr<n){size_t a=n-pr,b=CAP-po;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in+pr,&a,out+po,&b);assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a||b);pr+=a;po+=b;}
-  while(po<n*4){size_t b=CAP-po;sox_dsd_status_t st=lsx_rate_f64_finish_pair(p,n*4,out+po,&b);assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);assert(b);po+=b;}
-  assert(po==made);
-  dirty=0;
-  for(size_t i=0;i<po;++i){
-    assert(!memcmp(&out[i].reference,plain+i,sizeof(double)));
-    /* Whole-support conservative bound from original source extent (43) and
-     * actual 1945 taps at 4x.  No changed word may escape it. */
-    if(memcmp(&out[i].reference,&out[i].continued,sizeof(double))){
-      assert(i<43*4+1945 || i>=po-(43*4+1945));++dirty;
-    }
-  }
-  assert(dirty);printf("PASS paired reference words %zu, corrected words %zu\n",po,dirty);
-  lsx_rate_f64_checkpoint_destroy(checkpoint);lsx_rate_f64_destroy(r);lsx_rate_f64_destroy(p);
-  free(ref);free(edge);free(plain);free(in);free(out);return 0;
+  free(ref);free(edge);free(in);return 0;
 }
