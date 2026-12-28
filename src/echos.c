@@ -383,3 +383,12 @@ const sox_effect_handler_t *lsx_echos_effect_fn(void)
 
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): the feed-forward cascade reads input
+ * words up to sumsamples earlier. */
+int lsx_echos_lane_reach(sox_effect_t const * effp, double * behind)
+{
+  if (strcmp(effp->handler.name, "echos")) return 0;
+  *behind = (double)((priv_t const *)effp->priv)->sumsamples;
+  return 1;
+}

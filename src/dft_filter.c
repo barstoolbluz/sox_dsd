@@ -138,3 +138,15 @@ sox_effect_handler_t const * lsx_dft_filter_effect_fn(void)
   };
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): output n reads inputs
+ * [n - (num_taps - 1 - post_peak), n + post_peak]. Zero if not a dft_filter. */
+int lsx_dft_filter_reach(sox_effect_t const * effp, double * ahead, double * behind)
+{
+  priv_t const * p = (priv_t const *) effp->priv;
+  if (effp->handler.flow != flow_dft_filter || !p->filter_ptr ||
+      !p->filter_ptr->num_taps) return 0;
+  *ahead = (double)p->filter_ptr->post_peak;
+  *behind = (double)(p->filter_ptr->num_taps - 1 - p->filter_ptr->post_peak);
+  return 1;
+}

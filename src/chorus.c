@@ -668,3 +668,16 @@ const sox_effect_handler_t *lsx_chorus_effect_fn(void)
 
         return &sox_chorus_effect;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): an output word reads input words up to
+ * the longest delay line earlier. */
+int lsx_chorus_lane_reach(sox_effect_t const * effp, double * behind)
+{
+  chorus_priv_t const * c = (chorus_priv_t const *)effp->priv;
+  sox_uint32_t i, n = 0;
+  if (strcmp(effp->handler.name, "chorus")) return 0;
+  for (i = 0; i < c->stage_count; ++i)
+    if (c->stage[i].delay_line_length > n) n = c->stage[i].delay_line_length;
+  *behind = (double)n;
+  return 1;
+}

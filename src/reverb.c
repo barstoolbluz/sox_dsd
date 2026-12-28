@@ -284,3 +284,35 @@ sox_effect_handler_t const *lsx_reverb_effect_fn(void)
   };
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): settle length in frames, after start.
+ * Each comb's loop gain is at most feedback per pass (its damping filter has
+ * unit DC gain), so the longest comb decays slowest; the allpasses (gain .5)
+ * follow in series; the pre-delay delays the response. */
+int lsx_reverb_settle(sox_effect_t const * effp, double * behind)
+{
+  priv_t const * p = (priv_t const *)effp->priv;
+  double s = 0;
+  size_t i, k;
+  if (strcmp(effp->handler.name, "reverb")) return 0;
+  for (i = 0; i < p->ichannels; ++i) {
+    reverb_t const * r = &p->chan[i].reverb;
+    double fb = fabs((double)r->feedback), lmax = 0, t = 0;
+    if (!(fb < 1.)) return 0;
+    double ap = 0;
+    size_t j;
+    for (j = 0; j < 2; ++j) {
+      double a = 0;
+      for (k = 0; k < array_length(comb_lengths); ++k)
+        lmax = max(lmax, (double)r->chan[j].comb[k].size);
+      for (k = 0; k < array_length(allpass_lengths); ++k)
+        a += 64. * (double)r->chan[j].allpass[k].size;
+      ap = max(ap, a);
+    }
+    t = (fb > 0 ? lmax * ceil(64. * M_LN2 / -log(fb)) : lmax) + ap;
+    t += (double)lsx_fifo_occupancy((fifo_t *)&r->input_fifo) + 3.;
+    s = max(s, t);
+  }
+  *behind = s;
+  return 1;
+}

@@ -297,3 +297,37 @@ sox_effect_handler_t const * lsx_compand_effect_fn(void)
 
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c). The reference instance needs its own
+ * per-channel envelope array: start converts it in place and flow updates
+ * it. Clone before either start; release the clone after stop. */
+void lsx_compand_lane_clone(sox_effect_t * effp)
+{
+  priv_t * l = (priv_t *) effp->priv;
+  l->channels = lsx_memdup(l->channels, l->expectedChannels * sizeof(*l->channels));
+}
+
+void lsx_compand_lane_release(sox_effect_t * effp)
+{
+  priv_t * l = (priv_t *) effp->priv;
+  free(l->channels);
+  l->channels = NULL;
+}
+
+/* Settle length in frames, after start: an envelope difference contracts by
+ * at least max(1 - attack, 1 - decay) per frame; the output reads its input
+ * delay_buf_size / channels frames later. Zero if not compand or no decay. */
+int lsx_compand_settle(sox_effect_t const * effp, double * behind)
+{
+  priv_t const * l = (priv_t const *) effp->priv;
+  double q = 0;
+  unsigned i, j;
+  if (strcmp(effp->handler.name, "compand") || !effp->out_signal.channels) return 0;
+  for (i = 0; i < l->expectedChannels; ++i)
+    for (j = 0; j < 2; ++j)
+      q = max(q, 1. - l->channels[i].attack_times[j]);
+  if (!(q < 1.)) return 0;
+  *behind = (q > 0 ? ceil(64. * M_LN2 / -log(q)) : 1.) + 3. +
+      (double)(l->delay_buf_size > 0 ? l->delay_buf_size : 0) / effp->out_signal.channels;
+  return 1;
+}

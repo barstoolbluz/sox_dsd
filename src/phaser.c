@@ -305,3 +305,15 @@ sox_effect_handler_t const * lsx_phaser_effect_fn(void)
 
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): settle length after start. The output
+ * is fed back through the delay line with gain regen: a change decays by
+ * |regen| per delay length. Zero if |regen| >= 1 (no decay). */
+int lsx_phaser_settle(sox_effect_t const * effp, double * behind)
+{
+  priv_t const * p = (priv_t const *) effp->priv;
+  double r = fabs(p->regen), n = (double)p->delay_buf_len;
+  if (strcmp(effp->handler.name, "phaser") || !(r < 1.)) return 0;
+  *behind = (r > 0 ? n * ceil(64. * M_LN2 / -log(r)) : 0.) + n + 3.;
+  return 1;
+}

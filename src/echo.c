@@ -361,3 +361,12 @@ const sox_effect_handler_t *lsx_echo_effect_fn(void)
 
   return &handler;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): an output word reads input words up to
+ * maxsamples earlier (feed-forward delays). */
+int lsx_echo_lane_reach(sox_effect_t const * effp, double * behind)
+{
+  if (strcmp(effp->handler.name, "echo")) return 0;
+  *behind = (double)((priv_t const *)effp->priv)->maxsamples;
+  return 1;
+}

@@ -33,6 +33,11 @@ typedef struct {
   FILE          * tmp_file;
   uint64_t      charged;
   sox_bool      spool_failed;
+  /* DSD zero-spill lane (dsd_lane.c): the instance carries N continued then
+   * N reference channels; scan-derived gains come from the reference
+   * channels (the pre-edge-fix signal), and continued channel c uses
+   * reference channel c's gain. 0 outside a lane. */
+  unsigned      lane_n;
 } priv_t;
 
 static int create_gain(sox_effect_t * effp, int argc, char * * argv)
@@ -133,6 +138,15 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
         p->max = max(p->max, *ibuf);
         p->min = min(p->min, *ibuf);
       }
+    else if (p->lane_n && effp->flows == 1) {
+      /* one instance over 2N interleaved lane channels: reference words only */
+      const size_t width = 2 * (size_t)p->lane_n;
+      for (len = 0; len < *isamp; ++len)
+        if (len % width >= p->lane_n) {
+          p->max = max(p->max, ibuf[len]);
+          p->min = min(p->min, ibuf[len]);
+        }
+    }
     else for (len = *isamp; len; --len, ++ibuf) {
       p->max = max(p->max, *ibuf);
       p->min = min(p->min, *ibuf);
@@ -165,14 +179,17 @@ static void start_drain(sox_effect_t * effp)
   priv_t * p = (priv_t *)effp->priv;
   double max = SOX_SAMPLE_MAX, max_peak = 0, max_rms = 0;
   size_t i;
+  /* Per-channel modes in a lane: compute over the reference flows only. */
+  const size_t first = p->lane_n && effp->flows > 1 ? p->lane_n : 0;
 
   if (p->do_balance || p->do_balance_no_clip) {
-    for (i = 0; i < effp->flows; ++i) {
+    for (i = 0; i < effp->flows; ++i)
+      rewind(((priv_t *)(effp - effp->flow + i)->priv)->tmp_file);
+    for (i = first; i < effp->flows; ++i) {
       priv_t * q = (priv_t *)(effp - effp->flow + i)->priv;
       max_rms = max(max_rms, sqrt(q->rms / q->num_samples));
-      rewind(q->tmp_file);
     }
-    for (i = 0; i < effp->flows; ++i) {
+    for (i = first; i < effp->flows; ++i) {
       priv_t * q = (priv_t *)(effp - effp->flow + i)->priv;
       double this_rms = sqrt(q->rms / q->num_samples);
       double this_peak = max(q->max / max, q->min / (double)SOX_SAMPLE_MIN);
@@ -181,19 +198,20 @@ static void start_drain(sox_effect_t * effp)
       q->mult *= p->fixed_gain;
     }
     if (p->do_normalize || (p->do_balance_no_clip && max_peak > 1))
-      for (i = 0; i < effp->flows; ++i) {
+      for (i = first; i < effp->flows; ++i) {
         priv_t * q = (priv_t *)(effp - effp->flow + i)->priv;
         q->mult /= max_peak;
       }
   } else if (p->do_equalize && !p->do_normalize) {
-    for (i = 0; i < effp->flows; ++i) {
+    for (i = 0; i < effp->flows; ++i)
+      rewind(((priv_t *)(effp - effp->flow + i)->priv)->tmp_file);
+    for (i = first; i < effp->flows; ++i) {
       priv_t * q = (priv_t *)(effp - effp->flow + i)->priv;
       double this_peak = max(q->max / max, q->min / (double)SOX_SAMPLE_MIN);
       max_peak = max(max_peak, this_peak);
       q->mult = p->fixed_gain / this_peak;
-      rewind(q->tmp_file);
     }
-    for (i = 0; i < effp->flows; ++i) {
+    for (i = first; i < effp->flows; ++i) {
       priv_t * q = (priv_t *)(effp - effp->flow + i)->priv;
       q->mult *= max_peak;
     }
@@ -207,6 +225,9 @@ static void start_drain(sox_effect_t * effp)
     p->mult *= p->fixed_gain;
     rewind(p->tmp_file);
   }
+  for (i = 0; i < first; ++i) /* continued flow c: reference flow c's gain */
+    ((priv_t *)(effp - effp->flow + i)->priv)->mult =
+        ((priv_t *)(effp - effp->flow + i + first)->priv)->mult;
 }
 
 static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
@@ -320,4 +341,9 @@ sox_effect_handler_t const * lsx_norm_effect_fn(void)
   handler.extra_usage = extra_usage;
   handler.getopts = norm_getopts;
   return &handler;
+}
+
+void lsx_gain_enable_lane(sox_effect_t * effp, unsigned n)
+{
+  ((priv_t *)effp->priv)->lane_n = n;
 }

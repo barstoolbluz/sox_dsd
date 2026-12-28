@@ -1671,3 +1671,12 @@ int lsx_dither_explicit_one_bit(sox_effect_t const *effect)
       !strcmp(effect->handler.name,"dither") &&
       ((priv_t const *)effect->priv)->precision == 1;
 }
+
+/* DSD zero-spill lane (dsd_lane.c): without noise shaping each output word
+ * depends on its input word, the instance's random sequence and a bounded
+ * history only. Noise shaping feeds quantization errors back without a
+ * decay bound. */
+int lsx_dither_lane_local(sox_effect_t const * effp)
+{
+  return !((priv_t const *)effp->priv)->filter_name;
+}
