@@ -101,7 +101,8 @@ static void core(const lsx_rate_pair *in,size_t n,unsigned exact,unsigned peak)
   assert(profile&&x.v&&y.v&&ref);
   for(size_t i=0;i<n;++i)ref[i]=in[i].reference;
   assert(lsx_pcmdsd_create_profile_pair(88200,profile,1.,0,0,0,exact,NULL,&p)==SOX_DSD_OK);
-  assert(lsx_pcmdsd_create_profile_pair(88200,profile,1.,0,0,0,exact,NULL,&r)==SOX_DSD_OK);
+  assert((exact?lsx_pcmdsd_create_profile_paced(88200,profile,1.,0,0,0,&r):
+      lsx_pcmdsd_create_profile_pair(88200,profile,1.,0,0,0,exact,NULL,&r))==SOX_DSD_OK);
   lsx_rate_pair *same=calloc(n,sizeof(*same));assert(same);
   for(size_t i=0;i<n;++i)same[i].reference=same[i].continued=ref[i];
   lsx_pcmdsd_set_clip(p,1);lsx_pcmdsd_set_clip(r,1);
@@ -111,7 +112,8 @@ static void core(const lsx_rate_pair *in,size_t n,unsigned exact,unsigned peak)
   for(unsigned j=0;j<2;++j){
     lsx_pcmdsd *c=j?p:r;const lsx_rate_pair *v=j?in:same;size_t used=0;
     while(used<n){
-      size_t take=n-used,got=512;sox_dsd_status_t st=lsx_pcmdsd_process_pair(c,v+used,&take,output,&got);
+      size_t take=n-used,got=512;sox_dsd_status_t st=(!j&&exact)?lsx_pcmdsd_process(c,ref+used,&take,output,&got):
+          lsx_pcmdsd_process_pair(c,v+used,&take,output,&got);
       assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(take||got);used+=take;
     }
     for(;;){

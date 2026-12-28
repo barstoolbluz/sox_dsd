@@ -128,6 +128,11 @@ int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *p)
 {return lsx_pcmdsd_profile_selectable(p) &&
     (p->native_hz==2822400u || p->native_hz==5644800u || p->sdm256_r5 || p->sdm1024 || p->sdm512_r15);}
 
+typedef struct {
+  lsx_rate_pair working[PCMDSD_BATCH],filtered[PCMDSD_BATCH],native[PCMDSD_NATIVE_BATCH];
+  double reference_ring[];
+} pcmdsd_edge_pair;
+
 struct lsx_pcmdsd {
   const lsx_pcmdsd_profile *profile;
   uint32_t input_hz;
@@ -136,6 +141,7 @@ struct lsx_pcmdsd {
   unsigned guarded, finishing, done, source_done;
   lsx_rate_f64_t *source, *interpolator;
   double *ring;
+  pcmdsd_edge_pair *edge_pair;
   size_t head;
   uint64_t fir_received, fir_produced, working_limit, native_limit;
   double working[PCMDSD_BATCH], filtered[PCMDSD_BATCH];
@@ -263,7 +269,11 @@ static sox_dsd_status_t fail_stream(lsx_pcmdsd *p, lsx_pcmdsd_failure why,
   return p->error;
 }
 
-enum { PCMDSD_UNPACED, PCMDSD_PACED, PCMDSD_LEGACY_EFFECT };
+enum { PCMDSD_UNPACED, PCMDSD_PACED, PCMDSD_LEGACY_EFFECT,
+  PCMDSD_PAIR_PACED, PCMDSD_PAIR_LEGACY };
+
+static size_t edge_pair_bytes(const lsx_pcmdsd *p)
+{return p->edge_pair?sizeof(*p->edge_pair)+2*p->profile->taps*sizeof(double):0;}
 
 static sox_dsd_status_t create_selected(uint32_t source_hz,
     uint32_t native_hz, double scale, unsigned channel,
@@ -275,6 +285,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   lsx_rate_f64_config cfg;
   sox_dsd_status_t rc;
   unsigned i;
+  const unsigned paired=paced==PCMDSD_PAIR_PACED || paced==PCMDSD_PAIR_LEGACY;
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out=NULL;
   if (!source_hz || (scale!=.5 && scale!=1.)) return SOX_DSD_BAD_ARGUMENT;
@@ -294,7 +305,8 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   }
   if (bounds) for (i=0;i<8;++i)
     if (!isfinite(bounds[i]) || bounds[i]<=0) return SOX_DSD_BAD_ARGUMENT;
-  if (donor && (!paced || donor->profile!=profile || donor->input_hz!=source_hz ||
+  if (paired && !profile->sdm256_r5) return SOX_DSD_UNSUPPORTED;
+  if (donor && (!paced || (!!donor->edge_pair!=paired) || donor->profile!=profile || donor->input_hz!=source_hz ||
       donor->scale!=scale)) return SOX_DSD_BAD_ARGUMENT;
   p=lsx_dsd_calloc(1,sizeof(*p));
   if (!p) return SOX_DSD_NUMERIC_ERROR;
@@ -314,16 +326,22 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
       fmin(profile->pass_hz,.475*fmin(source_hz,profile->working_hz));
   p->ring=lsx_dsd_calloc(2*profile->taps,sizeof(*p->ring));
   if (!p->ring) {lsx_pcmdsd_destroy(p);return SOX_DSD_NUMERIC_ERROR;}
+  if (paired) {
+    p->edge_pair=lsx_dsd_calloc(1,sizeof(*p->edge_pair)+2*profile->taps*sizeof(double));
+    if (!p->edge_pair) {lsx_pcmdsd_destroy(p);return SOX_DSD_NUMERIC_ERROR;}
+  }
   cfg.input_hz=source_hz;
   cfg.output_hz=profile->working_hz;
   cfg.rejection_db=180.;cfg.bandwidth_0db_pct=95.;cfg.phase_percent=50;
   rc=donor?lsx_rate_f64_clone_pristine(donor->source,&p->source):
+      paired?lsx_rate_f64_create_pair(&cfg,paced==PCMDSD_PAIR_PACED,&p->source):
       paced==PCMDSD_LEGACY_EFFECT?lsx_rate_f64_create_legacy_effect(&cfg,&p->source):
       paced?lsx_rate_f64_create_paced(&cfg,&p->source):
       lsx_rate_f64_create(&cfg,&p->source);
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   cfg.input_hz=profile->working_hz;cfg.output_hz=native_hz;
   rc=donor?lsx_rate_f64_clone_pristine(donor->interpolator,&p->interpolator):
+      paired?lsx_rate_f64_create_pair(&cfg,paced==PCMDSD_PAIR_PACED,&p->interpolator):
       paced==PCMDSD_LEGACY_EFFECT?lsx_rate_f64_create_legacy_effect(&cfg,&p->interpolator):
       paced?lsx_rate_f64_create_paced(&cfg,&p->interpolator):
       lsx_rate_f64_create(&cfg,&p->interpolator);
@@ -443,6 +461,15 @@ sox_dsd_status_t lsx_pcmdsd_create_profile_paced_sibling(uint32_t source_hz,
     unsigned channels,unsigned workers,const lsx_pcmdsd *donor,lsx_pcmdsd **out)
 {
   return create_profile(source_hz,profile,scale,channel,channels,workers,PCMDSD_PACED,donor,out);
+}
+
+sox_dsd_status_t lsx_pcmdsd_create_profile_pair(uint32_t source_hz,
+    const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
+    unsigned channels,unsigned workers,unsigned exact,const lsx_pcmdsd *donor,lsx_pcmdsd **out)
+{
+  if (exact>1) return SOX_DSD_BAD_ARGUMENT;
+  return create_profile(source_hz,profile,scale,channel,channels,workers,
+      exact?PCMDSD_PAIR_PACED:PCMDSD_PAIR_LEGACY,donor,out);
 }
 
 sox_dsd_status_t lsx_pcmdsd_create(uint32_t source_hz, uint32_t native_hz,
@@ -708,6 +735,20 @@ static int feed_fir(lsx_pcmdsd *p, double x, double *out)
   return 1;
 }
 
+/* Both histories use the original FIR reduction and the same index.
+ * An unchanged window therefore produces the exact reference word. */
+static int feed_fir_pair(lsx_pcmdsd *p,lsx_rate_pair x)
+{
+  size_t L=p->profile->taps,head=p->head;
+  double *ring=p->edge_pair->reference_ring;
+  lsx_rate_pair *out=&p->edge_pair->filtered[p->filtered_n];
+  ring[head]=ring[head+L]=x.reference;
+  if (!feed_fir(p,x.continued,&out->continued)) return 0;
+  out->reference=lsx_dsd_fir_scalar(p->profile->prefilter,L,ring+head+1,0);
+  p->filtered[p->filtered_n]=out->continued;
+  return 1;
+}
+
 /* At EOF use ceil(N*R/Fsrc) for the finite working sequence. The native
  * count remains round_half_up(N*Fnative/Fsrc), never this rounded length. */
 static int ceil_working(lsx_pcmdsd *p, uint64_t *out)
@@ -771,11 +812,14 @@ static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t 
   p->native_received+=n;return SOX_DSD_OK;
 }
 
-static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
+static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
     sox_sample_t *output,size_t *output_n,int finish,double *raw_native,uint8_t *packed)
 {
   size_t available=*input_n, capacity=*output_n,used=0,produced=0;
   double native[PCMDSD_NATIVE_BATCH];
+  pcmdsd_edge_pair *edge=p->edge_pair;
+  const double *single=input;
+  const lsx_rate_pair *paired=input;
   int r15=p->profile->sdm512_r15;
   int predictive=(p->sdm12 || p->sdm7 || r15) && !p->peak_only;
   *input_n=*output_n=0;
@@ -823,16 +867,20 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
         min(capacity-produced,(size_t)PCMDSD_NATIVE_BATCH)),allowed-generated);
     if (got) {
       if (finish && p->source_done && p->fir_produced==p->working_limit && !take) {
-        rc=lsx_rate_f64_finish(p->interpolator,allowed,native,&got);
+        rc=edge?lsx_rate_f64_finish_pair(p->interpolator,allowed,edge->native,&got):
+            lsx_rate_f64_finish(p->interpolator,allowed,native,&got);
         if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) goto stream_error;
       } else {
-        rc=lsx_rate_f64_process(p->interpolator,p->filtered+p->filtered_pos,
+        rc=edge?lsx_rate_f64_process_pair(p->interpolator,edge->filtered+p->filtered_pos,&take,edge->native,&got):
+            lsx_rate_f64_process(p->interpolator,p->filtered+p->filtered_pos,
             &take,native,&got);
         if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) goto stream_error;
         p->filtered_pos+=take;
       }
       if (got) {
         size_t j;
+        if (edge) for (j=0;j<got;++j)
+          native[j]=p->peak_only?edge->native[j].reference:edge->native[j].continued;
         observe(p,LSX_PCMDSD_STAGE_NATIVE,native,got);
         for (j=0;j<got;++j) native[j]*=p->scale*p->gain;
         observe(p,LSX_PCMDSD_STAGE_SCALED,native,got);
@@ -865,13 +913,16 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
     if (p->filtered_pos==p->filtered_n) {
       p->filtered_pos=p->filtered_n=0;
       while (p->working_pos<p->working_n && p->filtered_n<PCMDSD_BATCH) {
-        double x=p->working[p->working_pos++];
-        if (!isfinite(x)) {fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,x,UINT_MAX);goto failed;}
-        if (feed_fir(p,x,&p->filtered[p->filtered_n])) ++p->filtered_n;
+        size_t index=p->working_pos++;
+        double x=p->working[index];
+        if (!isfinite(x) || (edge && !isfinite(edge->working[index].reference))) {
+          fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,x,UINT_MAX);goto failed;
+        }
+        if (edge?feed_fir_pair(p,edge->working[index]):feed_fir(p,x,&p->filtered[p->filtered_n])) ++p->filtered_n;
       }
       if (finish && p->source_done && p->working_pos==p->working_n)
         while (p->fir_produced<p->working_limit && p->filtered_n<PCMDSD_BATCH)
-          if (feed_fir(p,0.,&p->filtered[p->filtered_n])) ++p->filtered_n;
+          if (edge?feed_fir_pair(p,(lsx_rate_pair){0.,0.}):feed_fir(p,0.,&p->filtered[p->filtered_n])) ++p->filtered_n;
       if (p->filtered_n) {
         observe(p,LSX_PCMDSD_STAGE_PREFILTER,p->filtered,p->filtered_n);
         continue;
@@ -881,22 +932,33 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const double *input,size_t *input_n,
       p->working_pos=p->working_n=0;
       got=PCMDSD_BATCH;
       if (finish) {
-        rc=lsx_rate_f64_finish(p->source,p->working_limit,p->working,&got);
+        rc=edge?lsx_rate_f64_finish_pair(p->source,p->working_limit,edge->working,&got):
+            lsx_rate_f64_finish(p->source,p->working_limit,p->working,&got);
         if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) goto stream_error;
         if (rc==SOX_DSD_DONE) p->source_done=1;
       } else {
         size_t j;
         take=min(available-used,(size_t)PCMDSD_BATCH);
         if (take>UINT64_MAX-p->report.input_frames) goto stream_error;
-        for (j=0;j<take;++j) if (!isfinite(input[used+j])) {
-          fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,input[used+j],UINT_MAX);goto failed;
+        for (j=0;j<take;++j) {
+          double v=edge?paired[used+j].continued:single[used+j];
+          if (!isfinite(v) || (edge && !isfinite(paired[used+j].reference))) {
+            fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,v,UINT_MAX);goto failed;
+          }
         }
-        rc=lsx_rate_f64_process(p->source,input?input+used:NULL,&take,p->working,&got);
+        rc=edge?lsx_rate_f64_process_pair(p->source,paired?paired+used:NULL,&take,edge->working,&got):
+            lsx_rate_f64_process(p->source,single?single+used:NULL,&take,p->working,&got);
         if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) goto stream_error;
-        observe(p,LSX_PCMDSD_STAGE_SOURCE,input?input+used:NULL,take);
+        if (edge) {
+          if (p->observer) {
+            for (j=0;j<take;++j) p->working[j]=paired[used+j].continued;
+            observe(p,LSX_PCMDSD_STAGE_SOURCE,p->working,take);
+          }
+        } else observe(p,LSX_PCMDSD_STAGE_SOURCE,single?single+used:NULL,take);
         used+=take;
         p->report.input_frames+=take;
       }
+      if (edge) for (size_t j=0;j<got;++j) p->working[j]=edge->working[j].continued;
       p->working_n=got;
       observe(p,LSX_PCMDSD_STAGE_R,p->working,got);
       if (got || p->source_done || (!finish && used<available)) continue;
@@ -919,8 +981,14 @@ failed:
 sox_dsd_status_t lsx_pcmdsd_process(lsx_pcmdsd *p,const double *in,size_t *ni,
     sox_sample_t *out,size_t *no)
 {
-  if (!p) return SOX_DSD_BAD_ARGUMENT;
+  if (!p || p->edge_pair) return SOX_DSD_BAD_ARGUMENT;
   if (!ni || !no) return p->error=SOX_DSD_BAD_ARGUMENT;
+  return pump(p,in,ni,out,no,0,NULL,NULL);
+}
+sox_dsd_status_t lsx_pcmdsd_process_pair(lsx_pcmdsd *p,const lsx_rate_pair *in,
+    size_t *ni,sox_sample_t *out,size_t *no)
+{
+  if (!p || !p->edge_pair || !ni || !no) return SOX_DSD_BAD_ARGUMENT;
   return pump(p,in,ni,out,no,0,NULL,NULL);
 }
 sox_dsd_status_t lsx_pcmdsd_finish(lsx_pcmdsd *p,sox_sample_t *out,size_t *no)
@@ -941,7 +1009,16 @@ int lsx_pcmdsd_packed_supported(const lsx_pcmdsd *p)
 sox_dsd_status_t lsx_pcmdsd_pump_packed(lsx_pcmdsd *p,const double *in,
     size_t *ni,uint8_t *out,size_t *no,int finish)
 {
-  if (!lsx_pcmdsd_packed_supported(p) || !ni || !no || !out || *no>PCMDSD_NATIVE_BATCH)
+  if (!lsx_pcmdsd_packed_supported(p) || p->edge_pair || !ni || !no || !out || *no>PCMDSD_NATIVE_BATCH)
+    return SOX_DSD_BAD_ARGUMENT;
+  memset(out,0,(*no+7)/8);
+  return pump(p,in,ni,NULL,no,finish,NULL,out);
+}
+
+sox_dsd_status_t lsx_pcmdsd_pump_packed_pair(lsx_pcmdsd *p,const lsx_rate_pair *in,
+    size_t *ni,uint8_t *out,size_t *no,int finish)
+{
+  if (!lsx_pcmdsd_packed_supported(p) || !p->edge_pair || !ni || !no || !out || *no>PCMDSD_NATIVE_BATCH)
     return SOX_DSD_BAD_ARGUMENT;
   memset(out,0,(*no+7)/8);
   return pump(p,in,ni,NULL,no,finish,NULL,out);
@@ -1094,7 +1171,7 @@ size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *b)
 {
   size_t n,a,c;
   if (!b) return 0;
-  n=sizeof(*b)+2*b->owner->profile->taps*sizeof(double);
+  n=sizeof(*b)+2*b->owner->profile->taps*sizeof(double)+edge_pair_bytes(b->owner);
   a=lsx_rate_f64_checkpoint_bytes(b->source);c=lsx_rate_f64_checkpoint_bytes(b->interpolator);
   return a>SIZE_MAX-n || c>SIZE_MAX-n-a ? SIZE_MAX : n+a+c;
 }
@@ -1112,7 +1189,7 @@ int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
   if (!out || !lsx_pcmdsd_fast_batch_supported(p)) return 0;
   b=*out;
   if ((b && b->owner!=p) || (previous && (previous==b || previous->owner!=p || !previous->valid))) return 0;
-  ring_bytes=2*p->profile->taps*sizeof(double);n=sizeof(*b)+ring_bytes;
+  ring_bytes=2*p->profile->taps*sizeof(double);n=sizeof(*b)+ring_bytes+edge_pair_bytes(p);
   a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,previous?previous->source:NULL);
   c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,previous?previous->interpolator:NULL);
   if (n>byte_limit || a>byte_limit-n || c>byte_limit-n-a) return 0;
@@ -1123,7 +1200,9 @@ int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
   b->valid=0;
   if (!lsx_rate_f64_save_after(p->source,&b->source,previous?previous->source:NULL) ||
       !lsx_rate_f64_save_after(p->interpolator,&b->interpolator,previous?previous->interpolator:NULL)) return 0;
-  b->saved=*p;memcpy(b->ring,p->ring,ring_bytes);b->valid=1;
+  b->saved=*p;memcpy(b->ring,p->ring,ring_bytes);
+  if (p->edge_pair) memcpy((char *)b->ring+ring_bytes,p->edge_pair,edge_pair_bytes(p));
+  b->valid=1;
   return 1;
 }
 int lsx_pcmdsd_fast_restore(lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint *b)
@@ -1133,6 +1212,7 @@ int lsx_pcmdsd_fast_restore(lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint *b)
       !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
   *p=b->saved;
   memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
+  if (p->edge_pair) memcpy(p->edge_pair,b->ring+2*p->profile->taps,edge_pair_bytes(p));
   lsx_rate_f64_restore(p->source,b->source);
   lsx_rate_f64_restore(p->interpolator,b->interpolator);b->valid=0;return 1;
 }
@@ -1279,7 +1359,7 @@ void lsx_pcmdsd_destroy(lsx_pcmdsd *p)
   lsx_rate_f64_destroy(p->interpolator);
   lsx_sdm12_stream_destroy(p->sdm12);
   lsx_sdm7_stream_destroy(p->sdm7);
-  lsx_dsd_free(p->ring);lsx_dsd_free(p);
+  lsx_dsd_free(p->edge_pair);lsx_dsd_free(p->ring);lsx_dsd_free(p);
 }
 
 /* A 24-hour source duration bounds the non-exact legacy SRC clock's
