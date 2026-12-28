@@ -33,6 +33,7 @@
 
 #include "sox_i.h"
 #include "dsd_compat_math/legacy-trig.h"
+#include "coremath/phase/phase-math.h"
 
 /* Concurrent Control with "Readers" and "Writers", P.J. Courtois et al, 1971:*/
 
@@ -536,7 +537,11 @@ static double safe_log(double x)
 {
   assert(x >= 0);
   if (x)
+#if PCM_F64_NATIVE_ENABLED
+    return dsd_phase_log(x);
+#else
     return log(x);
+#endif
   lsx_debug("log(0)");
   return -26;
 }
@@ -589,15 +594,20 @@ void lsx_fir_to_phase(double * * h, int * len, size_t * post_len, double phase)
     work[i + 1] = phase1 * i / work_len * pi_wraps[work_len >> 1] +
         (1 - phase1) * (work[i + 1] + pi_wraps[i >> 1]) - pi_wraps[i >> 1];
 
-  work[0] = exp(work[0]), work[1] = exp(work[1]);
-  for (i = 2; i < work_len; i += 2) {
-    double x = exp(work[i]);
 #if PCM_F64_NATIVE_ENABLED
+  work[0] = dsd_phase_exp(work[0]), work[1] = dsd_phase_exp(work[1]);
+#else
+  work[0] = exp(work[0]), work[1] = exp(work[1]);
+#endif
+  for (i = 2; i < work_len; i += 2) {
+#if PCM_F64_NATIVE_ENABLED
+    double x = dsd_phase_exp(work[i]);
     double sv, cv;
     dsd_compat_sincos(work[i + 1], &sv, &cv);
     work[i    ] = x * cv;
     work[i + 1] = x * sv;
 #else
+    double x = exp(work[i]);
     work[i    ] = x * cos(work[i + 1]);
     work[i + 1] = x * sin(work[i + 1]);
 #endif
