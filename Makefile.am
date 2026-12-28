@@ -759,6 +759,11 @@ EXTRA_DIST += docs/dsd/handoffs/P14.md docs/dsd/handoffs/P14_CHECKPOINT.md \
 
 
 # Legacy SDM policy: no external research fixtures or nonstandard Python modules.
+.PHONY: check-dsd-destinations
+check-dsd-destinations: all
+	python3 $(srcdir)/tests/dsd/test_destinations.py --sox $(abs_builddir)/src/sox$(EXEEXT)
+EXTRA_DIST += tests/dsd/test_destinations.py
+
 .PHONY: check-sdm-guard-policy
 check-sdm-guard-policy: all
 	python3 $(srcdir)/tests/dsd/test_legacy_sdm_guard_policy.py --sox $(abs_builddir)/src/sox$(EXEEXT)
