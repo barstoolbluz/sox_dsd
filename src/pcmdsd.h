@@ -116,8 +116,9 @@ sox_dsd_status_t lsx_pcmdsd_create_profile_paced_sibling(uint32_t source_hz,
     const lsx_pcmdsd_profile *profile,double scale,unsigned channel,
     unsigned channels,unsigned workers,const lsx_pcmdsd *donor,lsx_pcmdsd **out);
 
-/* Paired DSD256 finite pipeline. Both values share the exact count clock;
- * the reference supplies AUTO peak scanning and unchanged FFT words. */
+/* Paired finite pipeline, every profile. Both values share the count
+ * clock; the reference supplies AUTO peak scanning and the unchanged SRC
+ * words; the continued word differs only within literal filter reach. */
 sox_dsd_status_t lsx_pcmdsd_create_profile_pair(uint32_t source_hz,
     const lsx_pcmdsd_profile *,double,unsigned,unsigned,unsigned,unsigned,
     const lsx_pcmdsd *,lsx_pcmdsd **);
@@ -125,6 +126,10 @@ sox_dsd_status_t lsx_pcmdsd_process_pair(lsx_pcmdsd *,const lsx_rate_pair *,size
     sox_sample_t *,size_t *);
 sox_dsd_status_t lsx_pcmdsd_pump_packed_pair(lsx_pcmdsd *,const lsx_rate_pair *,size_t *,
     uint8_t *,size_t *,int);
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_pair(lsx_pcmdsd *,lsx_pcmdsd *,
+    const lsx_rate_pair *,const lsx_rate_pair *,size_t *,sox_sample_t *,sox_sample_t *,size_t *,int);
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_packed_pair(lsx_pcmdsd *,lsx_pcmdsd *,
+    const lsx_rate_pair *,const lsx_rate_pair *,size_t *,uint8_t *,size_t *,int);
 
 /* Report the actual speculative-worker shortfall once at route teardown. */
 void lsx_pcmdsd_warn_workers(const lsx_pcmdsd *);

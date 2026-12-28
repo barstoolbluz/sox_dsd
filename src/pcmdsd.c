@@ -307,7 +307,6 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   }
   if (bounds) for (i=0;i<8;++i)
     if (!isfinite(bounds[i]) || bounds[i]<=0) return SOX_DSD_BAD_ARGUMENT;
-  if (paired && !profile->sdm256_r5) return SOX_DSD_UNSUPPORTED;
   if (donor && (!paced || (!!donor->edge_pair!=paired) || donor->profile!=profile || donor->input_hz!=source_hz ||
       donor->scale!=scale)) return SOX_DSD_BAD_ARGUMENT;
   p=lsx_dsd_calloc(1,sizeof(*p));
@@ -1056,7 +1055,7 @@ __attribute__((target("avx2"))) static void r7_pair_peak(lsx_pcmdsd *l,lsx_pcmds
  * Only the shared-prefix kernel commits physical states. The coordinator never
  * publishes output from a failed call. Raw generation is bounded to one block. */
 static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
-    const double *il,const double *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish,uint8_t *packed)
+    const void *il,const void *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish,uint8_t *packed)
 {
   double a[LSX_SDM1024_BATCH],b[LSX_SDM1024_BATCH],x[2*LSX_SDM1024_BATCH];
   uint8_t scratch[2*((LSX_SDM1024_BATCH+7)/8)]={0};
@@ -1100,13 +1099,28 @@ static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
 sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
     const double *il,const double *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish)
 {
+  if (!l || !r || l->edge_pair || r->edge_pair) return SOX_DSD_BAD_ARGUMENT;
+  return pair_pump(l,r,il,ir,ni,ol,orr,no,finish,NULL);
+}
+/* The paired reference changes only the SRC/FIR input words; both lanes
+ * keep the shared-prefix stereo controller. */
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const lsx_rate_pair *il,const lsx_rate_pair *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish)
+{
+  if (!l || !r || !l->edge_pair || !r->edge_pair) return SOX_DSD_BAD_ARGUMENT;
   return pair_pump(l,r,il,ir,ni,ol,orr,no,finish,NULL);
 }
 
 sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_packed(lsx_pcmdsd *l,lsx_pcmdsd *r,
     const double *il,const double *ir,size_t *ni,uint8_t *bits,size_t *no,int finish)
 {
-  if (!bits || !ni || !no) return SOX_DSD_BAD_ARGUMENT;
+  if (!bits || !ni || !no || !l || !r || l->edge_pair || r->edge_pair) return SOX_DSD_BAD_ARGUMENT;
+  return pair_pump(l,r,il,ir,ni,NULL,NULL,no,finish,bits);
+}
+sox_dsd_status_t lsx_pcmdsd_sdm1024_pair_pump_packed_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const lsx_rate_pair *il,const lsx_rate_pair *ir,size_t *ni,uint8_t *bits,size_t *no,int finish)
+{
+  if (!bits || !ni || !no || !l || !r || !l->edge_pair || !r->edge_pair) return SOX_DSD_BAD_ARGUMENT;
   return pair_pump(l,r,il,ir,ni,NULL,NULL,no,finish,bits);
 }
 
@@ -1296,7 +1310,7 @@ int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *p)
 void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *p,int active)
 {if (p) lsx_sdm12_stream_pair_active(p->sdm12,active);}
 static size_t predictive_snapshot_fixed(const lsx_pcmdsd *p)
-{return sizeof(lsx_pcmdsd_predictive_checkpoint)+2*p->profile->taps*sizeof(double);}
+{return sizeof(lsx_pcmdsd_predictive_checkpoint)+2*p->profile->taps*sizeof(double)+edge_pair_bytes(p);}
 size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *b)
 {
   size_t n,a,c,k;
@@ -1331,7 +1345,9 @@ int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpo
       !lsx_rate_f64_save(p->interpolator,&b->interpolator) ||
       (p->sdm7 && !lsx_sdm7_stream_save(p->sdm7,&b->sdm7)) ||
       (p->sdm12 && !lsx_sdm12_stream_save(p->sdm12,&b->sdm12))) return 0;
-  b->saved=*p;memcpy(b->ring,p->ring,2*p->profile->taps*sizeof(double));b->valid=1;
+  b->saved=*p;memcpy(b->ring,p->ring,2*p->profile->taps*sizeof(double));
+  if (p->edge_pair) memcpy(b->ring+2*p->profile->taps,p->edge_pair,edge_pair_bytes(p));
+  b->valid=1;
   return 1;
 }
 int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint *b)
@@ -1340,6 +1356,7 @@ int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint
       !lsx_rate_f64_restore_ready(p->source,b->source) ||
       !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
   *p=b->saved;memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
+  if (p->edge_pair) memcpy(p->edge_pair,b->ring+2*p->profile->taps,edge_pair_bytes(p));
   lsx_rate_f64_restore(p->source,b->source);lsx_rate_f64_restore(p->interpolator,b->interpolator);
   if (p->sdm7) lsx_sdm7_stream_restore(p->sdm7,b->sdm7);
   if (p->sdm12) lsx_sdm12_stream_restore(p->sdm12,b->sdm12);

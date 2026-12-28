@@ -564,15 +564,20 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
       lsx_pcmdsd_serial_handoff(e->channel[c],e->channel[c?c-1:e->channels-1]);
     if (packed) {
       uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
-      status=edges?lsx_pcmdsd_pump_packed_pair(e->channel[c],edges,&n,out,&m,0):
-          pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],
-          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,out,&m,0):
+      status=pair?(edges?lsx_pcmdsd_sdm1024_pair_pump_packed_pair(e->channel[c],e->channel[c+1],
+          edges,edges+LSX_DSD_F64_ENCODE_INPUT,&n,out,&m,0):
+          lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],
+          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,out,&m,0)):
+          edges?lsx_pcmdsd_pump_packed_pair(e->channel[c],edges,&n,out,&m,0):
           lsx_pcmdsd_pump_packed(e->channel[c],in,&n,out,&m,0);
     } else {
-      status=edges?lsx_pcmdsd_process_pair(e->channel[c],edges,&n,e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m):
-          pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
-          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,
+      status=pair?(edges?lsx_pcmdsd_sdm1024_pair_pump_pair(e->channel[c],e->channel[c+1],
+          edges,edges+LSX_DSD_F64_ENCODE_INPUT,&n,
           e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0):
+          lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],
+          in,in+LSX_DSD_F64_ENCODE_INPUT,&n,
+          e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&m,0)):
+          edges?lsx_pcmdsd_process_pair(e->channel[c],edges,&n,e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m):
           lsx_pcmdsd_process(e->channel[c],in,&n,e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&m);
     }
     if (status!=SOX_DSD_NEED_INPUT && status!=SOX_DSD_NEED_OUTPUT)
@@ -942,12 +947,15 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
       lsx_pcmdsd_serial_handoff(e->channel[c],e->channel[c?c-1:e->channels-1]);
     if (packed) {
       uint8_t *out=(uint8_t *)e->bits+c*ENCODE_PACKED_STRIDE;
-      status=e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[c],NULL,&ni,out,&n,1):
-          pair?lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],NULL,NULL,&ni,out,&n,1):
+      status=pair?(e->edge_planar?lsx_pcmdsd_sdm1024_pair_pump_packed_pair(e->channel[c],e->channel[c+1],NULL,NULL,&ni,out,&n,1):
+          lsx_pcmdsd_sdm1024_pair_pump_packed(e->channel[c],e->channel[c+1],NULL,NULL,&ni,out,&n,1)):
+          e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[c],NULL,&ni,out,&n,1):
           lsx_pcmdsd_pump_packed(e->channel[c],NULL,&ni,out,&n,1);
     } else {
-      status=pair?lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
+      status=pair?(e->edge_planar?lsx_pcmdsd_sdm1024_pair_pump_pair(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
           e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&n,1):
+          lsx_pcmdsd_sdm1024_pair_pump(e->channel[c],e->channel[c+1],NULL,NULL,&ni,
+          e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,e->bits+(c+1)*LSX_DSD_F64_ENCODE_OUTPUT,&n,1)):
           lsx_pcmdsd_finish(e->channel[c],e->bits+c*LSX_DSD_F64_ENCODE_OUTPUT,&n);
     }
     if (status!=SOX_DSD_DONE && status!=SOX_DSD_NEED_OUTPUT)
