@@ -316,9 +316,16 @@ void lsx_dsd_plan_json(FILE *, lsx_dsd_plan_spec const *, lsx_dsd_plan const *);
 typedef struct {
   lsx_dsd_effect_options options; /* Must remain first for P05 parser. */
   sox_dsd_decoder_t *decoder;
+  unsigned paired_reference;
+  struct lsx_dsdpcm_reference *edge_reference;
   uint64_t graph_clips;
   double max_preclip;
 } lsx_dsdpcm_private;
+typedef struct {sox_sample_t reference,continued;} lsx_dsd_int32_pair;
+void lsx_dsdpcm_enable_reference(sox_effect_t *);
+const lsx_dsd_int32_pair *lsx_dsdpcm_reference_peek(sox_effect_t *,size_t);
+int lsx_dsdpcm_reference_consume(sox_effect_t *,size_t);
+int lsx_dsdpcm_reference_empty(sox_effect_t *);
 int lsx_dsdpcm_start(sox_effect_t *);
 int lsx_dsdpcm_flow(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
     size_t *, size_t *);

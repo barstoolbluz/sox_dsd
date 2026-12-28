@@ -4,12 +4,65 @@
 #include "sox_i.h"
 #include "dsd.h"
 #include "dsd_stats.h"
+#include "dsd_decode.h"
+#include "fifo.h"
 #include <inttypes.h>
 #include <math.h>
 #include <string.h>
 
 #define DSDPCM_BATCH 256
 
+/* Each decoder flow owns a checked FIFO. Only the immediately adjacent
+ * encoder flow reads it; the effects scheduler completes each stage's
+ * parallel team before invoking the next stage. Preserve int32 graph
+ * semantics and check the continued word at consumption. */
+struct lsx_dsdpcm_reference {
+  sox_dsd_decoder_t *decoder;
+  fifo_t fifo;
+  double pcm[DSDPCM_BATCH];
+};
+void lsx_dsdpcm_enable_reference(sox_effect_t *e)
+{((lsx_dsdpcm_private *)e->priv)->paired_reference=1;}
+const lsx_dsd_int32_pair *lsx_dsdpcm_reference_peek(sox_effect_t *e,size_t n)
+{
+  lsx_dsdpcm_private *p=e->priv;
+  if (!p->edge_reference || n>lsx_fifo_occupancy(&p->edge_reference->fifo)) return NULL;
+  return lsx_fifo_read_ptr(&p->edge_reference->fifo);
+}
+int lsx_dsdpcm_reference_consume(sox_effect_t *e,size_t n)
+{
+  lsx_dsdpcm_private *p=e->priv;
+  if (!p->edge_reference || n>lsx_fifo_occupancy(&p->edge_reference->fifo)) return 0;
+  if (n) lsx_fifo_read(&p->edge_reference->fifo,n,NULL);
+  return 1;
+}
+int lsx_dsdpcm_reference_empty(sox_effect_t *e)
+{
+  lsx_dsdpcm_private *p=e->priv;
+  return p->edge_reference && !lsx_fifo_occupancy(&p->edge_reference->fifo);
+}
+static void reference_destroy(lsx_dsdpcm_private *p)
+{
+  struct lsx_dsdpcm_reference *r=p->edge_reference;
+  if (!r) return;
+  lsx_dsd_memory_release(r->fifo.allocation);
+  lsx_fifo_delete(&r->fifo);
+  sox_dsd_decoder_destroy(r->decoder);lsx_dsd_free(r);p->edge_reference=NULL;
+}
+static int reference_append(lsx_dsdpcm_private *p,const sox_sample_t *continued,size_t n)
+{
+  struct lsx_dsdpcm_reference *r=p->edge_reference;
+  void *buf;sox_sample_t dummy_clips=0;SOX_SAMPLE_LOCALS;
+  if (!n) return 1;
+  if (!lsx_fifo_reserve_checked(&r->fifo,n,&buf)) return 0;
+  lsx_dsd_int32_pair *out=buf;
+  for (size_t i=0;i<n;++i) {
+    if (!isfinite(r->pcm[i])) return 0;
+    out[i].reference=SOX_FLOAT_64BIT_TO_SAMPLE(r->pcm[i],dummy_clips);
+    out[i].continued=continued[i];
+  }
+  return 1;
+}
 int lsx_dsdpcm_start(sox_effect_t *effect)
 {
   lsx_dsdpcm_private *priv=effect->priv;
@@ -43,6 +96,16 @@ int lsx_dsdpcm_start(sox_effect_t *effect)
     lsx_fail("dsdpcm: cannot initialize %.0f Hz -> %u Hz reconstruction: %d",
         effect->in_signal.rate,output_hz,(int)rc);
     return SOX_EOF;
+  }
+  if (priv->paired_reference) {
+    priv->edge_reference=lsx_dsd_calloc(1,sizeof(*priv->edge_reference));
+    if (!priv->edge_reference ||
+        sox_dsd_decoder_create(&opts,&priv->edge_reference->decoder)!=SOX_DSD_OK ||
+        lsx_dsd_decoder_reference_boundary(priv->edge_reference->decoder)!=SOX_DSD_OK) {
+      reference_destroy(priv);sox_dsd_decoder_destroy(priv->decoder);priv->decoder=NULL;
+      lsx_fail("dsdpcm: reference decoder initialization failed");return SOX_EOF;
+    }
+    lsx_fifo_create(&priv->edge_reference->fifo,sizeof(lsx_dsd_int32_pair));
   }
   effect->out_signal.rate=output_hz;
   effect->out_signal.precision=SOX_SAMPLE_PRECISION;
@@ -84,7 +147,7 @@ int lsx_dsdpcm_flow(sox_effect_t *effect,const sox_sample_t *input,
 {
   lsx_dsdpcm_private *priv=effect->priv;
   double temp[DSDPCM_BATCH];
-  size_t in_cap=*in_count, out_cap=*out_count;
+  size_t in_cap=*in_count, original_in=in_cap, out_cap=*out_count;
   size_t produced=out_cap<DSDPCM_BATCH?out_cap:DSDPCM_BATCH;
   sox_dsd_status_t rc;
   *in_count=*out_count=0;
@@ -96,6 +159,14 @@ int lsx_dsdpcm_flow(sox_effect_t *effect,const sox_sample_t *input,
   }
   if (pcm_convert(effect,temp,output,produced)==LSX_EFF_FATAL)
     return LSX_EFF_FATAL;
+  if (priv->edge_reference) {
+    size_t used=original_in, made=out_cap<DSDPCM_BATCH?out_cap:DSDPCM_BATCH;
+    sox_dsd_status_t rs=sox_dsd_decoder_process(priv->edge_reference->decoder,input,&used,priv->edge_reference->pcm,&made);
+    if (used!=in_cap || made!=produced || rs!=rc ||
+        !reference_append(priv,output,produced)) {
+      lsx_fail("dsdpcm: paired reference flow disagrees with graph");return LSX_EFF_FATAL;
+    }
+  }
   *in_count=in_cap;
   *out_count=produced;
   return SOX_SUCCESS;
@@ -105,7 +176,7 @@ int lsx_dsdpcm_drain(sox_effect_t *effect,sox_sample_t *output,size_t *out_count
 {
   lsx_dsdpcm_private *priv=effect->priv;
   double temp[DSDPCM_BATCH];
-  size_t n=*out_count<DSDPCM_BATCH?*out_count:DSDPCM_BATCH;
+  size_t n=*out_count<DSDPCM_BATCH?*out_count:DSDPCM_BATCH,capacity=n;
   sox_dsd_status_t rc;
   *out_count=0;
   if (!n) return SOX_EOF;
@@ -116,6 +187,12 @@ int lsx_dsdpcm_drain(sox_effect_t *effect,sox_sample_t *output,size_t *out_count
   }
   if (pcm_convert(effect,temp,output,n)==LSX_EFF_FATAL)
     return LSX_EFF_FATAL;
+  if (priv->edge_reference) {
+    sox_dsd_status_t rs=sox_dsd_decoder_finish(priv->edge_reference->decoder,priv->edge_reference->pcm,&capacity);
+    if (rs!=rc || capacity!=n || !reference_append(priv,output,n)) {
+      lsx_fail("dsdpcm: paired reference drain disagrees with graph");return LSX_EFF_FATAL;
+    }
+  }
   *out_count=n;
   return rc==SOX_DSD_DONE ? SOX_EOF : SOX_SUCCESS;
 }
@@ -128,6 +205,7 @@ int lsx_dsdpcm_stop(sox_effect_t *effect)
         priv->graph_clips,(unsigned long)effect->flow,priv->max_preclip);
   lsx_dsd_report_note_decode(priv->decoder,priv->options.profile,
       priv->options.level,priv->graph_clips,priv->max_preclip);
+  reference_destroy(priv);
   sox_dsd_decoder_destroy(priv->decoder);
   priv->decoder=NULL;
   return SOX_SUCCESS;

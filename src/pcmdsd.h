@@ -193,6 +193,7 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *, const double *,
 typedef struct {
   lsx_dsd_effect_options options; /* parser prefix; owns nothing */
   lsx_pcmdsd *encoder;           /* allocated after channel cloning */
+  sox_effect_t *reference_source; /* adjacent decoder flow array, borrowed */
   double resolved_reference;
   double applied_gain;
   FILE *scan_file;              /* AUTO: PCM-rate disk spool, bounded RAM. */

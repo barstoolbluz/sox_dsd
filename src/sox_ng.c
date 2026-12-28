@@ -1581,6 +1581,20 @@ static void create_user_effects(void)
  */
 /* Build each implicit graph boundary from the resolved step's rate and
  * global decoder policy.  This is only used for actual implicit_dsdpcm nodes. */
+/* The only legacy graph eligible for a side-by-side reference is an
+ * adjacent implicit decoder and encoder. Never bypass arbitrary effects. */
+static int dsd_legacy_pair(void)
+{
+  const lsx_dsd_plan *p=&dsd_runtime_plan;
+  if (input_count!=1 || nuser_effects[current_eff_chain] || is_guarded ||
+      p->step_count!=2 || p->input_decode_count || p->graph_decode_count!=1 ||
+      p->encode_count!=1 || p->inputs[0].volume!=1. ||
+      strcmp(p->steps[0].name,"implicit_dsdpcm") || strcmp(p->steps[1].name,"implicit_pcmdsd"))
+    return 0;
+  return lsx_dsd_f64_transcode_pair_supported((uint32_t)p->steps[0].rate_before,
+      (sox_dsd_decode_profile_t)dsd_policy.decode,(uint32_t)p->steps[0].rate_after,
+      p->native_output_hz,p->encoder_id);
+}
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
     sox_signalinfo_t *signal,int *guard,size_t index)
 {
@@ -1614,6 +1628,7 @@ static void dsd_insert_boundary(sox_effects_chain_t *chain,
     argv[4]=rate;
     if (sox_effect_options(e,5,argv)!=SOX_SUCCESS) exit(2);
     lsx_dsd_effect_apply_policy(e,&dsd_policy);
+    if (dsd_legacy_pair()) lsx_dsdpcm_enable_reference(e);
     if (add_effect(chain,e,signal,&ofile->ft->signal,guard)!=SOX_SUCCESS) exit(2);
     free(e);
   }
@@ -1666,6 +1681,14 @@ static void dsd_insert_encoder(sox_effects_chain_t *chain,
   if (sox_effect_options(e,1,args)!=SOX_SUCCESS) exit(2);
   lsx_dsd_effect_apply_policy(e,&dsd_policy);
   lsx_pcmdsd_set_reference(e,plan->reference);
+  if (dsd_legacy_pair()) {
+    sox_effect_t *decoder=chain->length?chain->effects[chain->length-1]:NULL;
+    if (!decoder || strcmp(decoder->handler.name,"dsdpcm") ||
+        decoder->flows!=signal->channels || !((lsx_dsdpcm_private *)decoder->priv)->paired_reference) {
+      lsx_fail("pcmdsd: adjacent reference decoder unavailable");exit(2);
+    }
+    ((lsx_pcmdsd_private *)e->priv)->reference_source=decoder;
+  }
   if (add_effect(chain,e,signal,&ofile->ft->signal,&no_guard)!=SOX_SUCCESS) exit(2);
   free(e);dsd_encode_before[index]=0;*guard=-1;
 }
@@ -4965,7 +4988,7 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
   sox_dsd_packed_block_t packed;
   int use_packed;
   if (!spool || !encoder || !pcm || !bits || !written || !ofile->ft ||
-      !spool->sealed || spool->channels!=encoder->channels ||
+      !spool->sealed || spool->channels!=encoder->channels*(encoder->edge_planar?2u:1u) ||
       spool->source_hz!=encoder->source_hz || *written)return 0;
   use_packed=lsx_dsd_packed_write_supported(ofile->ft) &&
       lsx_dsd_f64_encode_packed_supported(encoder);
@@ -4990,7 +5013,7 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
       if (use_packed && encoder->fast_batch) {
         struct dsd_fast_sink sink={written,kind,1};sox_dsd_status_t error=SOX_DSD_OK;
         lsx_dsd_f64_batch_result batch=lsx_dsd_f64_encode_batch(encoder,
-            pcm+consumed*encoder->channels,&taken,generation,consumed,dsd_fast_publish,&sink,&error);
+            pcm+consumed*encoder->channels*(encoder->edge_planar?2u:1u),&taken,generation,consumed,dsd_fast_publish,&sink,&error);
         if (batch!=LSX_DSD_BATCH_DECLINED) {
           consumed+=taken;
           if (batch==LSX_DSD_BATCH_DSP_ERROR) {
@@ -5003,9 +5026,9 @@ static int dsd_p07_replay(lsx_dsd_f64_spool *spool,
       }
 #endif
       sox_dsd_status_t st=use_packed?lsx_dsd_f64_encode_process_owned_packed(encoder,
-          pcm+consumed*encoder->channels,&taken,generation,consumed,&packed,&made):
+          pcm+consumed*encoder->channels*(encoder->edge_planar?2u:1u),&taken,generation,consumed,&packed,&made):
           lsx_dsd_f64_encode_process_owned(encoder,
-          pcm+consumed*encoder->channels,&taken,generation,consumed,bits,&made);
+          pcm+consumed*encoder->channels*(encoder->edge_planar?2u:1u),&taken,generation,consumed,bits,&made);
       if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {
         lsx_fail("native %s: replay DSP failed (%d)",kind,(int)st);
         dsd_f64_fail_detail(kind,encoder);return 0;
@@ -5634,7 +5657,7 @@ static int dsd_run_native_transcode(void)
   uint32_t in_hz=0,pcm_hz=0,out_hz=plan->native_output_hz;
   uint64_t native_total=0,pcm_total=0,bit_total=0,read_total=0,written=0,scanned=0;
   int have_length=0,use_packed=0,decoder_step=0,encoder_step=0;
-  int done=0,rc=LSX_EFF_FATAL;
+  int done=0,rc=LSX_EFF_FATAL,paired=0;
   double headroom=1.,measured_peak=0.;
   const int auto_headroom=dsd_policy.headroom==LSX_DSD_HEADROOM_AUTO;
   char scan_profile[96]={0},scan_backend[48]={0};
@@ -5765,12 +5788,14 @@ static int dsd_run_native_transcode(void)
 
   /* Both stages have independently checked counts. The capture file and
    * destination can coexist during replay, so admit their combined extent. */
+  paired=lsx_dsd_f64_transcode_pair_supported(in_hz,(sox_dsd_decode_profile_t)selected,pcm_hz,out_hz,plan->encoder_id);
+  const size_t spool_frame_bytes=channels*sizeof(double)*(paired?2u:1u);
   if (auto_headroom) {
-    if (have_length && pcm_total>(uint64_t)INT64_MAX/(channels*sizeof(double))) {
+    if (have_length && pcm_total>(uint64_t)INT64_MAX/spool_frame_bytes) {
       lsx_fail("native DSD transcode: known binary64 spool extent exceeds signed file offsets");
       goto cleanup;
     }
-    if (lsx_dsd_f64_spool_open(&spool,pcm_hz,channels)!=PCM_F64_OK) {
+    if ((paired?lsx_dsd_f64_spool_open_pair:lsx_dsd_f64_spool_open)(&spool,pcm_hz,channels)!=PCM_F64_OK) {
       lsx_fail("native DSD transcode: cannot open binary64 spool");
       goto cleanup;
     }
@@ -5785,7 +5810,7 @@ static int dsd_run_native_transcode(void)
       goto cleanup;
     }
     if (lsx_dsd_job_disk_admit(spool.file,
-        auto_headroom?pcm_total*channels*sizeof(double):0,
+        auto_headroom?pcm_total*spool_frame_bytes:0,
         ofile->filename,output_bytes)) {
       lsx_fail("native DSD transcode: disk admission before coordinator startup: %s",strerror(errno));
       goto cleanup;
@@ -5992,7 +6017,7 @@ static int dsd_run_native_transcode(void)
       goto cleanup;
     }
     lsx_dsd_f64_encode_destroy(&pipeline.encoder);
-    if (lsx_dsd_f64_encode_init_selected(&pipeline.encoder,pcm_hz,out_hz,channels,
+    if ((paired?lsx_dsd_f64_encode_init_selected_pair:lsx_dsd_f64_encode_init_selected)(&pipeline.encoder,pcm_hz,out_hz,channels,
           plan->modulator_input_scale,headroom,
           dsd_policy.clip==LSX_DSD_CLIP_WARN,plan->encoder_id,
           dsd_workers_for(plan->encoder_id))!=SOX_DSD_OK ||
@@ -6016,7 +6041,7 @@ static int dsd_run_native_transcode(void)
     lsx_dsd_report_note_headroom(measured_peak,headroom,spool.frames,scanned,
         pcm_hz,channels,scan_profile,scan_backend,
         dsd_p07_seconds(&scan_started,&scan_finished),-1.);
-    if (!dsd_p07_replay(&spool,&pipeline.encoder,pipeline.decoded,bits,
+    if (!dsd_p07_replay(&spool,&pipeline.encoder,paired?pipeline.edge_words:pipeline.decoded,bits,
           &written,"DSD transcode") || written!=bit_total)goto cleanup;
     gettimeofday(&replay_finished,NULL);
     lsx_dsd_report_note_headroom(measured_peak,headroom,spool.frames,scanned,

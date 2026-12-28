@@ -130,6 +130,8 @@ int lsx_pcmdsd_f64_profile_supported(const lsx_pcmdsd_profile *p)
 
 typedef struct {
   lsx_rate_pair working[PCMDSD_BATCH],filtered[PCMDSD_BATCH],native[PCMDSD_NATIVE_BATCH];
+  lsx_rate_pair legacy_input[PCMDSD_BATCH];
+  lsx_dsd_int32_pair legacy_replay[PCMDSD_BATCH];
   double reference_ring[];
 } pcmdsd_edge_pair;
 
@@ -1419,7 +1421,7 @@ static int effect_start(sox_effect_t *e,int candidate)
     }
     rc=create_profile(source,profile,scale,(unsigned)e->flow,(unsigned)e->flows,
         profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,
-        candidate?PCMDSD_UNPACED:PCMDSD_LEGACY_EFFECT,donor,&p->encoder);
+        candidate?PCMDSD_UNPACED:p->reference_source?PCMDSD_PAIR_LEGACY:PCMDSD_LEGACY_EFFECT,donor,&p->encoder);
   }
   if (rc!=SOX_DSD_OK) {
     lsx_fail("pcmdsd: %s unqualified or unavailable (status %d); no output master produced",
@@ -1503,6 +1505,18 @@ static int effect_failure(sox_effect_t *e)
   }
   return LSX_EFF_FATAL;
 }
+static int graph_pair_input(sox_effect_t *e,const sox_sample_t *in,size_t n)
+{
+  lsx_pcmdsd_private *p=e->priv;
+  const lsx_dsd_int32_pair *v=lsx_dsdpcm_reference_peek(p->reference_source+e->flow,n);
+  if (n && !v) return 0;
+  for (size_t i=0;i<n;++i) {
+    if (in[i]!=v[i].continued) return 0;
+    p->encoder->edge_pair->legacy_input[i]=(lsx_rate_pair){
+      (double)v[i].reference/SOX_SAMPLE_MAX,(double)v[i].continued/SOX_SAMPLE_MAX};
+  }
+  return 1;
+}
 /* Streaming exact-peak scan over the SAME interpolation path as the actual
  * encoder. No modulator decisions are produced during this pass. A PCM-rate
  * temporary file, rather than an unbounded in-memory array or native-rate
@@ -1512,13 +1526,15 @@ static int scan_flow(sox_effect_t *e,const sox_sample_t *in,size_t count)
   lsx_pcmdsd_private *p=e->priv;
   sox_sample_t discard[PCMDSD_NATIVE_BATCH];
   size_t used=0;
-  if ((uint64_t)count>(uint64_t)INT64_MAX/sizeof(*in)-p->scan_frames) {
+  const size_t width=p->reference_source?sizeof(lsx_dsd_int32_pair):sizeof(*in);
+  if ((uint64_t)count>(uint64_t)INT64_MAX/width-p->scan_frames) {
     lsx_fail("pcmdsd: headroom input spool extent exceeds signed file offsets");
     return LSX_EFF_FATAL;
   }
-  if (lsx_dsd_spool_reserve(p->scan_file,(uint64_t)count*sizeof(*in),&p->memory_file_bytes))
+  if (lsx_dsd_spool_reserve(p->scan_file,(uint64_t)count*width,&p->memory_file_bytes))
     return LSX_EFF_FATAL;
-  if (count && fwrite(in,sizeof(*in),count,p->scan_file)!=count) {
+  const void *spool_words=p->reference_source? (const void *)lsx_dsdpcm_reference_peek(p->reference_source+e->flow,count):in;
+  if (count && (!spool_words || fwrite(spool_words,width,count,p->scan_file)!=count)) {
     lsx_fail("pcmdsd: cannot spool headroom input: %s",strerror(errno));
     return LSX_EFF_FATAL;
   }
@@ -1527,8 +1543,14 @@ static int scan_flow(sox_effect_t *e,const sox_sample_t *in,size_t count)
     double input[PCMDSD_BATCH];
     size_t i,n=min(count-used,(size_t)PCMDSD_BATCH),out_n=array_length(discard);
     sox_dsd_status_t rc;
-    for (i=0;i<n;++i) input[i]=(double)in[used+i]/SOX_SAMPLE_MAX;
-    rc=lsx_pcmdsd_process(p->encoder,input,&n,discard,&out_n);
+    if (p->reference_source) {
+      if (!graph_pair_input(e,in+used,n)) {lsx_fail("pcmdsd: reference FIFO disagrees with scan graph");return LSX_EFF_FATAL;}
+      rc=lsx_pcmdsd_process_pair(p->encoder,p->encoder->edge_pair->legacy_input,&n,discard,&out_n);
+      if (!lsx_dsdpcm_reference_consume(p->reference_source+e->flow,n)) return LSX_EFF_FATAL;
+    } else {
+      for (i=0;i<n;++i) input[i]=(double)in[used+i]/SOX_SAMPLE_MAX;
+      rc=lsx_pcmdsd_process(p->encoder,input,&n,discard,&out_n);
+    }
     if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT)
       return effect_failure(e);
     if (!n && !out_n) {
@@ -1592,7 +1614,8 @@ static int start_headroom_replay(sox_effect_t *e)
      * remaining scan contexts retain their old banks until destroyed. */
     rc=create_profile(source,profile,p->resolved_reference,(unsigned)f->flow,
         (unsigned)f->flows,profile->sdm7?p->options.sdm7_workers:p->options.sdm12_workers,
-        PCMDSD_LEGACY_EFFECT,i?((lsx_pcmdsd_private *)first->priv)->encoder:NULL,&fresh);
+        p->reference_source?PCMDSD_PAIR_LEGACY:PCMDSD_LEGACY_EFFECT,
+        i?((lsx_pcmdsd_private *)first->priv)->encoder:NULL,&fresh);
     if (rc!=SOX_DSD_OK) {
       lsx_fail("pcmdsd: cannot start headroom replay (status %d)",(int)rc);
       return LSX_EFF_FATAL;
@@ -1656,8 +1679,14 @@ int lsx_pcmdsd_flow(sox_effect_t *e,const sox_sample_t *in,sox_sample_t *out,
   do {
     size_t i,n=min(available-used,(size_t)PCMDSD_BATCH),got=capacity;
     sox_dsd_status_t rc;
-    for (i=0;i<n;++i) input[i]=(double)in[used+i]/SOX_SAMPLE_MAX;
-    rc=lsx_pcmdsd_process(p->encoder,input,&n,out,&got);
+    if (p->reference_source) {
+      if (!graph_pair_input(e,in+used,n)) {lsx_fail("pcmdsd: reference FIFO disagrees with graph");return LSX_EFF_FATAL;}
+      rc=lsx_pcmdsd_process_pair(p->encoder,p->encoder->edge_pair->legacy_input,&n,out,&got);
+      if (!lsx_dsdpcm_reference_consume(p->reference_source+e->flow,n)) return LSX_EFF_FATAL;
+    } else {
+      for (i=0;i<n;++i) input[i]=(double)in[used+i]/SOX_SAMPLE_MAX;
+      rc=lsx_pcmdsd_process(p->encoder,input,&n,out,&got);
+    }
     if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT)
       return effect_failure(e);
     used+=n;produced=got;
@@ -1692,8 +1721,17 @@ static int replay_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
       double input[PCMDSD_BATCH];
       size_t i,n=p->replay_size-p->replay_pos,got=capacity;
       sox_dsd_status_t rc;
-      for (i=0;i<n;++i) input[i]=(double)p->replay[p->replay_pos+i]/SOX_SAMPLE_MAX;
-      rc=lsx_pcmdsd_process(p->encoder,input,&n,out,&got);
+      if (p->reference_source) {
+        pcmdsd_edge_pair *edge=p->encoder->edge_pair;
+        for (i=0;i<n;++i) {
+          const lsx_dsd_int32_pair *v=&edge->legacy_replay[p->replay_pos+i];
+          edge->legacy_input[i]=(lsx_rate_pair){(double)v->reference/SOX_SAMPLE_MAX,(double)v->continued/SOX_SAMPLE_MAX};
+        }
+        rc=lsx_pcmdsd_process_pair(p->encoder,edge->legacy_input,&n,out,&got);
+      } else {
+        for (i=0;i<n;++i) input[i]=(double)p->replay[p->replay_pos+i]/SOX_SAMPLE_MAX;
+        rc=lsx_pcmdsd_process(p->encoder,input,&n,out,&got);
+      }
       if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT)
         return effect_failure(e);
       if (!n && !got) {
@@ -1707,7 +1745,8 @@ static int replay_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
     if (!p->replay_eof) {
       size_t want=(size_t)min(p->scan_frames-p->replay_read,(uint64_t)array_length(p->replay));
       p->replay_pos=0;
-      p->replay_size=fread(p->replay,sizeof(*p->replay),want,p->scan_file);
+      p->replay_size=p->reference_source?fread(p->encoder->edge_pair->legacy_replay,sizeof(lsx_dsd_int32_pair),want,p->scan_file):
+          fread(p->replay,sizeof(*p->replay),want,p->scan_file);
       if (ferror(p->scan_file)) {
         lsx_fail("pcmdsd: cannot replay headroom input: %s",strerror(errno));
         return LSX_EFF_FATAL;
@@ -1754,6 +1793,9 @@ int lsx_pcmdsd_drain(sox_effect_t *e,sox_sample_t *out,size_t *no)
   lsx_pcmdsd_private *p=e->priv;
   sox_dsd_status_t rc;
   if (p->scan_failed) {*no=0;return LSX_EFF_FATAL;}
+  if (p->reference_source && !lsx_dsdpcm_reference_empty(p->reference_source+e->flow)) {
+    *no=0;lsx_fail("pcmdsd: unconsumed reference graph samples at EOF");return LSX_EFF_FATAL;
+  }
   serial_effect_handoff(e);
   if (p->scan_file) {
     int status=replay_drain(e,out,no);

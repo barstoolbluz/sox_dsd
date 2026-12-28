@@ -6,6 +6,7 @@
 #include "pcm_f64.h"
 #include "dsd_f64_decode.h"
 #include "sox_dsd.h"
+#include "rate_internal.h"
 typedef enum {
   LSX_PRECISION_AUTO = 0, LSX_PRECISION_64, LSX_PRECISION_32
 } lsx_precision_policy;
@@ -53,6 +54,7 @@ typedef struct {
   uint64_t memory_file_bytes;
 } lsx_dsd_f64_spool;
 pcm_f64_status lsx_dsd_f64_spool_open(lsx_dsd_f64_spool *,uint32_t,unsigned);
+pcm_f64_status lsx_dsd_f64_spool_open_pair(lsx_dsd_f64_spool *,uint32_t,unsigned);
 pcm_f64_status lsx_dsd_f64_spool_append(lsx_dsd_f64_spool *,const double *,size_t);
 pcm_f64_status lsx_dsd_f64_spool_rewind(lsx_dsd_f64_spool *);
 pcm_f64_progress lsx_dsd_f64_spool_read(lsx_dsd_f64_spool *,double *,size_t);
@@ -75,6 +77,7 @@ typedef struct {
   uint64_t predictive_steps,predictive_refusals,predictive_restores;
   size_t predictive_peak_checkpoint_bytes;
   double *planar;
+  lsx_rate_pair *edge_planar;
   sox_sample_t *bits;
   uint32_t source_hz, native_hz;
   unsigned channels;
@@ -95,6 +98,8 @@ sox_dsd_status_t lsx_dsd_f64_encode_init_selected(lsx_dsd_f64_encoder *,
     uint32_t source_hz,uint32_t native_hz,unsigned channels,
     double reference_scale,double attenuation,bool warn_and_clip,
     const char *profile_id,unsigned workers);
+sox_dsd_status_t lsx_dsd_f64_encode_init_selected_pair(lsx_dsd_f64_encoder *,
+    uint32_t,uint32_t,unsigned,double,double,bool,const char *,unsigned);
 sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
     const double *interleaved_pcm, size_t *input_frames,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
@@ -154,10 +159,11 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *encoder);
  * are independently tracked by the unchanged public DSP adapters. */
 #define LSX_DSD_F64_TRANSCODE_FIFO_MAX LSX_DSD_F64_ENCODE_INPUT
 typedef struct {
-  lsx_dsd_f64_decode decoder;
-  lsx_dsd_f64_stream pcm;
+  lsx_dsd_f64_decode decoder,reference_decoder;
+  lsx_dsd_f64_stream pcm,reference_pcm;
   lsx_dsd_f64_encoder encoder;
   double *decoded, *fifo;
+  double *reference_decoded,*reference_fifo,*edge_words;
   size_t fifo_capacity, fifo_at, fifo_frames;
   uint64_t fifo_generation; /* source position at immutable FIFO admission */
   /* Optional read-only test observation at the exact PCM64 encoder input.
@@ -171,6 +177,7 @@ typedef struct {
   bool clip_error, finishing, decoder_done, pcm_done, done;
 } lsx_dsd_f64_transcode;
 
+int lsx_dsd_f64_transcode_pair_supported(uint32_t,sox_dsd_decode_profile_t,uint32_t,uint32_t,const char *);
 sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *,
     const sox_dsd_decode_options_t *decoder_options,
     bool native_length_known, uint64_t input_native_frames,
