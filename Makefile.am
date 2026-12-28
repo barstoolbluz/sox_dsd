@@ -265,6 +265,15 @@ check-dsd-edge-comparator: all
 	@test -n "$(DSD_OWNER_EDGE_INPUTS)" && test -n "$(DSD_EDGE_COMPARATOR)" && test -n "$(DSD_EDGE_ENCODER)" || { echo "Set DSD_OWNER_EDGE_INPUTS, DSD_EDGE_COMPARATOR and DSD_EDGE_ENCODER to verified inputs/binaries"; exit 2; }
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_edge_comparator.py" --sox "$(abs_builddir)/src/sox" --inputs "$(DSD_OWNER_EDGE_INPUTS)" --comparator "$(DSD_EDGE_COMPARATOR)" --encoder "$(DSD_EDGE_ENCODER)"
 
+# OI-W2-02 zero spill: paired reference through every SRC stage type and
+# encoder profile, and pairing admission on every implicit transcode route.
+.PHONY: check-dsd-transcode-pairing
+check-dsd-transcode-pairing: all
+	$(MAKE) -C test dsd_test_rate_pair$(EXEEXT)
+	$(abs_builddir)/test/dsd_test_rate_pair$(EXEEXT) synthetic
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_transcode_pairing.py" \
+	  --sox "$(abs_builddir)/src/sox"
+
 # Public rate count and ordinary floating WAV extent, no external fixtures.
 .PHONY: check-dsd-short-rate
 check-dsd-short-rate: all
