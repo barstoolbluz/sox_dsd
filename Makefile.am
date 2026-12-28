@@ -274,6 +274,13 @@ check-dsd-transcode-pairing: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_transcode_pairing.py" \
 	  --sox "$(abs_builddir)/src/sox"
 
+# OI-W2-02 phase 2: reference lane admission per effect class and output
+# independence from --buffer, no external fixtures.
+.PHONY: check-dsd-zero-spill-lane
+check-dsd-zero-spill-lane: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_zero_spill_lane.py" \
+	  --sox "$(abs_builddir)/src/sox"
+
 # Public rate count and ordinary floating WAV extent, no external fixtures.
 .PHONY: check-dsd-short-rate
 check-dsd-short-rate: all

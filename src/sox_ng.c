@@ -1877,6 +1877,12 @@ static int add_effects(sox_effects_chain_t *chain)
       user_efftab[i] = NULL;
       continue;
     }
+    /* An explicit graph decoder is the lane's source, like an implicit one. */
+    if (!strcmp(user_efftab[i]->handler.name,"dsdpcm") && dsd_lane_eligible() &&
+        !lsx_dsd_lane_is_open(chain)) {
+      lsx_dsd_lane_open(chain);
+      lsx_debug("DSD zero-spill lane: open");
+    }
     if (add_effect(chain, user_efftab[i], &signal, &ofile->ft->signal,
           &guard) != SOX_SUCCESS) {
       /* sox_add_effect() has already freed a rejected start object. */
