@@ -72,7 +72,7 @@ struct lsx_dsd_reconstruction {
    * replayed before the held ones ([c * pre_len + i], oldest first). */
   uint64_t pre_frames, post_frames, pre_len;
   double *pre;
-  unsigned holding, replaying;
+  unsigned holding, replaying, reference_boundary;
   uint64_t edge[];     /* one chronological 64-bit window per channel */
 };
 
@@ -274,7 +274,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   const unsigned ch = ctx ? ctx->info.channels : 0;
   if (!ctx) return SOX_DSD_BAD_ARGUMENT;
   if (ctx->error) return ctx->error;
-  if (ctx->real_frames || !ctx->holding || ctx->finish_started ||
+  if (ctx->real_frames || !ctx->holding || ctx->finish_started || ctx->reference_boundary ||
       pre_frames > (uint64_t)1 << 32 || post_frames > (uint64_t)1 << 32)
     return SOX_DSD_BAD_ARGUMENT;
   pre_len = pre_frames * D;
@@ -310,6 +310,18 @@ sox_dsd_status_t lsx_dsd_reconstruction_set_edge_frames(
   ctx->pre_len = pre_len;
   ctx->tail_len = tail_len;
   ctx->info.allocated_bytes = peak - old_bytes;
+  return SOX_DSD_OK;
+}
+
+/* Private transcode reference: preserve the continuation scheduler but
+ * start on pristine numeric-zero histories and use zero at the tail.
+ * Only identity decoder SRC is admitted by this implementation. */
+sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstruction *ctx)
+{
+  if (!ctx || ctx->real_frames || !ctx->holding || ctx->finish_started ||
+      ctx->pre_frames || ctx->post_frames || ctx->error)
+    return SOX_DSD_BAD_ARGUMENT;
+  ctx->reference_boundary=1;
   return SOX_DSD_OK;
 }
 
@@ -415,6 +427,11 @@ static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
   const uint64_t L = warm + P;
   unsigned c, j;
   uint64_t i;
+  if (ctx->reference_boundary) {
+    ctx->holding=0;ctx->replaying=1;
+    ctx->replay_pos=0;ctx->replay_end=n;
+    return;
+  }
   for (c = 0; c < ctx->info.channels; ++c) {
     stage_state *st = ctx->stages + (size_t)c * ctx->info.stages;
     uint64_t first = 0;
@@ -1051,6 +1068,11 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
     hist_flush(ctx);
     if (ctx->holding) start_edges(ctx, feed); /* stream shorter than the hold */
     for (c = 0; c < ctx->info.channels; ++c) {
+      if (ctx->reference_boundary) {
+        ctx->edge[c]=0;
+        memset(ctx->tail+(size_t)c*ctx->tail_len,0,(size_t)ctx->tail_len*sizeof(double));
+        continue;
+      }
       ctx->edge[c] = ctx->real_frames >= LSX_DSD_EDGE_BITS ?
           idle_cycle(ctx->edge[c]) : 0;
       if (ctx->edge[c]) { /* the trailing cycle must cover the support too */

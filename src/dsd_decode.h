@@ -39,6 +39,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_create(
 sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     uint32_t native_hz, lsx_dsd_decode profile, unsigned channels,
     const char *kernel_fir, lsx_dsd_reconstruction **out);
+/* Private numeric-zero R15 boundary, before input and without decoder SRC. */
+sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstruction *);
+sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);
 /* Private read-only introspection for context-selection regression tests. */
 const char *lsx_dsd_reconstruction_kernel_name(const lsx_dsd_reconstruction *);
 const char *lsx_dsd_decoder_kernel_name(const sox_dsd_decoder_t *);

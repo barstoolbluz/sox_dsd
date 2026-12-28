@@ -83,6 +83,15 @@ const char *lsx_dsd_decoder_kernel_name(const sox_dsd_decoder_t *ctx)
   return ctx ? lsx_dsd_reconstruction_kernel_name(ctx->front) : NULL;
 }
 
+sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *ctx)
+{
+  if (!ctx || ctx->native_frames || ctx->finishing || ctx->done || ctx->error)
+    return SOX_DSD_BAD_ARGUMENT;
+  if (ctx->edge2 || ctx->cfg.output_hz!=ctx->intermediate_hz)
+    return SOX_DSD_UNSUPPORTED;
+  return lsx_dsd_reconstruction_reference_boundary(ctx->front);
+}
+
 void sox_dsd_decoder_destroy(sox_dsd_decoder_t *ctx)
 {
   unsigned c;
