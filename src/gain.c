@@ -216,7 +216,11 @@ static void start_drain(sox_effect_t * effp)
       q->mult *= max_peak;
     }
   } else {
-    p->mult = min(max / p->max, (double)SOX_SAMPLE_MIN / p->min);
+    /* One flow at a time (lazily, at its first drain). In a lane with one
+     * flow per channel, continued flow c takes reference flow N + c's peak. */
+    priv_t const * s = first && (size_t)effp->flow < first ?
+        (priv_t const *)(effp + first)->priv : p;
+    p->mult = min(max / s->max, (double)SOX_SAMPLE_MIN / s->min);
     if (p->do_restore) {
       if (p->reclaim > p->mult)
         lsx_report("%.3gdB not reclaimed", linear_to_dB(p->reclaim / p->mult));
@@ -225,9 +229,10 @@ static void start_drain(sox_effect_t * effp)
     p->mult *= p->fixed_gain;
     rewind(p->tmp_file);
   }
-  for (i = 0; i < first; ++i) /* continued flow c: reference flow c's gain */
-    ((priv_t *)(effp - effp->flow + i)->priv)->mult =
-        ((priv_t *)(effp - effp->flow + i + first)->priv)->mult;
+  if (p->do_balance || p->do_balance_no_clip || (p->do_equalize && !p->do_normalize))
+    for (i = 0; i < first; ++i) /* continued flow c: reference flow N + c's gain */
+      ((priv_t *)(effp - effp->flow + i)->priv)->mult =
+          ((priv_t *)(effp - effp->flow + i + first)->priv)->mult;
 }
 
 static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)

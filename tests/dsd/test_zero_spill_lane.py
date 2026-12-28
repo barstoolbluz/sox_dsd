@@ -46,6 +46,16 @@ ROUTES = [
      ['rate native', 'dither double']),
     ('to-dsd-gain', ['-r', 'dsd64', 'OUT.dsf', 'gain', '-1', 'highpass', '20'],
      ['gain double', 'highpass double settle', 'pcmdsd encoder']),
+    ('gain-en', PCM + ['gain', '-en', '-1'], ['gain double']),
+    ('delay-to-dsd', ['-r', 'dsd64', 'OUT.dsf', 'delay', '0.01', '0.01'], ['delay shadow', 'pcmdsd encoder']),
+    ('dither-rate', ['-t', 'raw', '-e', 'signed', '-b', '16', 'OUT', 'dither', 'rate', '48000'],
+     ['dither double', 'rate native']),
+]
+# mono source (N = 1): source, rate and encoder take one flow
+MONO_ROUTES = [
+    ('mono-rate', PCM + ['rate', '44100'], ['dsdpcm source', 'rate native']),
+    ('mono-hp-dsd', ['-r', 'dsd64', 'OUT.dsf', 'highpass', '20'], ['highpass double settle', 'pcmdsd encoder']),
+    ('mono-vol-rate', ['-v', '0.5', 'SRC'] + PCM + ['rate', '48000'], ['input source', 'rate native']),
 ]
 # per-input decodes: the input combiner is the lane source
 INPUT_ROUTES = [
@@ -100,8 +110,12 @@ def main():
                        env=env, check=True, capture_output=True)
         src = root / 'source.dsd64.dsf'
         subprocess.run([sox, '-R', str(wav), '-r', 'dsd64', str(src)], env=env, check=True, capture_output=True)
+        mwav, mono = root / 'mono.wav', root / 'mono.dsd64.dsf'
+        subprocess.run([sox, '-R', '-n', '-r', '88200', '-c', '1', '-b', '24', str(mwav), 'synth',
+                        a.seconds, 'sine', '997', 'vol', '0.4'], env=env, check=True, capture_output=True)
+        subprocess.run([sox, '-R', str(mwav), '-r', 'dsd64', str(mono)], env=env, check=True, capture_output=True)
 
-        def route(name, args, expect, place_src):
+        def route(name, args, expect, place_src, src=src):
             nonlocal checked
             digests = {}
             suffix = '.dsf' if 'OUT.dsf' in args else '.raw'
@@ -132,6 +146,8 @@ def main():
             route(name, args, expect, True)
         for name, args, expect in INPUT_ROUTES:
             route(name, args, expect, False)
+        for name, args, expect in MONO_ROUTES:
+            route(name, args, expect, 'SRC' not in args, mono)
         for name, fx in DEFERRED:
             out = root / f'{name}.raw'
             fmt = PCM if name != 'dither-s' else ['-t', 'raw', '-e', 'signed', '-b', '16', 'OUT']

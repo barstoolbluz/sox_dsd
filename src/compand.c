@@ -317,7 +317,7 @@ void lsx_compand_lane_release(sox_effect_t * effp)
 /* Settle length in frames, after start: an envelope difference contracts by
  * at least max(1 - attack, 1 - decay) per frame; the output reads its input
  * delay_buf_size / channels frames later. Zero if not compand or no decay. */
-int lsx_compand_settle(sox_effect_t const * effp, double * behind)
+int lsx_compand_settle(sox_effect_t const * effp, double * ahead, double * behind)
 {
   priv_t const * l = (priv_t const *) effp->priv;
   double q = 0;
@@ -327,7 +327,9 @@ int lsx_compand_settle(sox_effect_t const * effp, double * behind)
     for (j = 0; j < 2; ++j)
       q = max(q, 1. - l->channels[i].attack_times[j]);
   if (!(q < 1.)) return 0;
-  *behind = (q > 0 ? ceil(64. * M_LN2 / -log(q)) : 1.) + 3. +
-      (double)(l->delay_buf_size > 0 ? l->delay_buf_size : 0) / effp->out_signal.channels;
+  /* With delay D, output frame j is input frame j scaled by the envelope
+   * at input frame j + D: D frames of lookahead. */
+  *ahead = (double)(l->delay_buf_size > 0 ? l->delay_buf_size : 0) / effp->out_signal.channels;
+  *behind = (q > 0 ? ceil(64. * M_LN2 / -log(q)) : 1.) + 3.;
   return 1;
 }

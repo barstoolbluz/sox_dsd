@@ -90,7 +90,7 @@ static lane_class classify(sox_effect_t const *effp, int first)
   char const *name = effp->handler.name;
   /* Channels independent; local arithmetic or a derived splice. */
   static char const * const doubled[] = {
-    "vol", "gain", "trim", "pad", "fade", "delay", "repeat", "reverse",
+    "vol", "gain", "trim", "pad", "fade", "repeat", "reverse",
     "norm", "upsample", "downsample", "contrast", "saturation", "dcshift", "echo",
     "echos", "chorus", "stretch", "overdrive",
     "allpass", "band", "bandpass", "bandreject", "bass", "treble",
@@ -98,8 +98,9 @@ static lane_class classify(sox_effect_t const *effp, int first)
     "sinc", "fir", "firfit", "hilbert", "loudness", NULL};
   /* Channel mixing (pointwise), or joint channels with a derived settle
    * length (compand's envelope, reverb's stereo filter bank). */
+  /* delay: its arguments are per channel, indexed by flow. */
   static char const * const mixing[] = {
-    "remix", "channels", "swap", "oops", "earwax", "compand", "reverb", NULL};
+    "remix", "channels", "swap", "oops", "earwax", "compand", "reverb", "delay", NULL};
   /* Analysis only: output words are the input words. */
   static char const * const pass[] = {
     "stat", "stats", "noiseprof", "dsdstat", "spectrogram", NULL};
@@ -250,11 +251,11 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
     if (st == LSX_EFF_FATAL) return st;
     if (ui % (2 * N) || uo % (2 * M)) return disagree(effp);
     used = ui / (2 * N); made = uo / (2 * M);
-  } else if (p->flows == 1) {
-    /* multichannel inner on N lane channels: sink, pass, shadow, unpaired */
+  } else if (p->flows == 1 && p->cls != LANE_SOURCE && p->cls != LANE_ENCODER &&
+      p->cls != LANE_NATIVE) {
+    /* multichannel (or mono) inner on N lane channels: sink, pass, shadow,
+     * unpaired; a source, encoder or rate flow (N = 1) takes the per-flow path */
     size_t ui = in_frames * N, uo = out_frames * M;
-    if (p->cls == LANE_SOURCE || p->cls == LANE_ENCODER || p->cls == LANE_NATIVE)
-      return disagree(effp);
     if (!draining) pick(ibuf, in_frames, N, istride, 0, p->a);
     st = call(&p->inner[0], draining ? NULL : p->a, p->c, &ui, &uo);
     if (st == LSX_EFF_FATAL) return st;
@@ -437,8 +438,8 @@ static int lane_start(sox_effect_t *effp UNUSED) {return SOX_SUCCESS;}
 static lane_splice derive_splice(sox_effect_t const *e, double *ahead, double *behind)
 {
   double s;
-  if (lsx_biquad_settle(e, &s) || lsx_compand_settle(e, &s) ||
-      lsx_phaser_settle(e, &s) || lsx_reverb_settle(e, &s)) {
+  if (lsx_compand_settle(e, ahead, behind)) return SPLICE_SETTLE;
+  if (lsx_biquad_settle(e, &s) || lsx_phaser_settle(e, &s) || lsx_reverb_settle(e, &s)) {
     *ahead = 0.; *behind = s; return SPLICE_SETTLE;
   }
   if (!strcmp(e->handler.name, "overdrive")) {
@@ -492,6 +493,8 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   if (cls == LANE_DOUBLE && (!strcmp(effp->handler.name, "gain") ||
         !strcmp(effp->handler.name, "norm")))
     lsx_gain_enable_lane(effp, in0.channels);
+  if (cls == LANE_DOUBLE && !strcmp(effp->handler.name, "dither"))
+    lsx_dither_enable_lane(effp, in0.channels);
   if (cls == LANE_SHADOW) {
     /* The shadow is a pristine copy of the options-parsed effect. */
     proto = lsx_malloc(sizeof(*proto));
@@ -519,7 +522,10 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
     }
   } else ret = lsx_effect_instantiate(chain, effp, in, out, &inner);
   if (ret == SOX_EFF_NULL || ret != SOX_SUCCESS) {
-    if (proto) {free(proto->priv); free(proto);}
+    if (proto) {
+      if (!strcmp(proto->handler.name, "compand")) lsx_compand_lane_release(proto);
+      free(proto->priv); free(proto);
+    }
     *result = ret == SOX_EFF_NULL ? SOX_SUCCESS : ret;
     return 1;
   }
@@ -545,7 +551,8 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   }
   if ((cls == LANE_DOUBLE && inner[0].flows > 1) || cls == LANE_SHADOW)
     spl = derive_splice(&inner[0], &ahead, &behind);
-  if ((cls == LANE_NATIVE || cls == LANE_SOURCE || cls == LANE_ENCODER) && inner[0].flows == 1) {
+  if ((cls == LANE_NATIVE || cls == LANE_SOURCE || cls == LANE_ENCODER) &&
+      inner[0].flows != in0.channels) {
     lsx_fail("%s: lane needs one flow per channel", effp->handler.name);
     sox_delete_effect(inner);
     *result = SOX_EOF; return 1;

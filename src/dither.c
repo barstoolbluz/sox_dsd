@@ -1389,6 +1389,7 @@ static const filter_t filters[] = {
 typedef struct {
   filter_name_t filter_name;
   sox_bool      auto_detect, alt_tpdf;
+  unsigned      lane_n; /* zero-spill lane: flows >= lane_n are reference flows */
   double        dummy;
 
   double        previous_errors[MAX_N * 2];
@@ -1610,7 +1611,11 @@ static int start_dither(sox_effect_t * effp)
       mult = dB_to_linear(f->gain_cB * 0.1);
     }
   }
-  p->ranqd1 = ranqd1(sox_globals.ranqd1) + effp->flow;
+  /* In the zero-spill lane, reference flow N + c draws the same sequence as
+   * continued flow c, and the generator advances as for N flows. */
+  if (p->lane_n && effp->flow >= p->lane_n)
+    p->ranqd1 = ((priv_t *)(effp - p->lane_n)->priv)->ranqd1;
+  else p->ranqd1 = ranqd1(sox_globals.ranqd1) + effp->flow;
   if (effp->in_signal.mult) /* (Takes account of ostart mult (sox.c). */
     *effp->in_signal.mult *= (SOX_SAMPLE_MAX - (1 << (31 - p->precision)) *
         (2 * mult + 1)) / (SOX_SAMPLE_MAX - (1 << (31 - p->precision)));
@@ -1678,5 +1683,13 @@ int lsx_dither_explicit_one_bit(sox_effect_t const *effect)
  * decay bound. */
 int lsx_dither_lane_local(sox_effect_t const * effp)
 {
-  return !((priv_t const *)effp->priv)->filter_name;
+  /* -a draws random numbers only while dithering is on, so an edge
+   * difference in that state shifts the sequence for the rest of the file */
+  priv_t const * p = (priv_t const *)effp->priv;
+  return !p->filter_name && !p->auto_detect;
+}
+
+void lsx_dither_enable_lane(sox_effect_t * effp, unsigned n)
+{
+  ((priv_t *)effp->priv)->lane_n = n;
 }

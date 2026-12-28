@@ -802,7 +802,7 @@ static int dsd_adapter_start(file_t *f)
     }
   }
   if ((!a->use_packed && !a->native) || !a->pcm) {
-    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);
+    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a->pcm_ref);lsx_dsd_free(a);
     return SOX_EOF;
   }
   sox_dsd_decode_options_init(&opt);
@@ -815,7 +815,8 @@ static int dsd_adapter_start(file_t *f)
   rc=(a->pcm_ref?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&opt,&a->decoder);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("P08: unable to create input decoder for '%s' (%d)",f->filename,(int)rc);
-    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a);return SOX_EOF;
+    lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a->pcm_ref);lsx_dsd_free(a);
+    return SOX_EOF;
   }
   f->dsd_adapter=a;
   return SOX_SUCCESS;

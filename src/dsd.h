@@ -346,13 +346,14 @@ void lsx_pcmdsd_enable_lane(sox_effect_t *);
 int lsx_biquad_settle(sox_effect_t const *, double *);
 int lsx_dft_filter_reach(sox_effect_t const *, double *ahead, double *behind);
 int lsx_dither_lane_local(sox_effect_t const *);
+void lsx_dither_enable_lane(sox_effect_t *, unsigned);
 void lsx_gain_enable_lane(sox_effect_t *, unsigned);
 int lsx_echo_lane_reach(sox_effect_t const *, double *);
 int lsx_echos_lane_reach(sox_effect_t const *, double *);
 int lsx_chorus_lane_reach(sox_effect_t const *, double *);
 void lsx_compand_lane_clone(sox_effect_t *);
 void lsx_compand_lane_release(sox_effect_t *);
-int lsx_compand_settle(sox_effect_t const *, double *);
+int lsx_compand_settle(sox_effect_t const *, double *, double *);
 int lsx_phaser_settle(sox_effect_t const *, double *);
 int lsx_reverb_settle(sox_effect_t const *, double *);
 int lsx_pcmdsd_flow_lane(sox_effect_t *, const sox_sample_t *, const sox_sample_t *,
