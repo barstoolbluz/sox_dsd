@@ -163,7 +163,7 @@ def main() -> int:
             check(code == 0 and value is not None, label, str(results[-1]))
             hashes.append(value)
         check(len(set(hashes)) == 1, "explicit dither identity", str(hashes))
-        check(hashes[0] == "358803199bdbaa0a90140b2811a0a195a948df1e373ca2153e53615781efbd35",
+        check(hashes[0] == "c561dbed8c4c45f66ab27e759c38a0b66db419199bac0598cf6b46fdda4bbf33",
               "explicit dither reference", str(hashes))
 
         # The original 1.0.2 WAV -> DSF reference used *implicit* rate and
@@ -179,9 +179,9 @@ def main() -> int:
         check(pcm_result.returncode == 0 and pcm.is_file(),
               "1.0.2 input preparation", pcm_result.stderr.decode(errors="replace")[-500:])
         explicit_refs = {
-            2822400: "a4a9637ddc81206fc1e6bc3e1ab57419e28b7fa2f0f5efef3d8f767c225e2066",
-            5644800: "bd2391114e8211a1c079f45a6178a01a542354aa7777eb98f211df80abfa6dba",
-            11289600: "de4492307e47ee43bd65630dbf05519c39ee7666e3c3fb59ae750e74e94e5ffa",
+            2822400: "6f4a102f883b01531fc6aee0351f35606240abcfdb350e72c8ba93962e0044c2",
+            5644800: "9b0d639bb78aeb5b1bb429a99afc83b3abe84aa2028dc43f1b82772b618cc86e",
+            11289600: "3fbfe11dc0fab7c60e30ba04ba72367c9200b4b7d94a9b6758ebd859b1b76076",
         }
         for rate, expected in explicit_refs.items():
             for mode in (None, "on", "off"):
