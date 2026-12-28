@@ -176,7 +176,7 @@ def main():
             require(p2.returncode!=0,'audio and report both writing to stdout')
             require('conflict' in p2.stderr.lower(),f'missing stdout conflict diagnostic: {p2.stderr}')
             require(not p2.stdout,'audio escaped before conflict check')
-            for report_path,out_path in (('-', '/dev/stdout'),('/dev/stdout','-')):
+            for report_path,out_path in (('-', '/dev/stdout'),('/dev/stdout','-'),('-', '/dev/fd/1'),('/dev/fd/1','-')):
                 aliased=run(sox,'--dsd-mode','native','--report',report_path,
                             '-D',src,'-t','dsf',out_path)
                 require(aliased.returncode!=0 and 'stdout' in aliased.stderr.lower(),
