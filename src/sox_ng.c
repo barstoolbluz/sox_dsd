@@ -3629,13 +3629,18 @@ static int dsd_observe_input(file_t *f,const sox_sample_t *bits,size_t samples)
       samples/f->ft->signal.channels);
 }
 
-/* Resolve direct stdout and /dev/stdout-style aliases by stream identity.
- * The audio and JSON must never share the same output byte stream. */
+/* Resolve direct stdout and /dev/stdout-style aliases by name and by stream
+ * identity. The audio and JSON must never share the same output byte stream.
+ * The names come first: on macOS, stat() of /dev/stdout or /dev/fd/1 does
+ * not report the identity of a pipe or socket on standard output. */
 static int dsd_path_is_stdout(const char *path)
 {
   struct stat stream,path_stat;
+  char fd_path[32];
   if (!path) return 0;
-  if (!strcmp(path,"-")) return 1;
+  if (!strcmp(path,"-") || !strcmp(path,"/dev/stdout")) return 1;
+  sprintf(fd_path,"/dev/fd/%d",fileno(stdout));
+  if (!strcmp(path,fd_path)) return 1;
   return !fstat(fileno(stdout),&stream) && !lsx_stat(path,&path_stat) &&
       stream.st_dev==path_stat.st_dev && stream.st_ino==path_stat.st_ino;
 }
