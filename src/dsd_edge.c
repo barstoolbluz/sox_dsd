@@ -11,6 +11,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Build-specific implementation of the existing AVX2 edge contracts. */
+#if defined(HAVE_DSD_AVX2)
+#define EDGE_VECTOR 1
+#define edge_autocorr_v lsx_dsd_edge_autocorr_avx2
+#define edge_lev_dot_v lsx_dsd_edge_lev_dot_avx2
+#define edge_lev_update_v lsx_dsd_edge_lev_update_avx2
+#define edge_extrapolate_v lsx_dsd_edge_extrapolate_avx2
+#elif defined(HAVE_DSD_EDGE_NEON)
+#define EDGE_VECTOR 1
+#define edge_autocorr_v lsx_dsd_edge_autocorr_neon
+#define edge_lev_dot_v lsx_dsd_edge_lev_dot_neon
+#define edge_lev_update_v lsx_dsd_edge_lev_update_neon
+#define edge_extrapolate_v lsx_dsd_edge_extrapolate_neon
+#endif
+
 /* The autocorrelation, the two O(m^2) loops of the Levinson recursion and
  * the extrapolation run in the isolated AVX2 tier when it is built and the
  * host supports it, and the extrapolation in the AVX-512F tier when that is
@@ -34,6 +49,12 @@ static int simd_level(void)
     return 2; /* the AVX-512 tier needs VL too (dsd_kernels.h) */
 #endif
   return 1;
+#elif defined(HAVE_DSD_EDGE_NEON)
+  const char *forced = getenv("SOX_DSD_KERNEL_FIR");
+  if (!forced) forced = getenv("LSX_DSD_FIR_KERNEL");
+  return !forced || !*forced || !strcmp(forced, "auto") ||
+      !strcmp(forced, "avx2") || !strcmp(forced, "avx512") ||
+      !strcmp(forced, "lut");
 #else
   return 0;
 #endif
@@ -141,7 +162,7 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
   for (k = 0; k <= m; ++k) {
     dd acc = {0.0, 0.0};
     size_t i = k;
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
     if (simd) break; /* the lag-grouped AVX2 loop below */
 #else
     (void)simd;
@@ -161,11 +182,11 @@ static void autocorr(const double *y, size_t n, unsigned m, double *aut, double 
     aut[k] = acc.hi;
     autl[k] = acc.lo;
   }
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
   /* Same block sums and the same per-lag accumulation order (b ascending),
    * computed for 16 lags per pass (8 or 4 in parallel) so that the data is
    * reused from cache. */
-  if (simd) lsx_dsd_edge_autocorr_avx2(y, n, m, aut, autl);
+  if (simd) edge_autocorr_v(y, n, m, aut, autl);
 #endif
 }
 
@@ -180,10 +201,10 @@ static dd lev_dot(const double *ch, const double *cl, const double *ah,
 {
   dd q[4];
   unsigned j = 0, l;
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
   if (simd) {
     double qh[4], ql[4];
-    j = lsx_dsd_edge_lev_dot_avx2(ch, cl, ah, al, i, qh, ql);
+    j = edge_lev_dot_v(ch, cl, ah, al, i, qh, ql);
     for (l = 0; l < 4; ++l) { q[l].hi = qh[l]; q[l].lo = ql[l]; }
   } else
 #else
@@ -244,8 +265,8 @@ static void levinson(const double *aut, const double *autl, double *ah, double *
     /* c[j] += r c[i-1-j] and c[i-1-j] += r c[j] (old values), j < i / 2:
      * independent per j, so the AVX2 kernel gives the same values. */
     j = 0;
-#if defined(HAVE_DSD_AVX2)
-    if (simd) j = lsx_dsd_edge_lev_update_avx2(ch, cl, i, r.hi, r.lo);
+#if defined(EDGE_VECTOR)
+    if (simd) j = edge_lev_update_v(ch, cl, i, r.hi, r.lo);
 #endif
     for (; j < i / 2; ++j) {
       const dd lo = {ch[j], cl[j]}, hi = {ch[i - 1 - j], cl[i - 1 - j]};
@@ -297,7 +318,7 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
 {
   double energy = 0;
   size_t i;
-#if defined(HAVE_DSD_AVX2)
+#if defined(EDGE_VECTOR)
   /* The same values, three (AVX2) or twelve (AVX-512F) at a time where the
    * history allows (the kernels share the coefficient loads between the
    * windows). */
@@ -307,7 +328,7 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
     if (simd == 2) done = lsx_dsd_edge_extrapolate_avx512(lpc, m, y, out, nout, bound, &energy);
     else
 #endif
-    done = lsx_dsd_edge_extrapolate_avx2(lpc, m, y, out, nout, bound, &energy);
+    done = edge_extrapolate_v(lpc, m, y, out, nout, bound, &energy);
     if (done < nout) return 0;
     return !nout || energy <= LSX_DSD_EDGE_ENERGY * hist_ms * (double)nout;
   }
