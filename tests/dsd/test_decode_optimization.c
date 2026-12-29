@@ -132,10 +132,29 @@ static void errors_and_boundaries(const char *tier)
   for (unsigned r=0;r<3;++r) for (unsigned p=0;p<9;++p) for (unsigned profile=0;profile<2;++profile) {
     sox_dsd_decoder_t *d=create(natives[r],pcms[p],1,profile,tier);
     const lsx_dsd_frontend_profile *f=lsx_dsd_frontend_profile_find(natives[r],profile);
-    const uint64_t limit=UINT64_MAX-f->delay_native_frames-natives[r]/f->intermediate_hz;
+    /* The edge continuation (8e61259, 279c29b) also reserves both edge
+     * clocks; the decoder and reconstruction share this one limit. */
+    const uint64_t limit=lsx_dsd_reconstruction_real_frame_limit(d->front);
     size_t in=8,cap=8;
     uint64_t expected;
     ++serial;
+    REQUIRE(d->native_limit==limit &&
+        limit<=UINT64_MAX-f->delay_native_frames-natives[r]/f->intermediate_hz);
+    /* A real stream reaches the limit only after the edge start hold and
+     * its replay (owner patch 01). Leave both with real native frames and
+     * drain the held PCM before moving the counters near the limit. */
+    for (unsigned guard=0; (d->front->holding || d->front->replaying) && guard<4096; ++guard) {
+      size_t fin=15000,fcap=15000;
+      sox_dsd_status_t st=sox_dsd_decoder_process(d,bits,&fin,out,&fcap);
+      REQUIRE(st==SOX_DSD_NEED_INPUT || st==SOX_DSD_NEED_OUTPUT);
+    }
+    REQUIRE(!d->front->holding && !d->front->replaying);
+    for (unsigned guard=0; guard<4096; ++guard) {
+      size_t fin=0,fcap=15000;
+      sox_dsd_status_t st=sox_dsd_decoder_process(d,NULL,&fin,out,&fcap);
+      REQUIRE(st==SOX_DSD_NEED_INPUT || st==SOX_DSD_NEED_OUTPUT);
+      if (!fcap) break;
+    }
     d->native_frames=d->front->real_frames=limit-3;
     REQUIRE(lsx_dsd_count_convert(d->native_frames,natives[r],pcms[p],&d->target));
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NUMERIC_ERROR);
@@ -164,9 +183,9 @@ static void errors_and_boundaries(const char *tier)
   {
     sox_dsd_decoder_t *d=create(2822400,705600,1,0,tier);
     size_t in=1,cap=1;
-    ++serial;d->queue[0]=.25;d->qlen=1;
+    ++serial;d->queue[0]=.25;d->qlen[0]=1;
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NEED_INPUT);
-    REQUIRE(in==1 && cap==0 && d->qlen==1 && d->native_frames==1);
+    REQUIRE(in==1 && cap==0 && d->qlen[0]==1 && d->native_frames==1);
     observe(d,SOX_DSD_NEED_INPUT,in,cap,out);
     in=8;cap=1;
     REQUIRE(sox_dsd_decoder_process(d,bits,&in,out,&cap)==SOX_DSD_NEED_OUTPUT);
