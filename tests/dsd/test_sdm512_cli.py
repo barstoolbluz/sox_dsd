@@ -37,8 +37,8 @@ with tempfile.TemporaryDirectory() as d:
  for prec in ((),('--precision','64')):
   r,_=run(*prec,'--dsd-clip','error',ok=False)
   j=json.loads(rep.read_text());assert j['status']=='failed',j
-  rows=j['processing']['encoder'];assert rows[0]['channel_index']==0 and rows[0]['sdm512_status']==3 and int(rows[0]['first_error_frame'])%96==0,rows
-  assert 'R15 DSD512 input' in r.stderr and 'channel 0' in r.stderr,r.stderr
+  rows=j['processing']['encoder'];assert rows[0]['channel_index']==0 and rows[0]['sdm512_status']==0 and rows[0]['failure_code']==2 and int(rows[0]['first_error_frame'])==173,rows
+  assert 'interpolation overload' in r.stderr and 'channel 0' in r.stderr,r.stderr
   r,j=run(*prec,'--auto-headroom','--dsd-clip','error');assert j['status']=='complete',j
   assert all(e['sdm512_status']==0 for e in j['processing']['encoder']),j
   print('PASS strict overload cleanup and measured headroom',prec or 'default')
