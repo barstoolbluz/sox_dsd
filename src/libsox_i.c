@@ -214,43 +214,81 @@ static int mem_refuse(void)
 }
 
 #if defined(__linux__)
+/* Read only nonnegative, in-range counters. Missing or malformed data
+ * contributes no constraint; a known finite maximum still contributes
+ * an upper bound when its current usage is unavailable. */
+static int dsd_memory_counter(const char *value, uint64_t *out)
+{
+  char *end;
+  uintmax_t n;
+  if (*value < '0' || *value > '9') return 0;
+  errno=0;
+  n=strtoumax(value,&end,10);
+  if (errno || *end || n>UINT64_MAX) return 0;
+  *out=(uint64_t)n;
+  return 1;
+}
+
+static int dsd_memory_read_counter(const char *file,uint64_t *out)
+{
+  char value[64], extra;
+  FILE *fp=fopen(file,"r");
+  int ok;
+  if (!fp) return 0;
+  ok=fscanf(fp,"%63s %c",value,&extra)==1 &&
+      dsd_memory_counter(value,out);
+  fclose(fp);
+  return ok;
+}
+
+static uint64_t dsd_cgroup_inactive_file(const char *file)
+{
+  FILE *fp=fopen(file,"r");
+  char line[256], key[64], value[64], extra;
+  uint64_t n=0;
+  if (!fp) return 0;
+  while (fgets(line,sizeof(line),fp)) {
+    if (sscanf(line,"%63s %63s %c",key,value,&extra)==2 &&
+        !strcmp(key,"inactive_file")) {
+      (void)dsd_memory_counter(value,&n);
+      break;
+    }
+  }
+  fclose(fp);
+  return n;
+}
+
 /* Read the standard visible cgroup v2 hierarchy. A hidden or remapped
- * hierarchy is not a topology proof. Never interpret a finite max with
- * an unreadable current count as unlimited. */
+ * hierarchy is not a topology proof. Apply every available finite limit,
+ * excluding its reclaimable inactive file pages from current usage. */
 static void dsd_cgroup_limit(uint64_t *limit)
 {
   char line[4096],path[4096],file[8192];
   FILE *fp=fopen("/proc/self/cgroup","r");
   if (!fp) return;
   path[0]=0;
-  while (fgets(line,sizeof(line),fp))
+  while (fgets(line,sizeof(line),fp)) {
     if (!strncmp(line,"0::/",4)) {
       size_t n=strcspn(line+3,"\n");
       if (n<sizeof(path)) {memcpy(path,line+3,n);path[n]=0;}
       break;
     }
+  }
   fclose(fp);
   if (!path[0] || strstr(path,"/../") || strstr(path,"/./")) return;
   for (;;) {
     uint64_t max_bytes,used;
-    char value[64],extra;
     snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.max",path);
-    fp=fopen(file,"r");
-    if (fp) {
-      int read=fscanf(fp,"%63s",value);
-      fclose(fp);
-      if (read!=1) {*limit=0;return;}
-      if (strcmp(value,"max")) {
-        if (sscanf(value,"%" SCNu64 "%c",&max_bytes,&extra)!=1) {*limit=0;return;}
-        snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.current",path);
-        fp=fopen(file,"r");
-        if (!fp) {*limit=0;return;}
-        read=fscanf(fp,"%" SCNu64,&used);
-        fclose(fp);
-        if (read!=1) {*limit=0;return;}
+    if (dsd_memory_read_counter(file,&max_bytes)) {
+      snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.current",path);
+      if (dsd_memory_read_counter(file,&used)) {
+        uint64_t reclaim;
+        snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.stat",path);
+        reclaim=dsd_cgroup_inactive_file(file);
+        used-=reclaim<used?reclaim:used;
         max_bytes=used>=max_bytes?0:max_bytes-used;
-        if (max_bytes<*limit) *limit=max_bytes;
       }
+      if (max_bytes<*limit) *limit=max_bytes;
     }
     if (!strcmp(path,"/") || !path[0]) break;
     *strrchr(path,'/')=0;
@@ -263,28 +301,32 @@ void lsx_dsd_memory_begin(void)
 {
   uint64_t limit=UINT64_C(32)*1024*1024*1024;
 #if defined(__linux__)
-  char line[256];
-  uint64_t kb;
+  char line[256], key[64], value[64], unit[16], extra;
+  uint64_t kb, free_kb=0;
   FILE *fp=fopen("/proc/meminfo","r");
-  int found=0;
+  int found=0, have_free=0;
   if (fp) {
-    while (fgets(line,sizeof(line),fp))
-      if (sscanf(line,"MemAvailable: %" SCNu64 " kB",&kb)==1) {
+    while (fgets(line,sizeof(line),fp)) {
+      if (sscanf(line,"%63s %63s %15s %c",key,value,unit,&extra)!=3 ||
+          strcmp(unit,"kB") || !dsd_memory_counter(value,&kb))
+        continue;
+      if (!strcmp(key,"MemAvailable:")) {
         if (kb<limit/1024) limit=kb*1024;
         found=1;break;
       }
+      if (!strcmp(key,"MemFree:")) {free_kb=kb;have_free=1;}
+    }
     fclose(fp);
   }
-  if (!found) limit=0;
+  if (!found && have_free && free_kb<limit/1024) limit=free_kb*1024;
   dsd_cgroup_limit(&limit);
 #endif
-  /* Local admission reserve, not a measured resident-memory upper bound:
-   * 512 MiB stack envelope (64 x 8 MiB), 128 MiB TLS,
-   * 384 MiB allocator/runtime overhead and 1024 MiB kernel charges.
-   * Subtract after taking the minimum of the host and visible cgroup limits. */
+  /* Local admission reserve, not a measured resident-memory upper bound.
+   * Retain the 2 GiB ceiling but scale down on small hosts/containers;
+   * reserve one eighth of the available budget, capped at 2 GiB. */
   {
-    uint64_t reserve=UINT64_C(2048)*1024*1024;
-    limit=limit>reserve?limit-reserve:0;
+    uint64_t reserve=limit/8, cap=UINT64_C(2048)*1024*1024;
+    limit-=reserve<cap?reserve:cap;
   }
   mem_lock();
   if (!dsd_mem_active) {dsd_mem_limit=limit;dsd_mem_active=1;}
