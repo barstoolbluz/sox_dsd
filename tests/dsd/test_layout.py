@@ -241,6 +241,7 @@ class Runner:
             for obj,value,num in ((six,4,6),(five,3,5),(two,0,2)):
                 assert obj['lsco_present']==1 and obj['lsco']==value,len(obj['channels'])
                 assert len(obj['channels'])==num
+                assert [x['role'] for x in obj['channels']]=={2:[2,3],5:[2,3,4,6,7],6:[2,3,4,5,6,7]}[num],obj
             swap=inspect(self.inputs['swap_lsco'])
             assert swap['lsco']==4 and [x['id'] for x in swap['channels']]==[
                 b'MRGT'.hex(),b'MLFT'.hex(),b'C   '.hex(),b'LFE '.hex()]
@@ -265,6 +266,32 @@ class Runner:
                 assert actual['channel_type']==expected and actual['timeline']==original['timeline']
                 return dict(dsf_type=actual['channel_type'],bits=actual['chronological_bits_sha256'])
         self.check('dff_standard_to_native_dsf5',lambda:into_dsf('type5_standard'))
+        self.check('OI-IO-09_dff_five_to_dsf6',lambda:into_dsf('five_lsco3',expected=6))
+        self.check('OI-IO-09_dff_six_to_dsf7',lambda:into_dsf('six_lsco4',expected=7))
+        self.check('OI-IO-09_dff_quad_to_dsf4',lambda:into_dsf('ambiguous',expected=4))
+
+        def surround_report_mask(name,expected_roles,expected_mask):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp=pathlib.Path(tmp)
+                _,ids,lsco=dff_fields(self.inputs[name].read_bytes())
+                source=tmp/'input.dff'
+                source.write_bytes(dff(ids,tuple(bits*512 for bits in
+                    dff_fields(self.inputs[name].read_bytes())[0]['timeline']),lsco))
+                dest=tmp/'out.wav'
+                report=tmp/'report.json'
+                self.must([self.args.sox,'-D','--report',report,source,
+                    '-e','signed-integer','-b','32',dest])
+                doc=json.loads(report.read_text())
+                actual=wav_fields(dest.read_bytes())
+                assert doc['source'][0]['channel_roles']==expected_roles,doc['source']
+                assert actual['channels']==len(expected_roles)
+                assert actual['mask']==expected_mask,actual['mask']
+                return dict(roles=expected_roles,mask=actual['mask'],
+                    samples_sha256=hashlib.sha256(actual['data']).hexdigest())
+        self.check('OI-IO-09_five_report_WAV_mask',lambda:surround_report_mask(
+            'five_lsco3',['FL','FR','FC','BL','BR'],0x37))
+        self.check('OI-IO-09_six_report_WAV_mask',lambda:surround_report_mask(
+            'six_lsco4',['FL','FR','FC','LFE','BL','BR'],0x3f))
         self.check('dff_context_to_dsf_unrepresentable_rejected',lambda:into_dsf('context'))
         self.check('dff_context_explicit_assignment_native_dsf5',lambda:into_dsf('context',True))
 
@@ -298,13 +325,9 @@ class Runner:
                        '-b','32' if float_output else '16',dest]
                 if reverse:args+=['remix','2','1','3','4']
                 result=self.call(*args)
-                if name=='ambiguous' and not (warn or explicit):
-                    assert result['exit']!=0 and not dest.exists(),result
-                    return {'reject':True}
                 assert result['exit']==0,result
                 w=wav_fields(dest.read_bytes())
-                expected_mask = 0 if warn and name=='ambiguous' and not explicit else (
-                    0x603 if explicit else 0xf)
+                expected_mask = 0x603 if explicit else (0x33 if name=='ambiguous' else 0xf)
                 assert (w['channels'],w['tag'],w['mask'])==(4,0xfffe,expected_mask),w
                 indices=(1,0,2,3) if name=='swap_lsco' or reverse else (0,1,2,3)
                 # For explicit order, original channels are already FL FR SL SR.
@@ -333,9 +356,9 @@ class Runner:
                             bytes=hashlib.sha256(w['data']).hexdigest())
         self.check('wav_float_mask_order_with_explicit_input_swap',lambda:wav('swap_lsco'))
         self.check('wav_pcm16_mask_order_with_explicit_input_swap',lambda:wav('swap_lsco',float_output=False))
-        self.check('wav_ambiguous_side_vs_back_reject',lambda:wav('ambiguous'))
-        self.check('wav_ambiguous_side_vs_back_unspecified_mask_override',lambda:wav('ambiguous',warn=True))
-        self.check('wav_ambiguous_explicit_side_assignment',lambda:wav('ambiguous',explicit=True))
+        self.check('wav_dff_surround_defaults_to_back',lambda:wav('ambiguous'))
+        self.check('wav_dff_surround_warning_policy_keeps_back_mask',lambda:wav('ambiguous',warn=True))
+        self.check('wav_dff_surround_explicit_side_assignment',lambda:wav('ambiguous',explicit=True))
         self.check('wav_remix_and_mask_order_compose_to_canonical_samples',lambda:wav('type5_standard',reverse=True))
 
         def wav_input_roles():
@@ -543,15 +566,6 @@ class Runner:
                 assert dest.exists() and 'discarding DSD channel layout' in r['stderr'],r
                 return dict(reject_before_create=True,warn_visible=True)
         self.check('metadata_loss_default_reject_explicit_warn',loss_policy)
-
-        def no_false_angle():
-            with tempfile.TemporaryDirectory() as tmp:
-                source=self.inputs['ambiguous']
-                dest=pathlib.Path(tmp)/'out.dsf'
-                r=self.call(self.args.sox,'-D',source,dest)
-                assert r['exit']!=0 and not dest.exists(),r
-                return dict(ambiguous_surround_not_mislabeled_as_dsf_back=True)
-        self.check('DSDIFF_surround_ambiguous_DSF_rejected',no_false_angle)
 
         (fixture_dir/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
         count_pass=sum(c['status']=='pass' for c in self.cases)
