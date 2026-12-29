@@ -119,7 +119,11 @@ def run(sox: Path, results: Path):
                 for n, pattern, channels in ((1, 'ones', 1), (7, '69', 2),
                                              (31, 'distinct', 1), (33, 'random', 2),
                                              (257, 'zeros', 2), (1025, 'ones', 2),
-                                             (8193, 'random', 2), (32769, 'distinct', 2)):
+                                             (8193, 'random', 2), (32769, 'distinct', 2),
+                                             # long enough for interior frames (edge
+                                             # continuation, owner patch 01)
+                                             (8193, 'ones', 2), (8193, 'zeros', 2),
+                                             (8193, '69', 2)):
                     binary = fixtures.bits(n, channels, pattern)
                     src = work / 'physical.dsf'
                     dst = work / 'actual.wav'
@@ -154,8 +158,9 @@ def run(sox: Path, results: Path):
                             interior = ((k * factor >= delay + factor) &
                                         (k * factor + delay + factor <= n - 1))
                             difference = (float(np.max(np.abs(observed[interior] - ideal[interior])))
-                                          if interior.any() else 0.)
-                            demand(np.isfinite(observed).all() and difference <= tolerance,
+                                          if interior.any() else None)
+                            demand(np.isfinite(observed).all() and
+                                   (difference is None or difference <= tolerance),
                                    f'independent DSD mismatch {rate}/{profile}/{backend}/'
                                    f'{pattern}/ch{channel}: {difference} > {tolerance}')
                             comparisons.append({'channel': channel, 'absolute_error_max': difference,
@@ -168,12 +173,15 @@ def run(sox: Path, results: Path):
                                       'pattern': pattern, 'samples': comparisons,
                                       'physical_sha256': hashlib.sha256(src.read_bytes()).hexdigest(),
                                       'actual_words_sha256': hashlib.sha256(payload).hexdigest()})
-    # The interior restriction must not leave any rate/profile untested.
+    # The interior restriction must not leave any rate/profile/pattern untested.
     for rate in RATES:
         for profile in PROFILES:
-            demand(any(c['native_hz'] == rate and c['profile'] == profile and
-                       sum(x['interior_frames'] for x in c['samples']) > 0 for c in cases),
-                   f'no interior witness frames for {rate}/{profile}')
+            for pattern in ('ones', '69', 'distinct', 'random', 'zeros'):
+                demand(any(c['native_hz'] == rate and c['profile'] == profile and
+                           c['pattern'] == pattern and
+                           all(x['interior_frames'] > 0 for x in c['samples'])
+                           for c in cases),
+                       f'no interior witness frames for {rate}/{profile}/{pattern}')
     # An independent regression self-test must detect changed chronology.
     arbitrary, _, _ = independent_reconstruction(fixtures.bits(8193, 1, 'random')[0],
                                                    fixtures.DSD64, 'mastering', coeff)
