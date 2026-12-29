@@ -279,7 +279,11 @@ sox_dsd_role_t lsx_dsd_role_from_dff_id(uint32_t id)
     case DFF_ID('S','R','G','T'):case DFF_ID('M','R','G','T'):return SOX_DSD_ROLE_FR;
     case DFF_ID('C',' ',' ',' '):return SOX_DSD_ROLE_FC;
     case DFF_ID('L','F','E',' '):return SOX_DSD_ROLE_LFE;
-    default:return SOX_DSD_ROLE_UNKNOWN; /* LS/RS is angle-ambiguous */
+    /* DFF does not encode a surround angle. Use SoX's conventional
+     * 5.0/5.1 back-channel roles, retaining the original IDs for DFF output. */
+    case DFF_ID('L','S',' ',' '):return SOX_DSD_ROLE_BL;
+    case DFF_ID('R','S',' ',' '):return SOX_DSD_ROLE_BR;
+    default:return SOX_DSD_ROLE_UNKNOWN;
   }
 }
 sox_bool lsx_dsd_lsco_consistent(const sox_dsd_layout_t *p)
