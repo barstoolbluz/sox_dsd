@@ -147,13 +147,21 @@ def native_oracle(p17_unit, native, meta, banks):
     assert got.size == (N + D - 1) // D
     taps, bound = composed_taps(banks, meta['stage_banks'])
     assert taps.size == 2 * G + 1
-    indices = sorted({0, 1, 2, 3, got.size // 2, got.size - 4,
-                      got.size - 3, got.size - 2, got.size - 1})
+    # Owner patch 01 (edge continuation) replaces zero padding at both
+    # stream edges, so this zero-boundary convolution is exact only where
+    # the whole tap support lies inside the stream. The edges are covered
+    # by the owner edge, edge-extended and edge-comparator checks.
+    lo = -(-G // D)
+    hi = (N - 1 - G) // D
+    assert 0 < lo and lo + 4 <= hi - 4 and hi < got.size
+    indices = sorted({lo, lo + 1, lo + 2, lo + 3, got.size // 2,
+                      hi - 3, hi - 2, hi - 1, hi})
     errors = []
     tap_idx = np.arange(taps.size, dtype=np.int64)
     for n in indices:
         ix = G + n * D - tap_idx
         selected = (ix >= 0) & (ix < N)
+        assert selected.all()
         vals = (2 * bits[ix[selected]].astype(np.int16) - 1).astype(np.longdouble)
         reference = float(np.sum(vals * taps[selected].astype(np.longdouble), dtype=np.longdouble))
         errors.append(abs(reference - float(got[n])))

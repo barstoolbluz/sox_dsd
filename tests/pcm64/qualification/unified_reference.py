@@ -143,19 +143,37 @@ def run(sox: Path, results: Path):
                             ideal, tolerance, delay = independent_reconstruction(
                                 bits, rate, profile, coeff)
                             observed = actual[:, channel]
-                            difference = float(np.max(np.abs(observed - ideal))) if frames else 0.
+                            # Owner patch 01 (edge continuation) replaces the zero
+                            # extension at both stream edges. This zero-extension
+                            # witness is exact only for output frames whose whole
+                            # support (delay native frames each side, plus one output
+                            # period of margin) lies inside the physical stream. The
+                            # edges are covered by the owner edge checks.
+                            factor = 32
+                            k = np.arange(frames)
+                            interior = ((k * factor >= delay + factor) &
+                                        (k * factor + delay + factor <= n - 1))
+                            difference = (float(np.max(np.abs(observed[interior] - ideal[interior])))
+                                          if interior.any() else 0.)
                             demand(np.isfinite(observed).all() and difference <= tolerance,
                                    f'independent DSD mismatch {rate}/{profile}/{backend}/'
                                    f'{pattern}/ch{channel}: {difference} > {tolerance}')
                             comparisons.append({'channel': channel, 'absolute_error_max': difference,
                                                 'conditional_envelope': tolerance,
-                                                'delay_native_frames': delay})
+                                                'delay_native_frames': delay,
+                                                'interior_frames': int(interior.sum())})
                         cases.append({'native_hz': rate, 'pcm_hz': hz, 'profile': profile,
                                       'backend': backend, 'native_frames': n,
                                       'pcm_frames': frames, 'channels': channels,
                                       'pattern': pattern, 'samples': comparisons,
                                       'physical_sha256': hashlib.sha256(src.read_bytes()).hexdigest(),
                                       'actual_words_sha256': hashlib.sha256(payload).hexdigest()})
+    # The interior restriction must not leave any rate/profile untested.
+    for rate in RATES:
+        for profile in PROFILES:
+            demand(any(c['native_hz'] == rate and c['profile'] == profile and
+                       sum(x['interior_frames'] for x in c['samples']) > 0 for c in cases),
+                   f'no interior witness frames for {rate}/{profile}')
     # An independent regression self-test must detect changed chronology.
     arbitrary, _, _ = independent_reconstruction(fixtures.bits(8193, 1, 'random')[0],
                                                    fixtures.DSD64, 'mastering', coeff)
