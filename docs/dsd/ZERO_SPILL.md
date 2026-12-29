@@ -41,9 +41,9 @@ the pair directly or computes both values and splices at derived reach.
 | Encoder | pcmdsd; consumes paired PCM and ends the lane |
 | Pass | stat, stats, noiseprof, dsdstat, spectrogram |
 | Native | rate; paired finite stages, literal FIR support |
-| Double | vol, gain, trim, pad, fade, delay, repeat, reverse, norm, upsample, downsample, contrast, saturation, dcshift, echo, echos, chorus, stretch, overdrive |
+| Double | vol, gain, trim, pad, fade, repeat, reverse, norm, upsample, downsample, contrast, saturation, dcshift, echo, echos, chorus, stretch, overdrive |
 | Double | allpass, band, bandpass, bandreject, bass, treble, equalizer, highpass, lowpass, deemph, riaa, biquad, phaser, sinc, fir, firfit, hilbert, loudness; local non-noise-shaping dither |
-| Shadow | remix, channels, swap, oops, earwax, compand, reverb |
+| Shadow | remix, channels, swap, oops, earwax, compand, reverb, delay |
 | Unpaired | Other effects; reference becomes continued, with a diagnostic at -V3 |
 
 The input combiner supports concatenate, mix, merge, multiply and input
@@ -60,7 +60,8 @@ pair through private SRC, packed and stereo pumps, and checkpoints.
 * dft_filter supplies ahead/behind support for sinc, fir, firfit and
   hilbert. Echo, echos and chorus provide delay reach. Delay, trim and
   other indexing effects carry their respective stream positions.
-* Biquad, compand, phaser and reverb supply settle lengths. The lane
+* Biquad, compand, phaser and reverb supply settle lengths; overdrive uses
+  the decay of its .995 DC blocker. The lane
   selects reference after the response's 2^-64 decay criterion.
 * The comparison tools record the bound, changed-word count and head
   and tail reach; the owner tables are not a substitute for local tests.
