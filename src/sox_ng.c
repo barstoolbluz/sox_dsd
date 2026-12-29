@@ -2806,6 +2806,22 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
   return layout;
 }
 
+/* Only known nonregular destinations bypass the native output-extent
+ * admission. An uninspectable or nonexistent path follows the original
+ * check, which handles filesystem and descriptor errors. */
+static int native_dsd_nonregular_output(const char *path)
+{
+#if defined(__linux__)
+  struct stat st;
+  if (!strcmp(path,"-"))
+    return !fstat(fileno(stdout),&st) && !S_ISREG(st.st_mode);
+  return !stat(path,&st) && !S_ISREG(st.st_mode);
+#else
+  (void)path;
+  return 0;
+#endif
+}
+
 /* WAV's PCM reader enforces its known frame extent. For a single direct
  * conversion, every input frame reaches the implicit encoder, and every
  * AUTO lane has its own int32 spool. Do not infer the extent of arbitrary
@@ -5399,7 +5415,7 @@ static int dsd_run_native_encode(void)
     }
   }
   layout=dsd_plan_output(ofile->filename,ofile->filetype);
-  if (format.length_known) {
+  if (format.length_known && !native_dsd_nonregular_output(ofile->filename)) {
     const sox_format_handler_t *handler=sox_write_handler(
         ofile->filename,ofile->filetype,NULL);
     uint64_t output_bytes;
@@ -5934,7 +5950,7 @@ static int dsd_run_native_transcode(void)
       goto cleanup;
     }
   }
-  if (have_length) {
+  if (have_length && !native_dsd_nonregular_output(ofile->filename)) {
     const sox_format_handler_t *handler=sox_write_handler(
         ofile->filename,ofile->filetype,NULL);
     uint64_t output_bytes;
