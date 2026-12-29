@@ -73,7 +73,9 @@ pair through private SRC, packed and stereo pumps, and checkpoints.
   speexdsp, ladspa, softvol, synth and sdm.
 * OI-W2-05 (2.0.1): combine sequence.
 * OI-W2-06 (2.0.1): some single-instance double-lane effects count
-  reference clips too; audio unaffected.
+  reference clips too; audio unaffected. Echo in the lane prints its
+  "output may saturate" advisory twice as often (stderr only, audio
+  identical; P77 ECHO_DIAGNOSTIC.txt).
 * OI-IO-09 (2.0.1): DFF LS/RS role mapping.
 * OI-W2-02 (1.1.x): separately qualified backport after 2.0.0;
   published releases unchanged.
