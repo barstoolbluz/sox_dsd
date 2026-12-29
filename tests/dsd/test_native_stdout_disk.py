@@ -5,6 +5,7 @@ p=argparse.ArgumentParser()
 p.add_argument('--sox',type=pathlib.Path,required=True)
 p.add_argument('--pcm',type=pathlib.Path,required=True)
 p.add_argument('--dsd',type=pathlib.Path,required=True)
+p.add_argument('--disk-only',action='store_true',help='Check only the approved disk-admission scope; the native writer may still refuse a device')
 a=p.parse_args()
 failures=0
 with tempfile.TemporaryDirectory() as td, open(os.devnull,'wb') as null:
@@ -15,6 +16,8 @@ with tempfile.TemporaryDirectory() as td, open(os.devnull,'wb') as null:
                 for label,dst in [('regular',regular),('null',null)]:
                     r=subprocess.run(cmd,stdout=dst,stderr=subprocess.PIPE,timeout=120)
                     ok=r.returncode==0 and b'disk admission' not in r.stderr
+                    if label=='null' and a.disk_only:
+                        ok=ok or (r.returncode==2 and b'stdout must be an empty, seekable regular file' in r.stderr and b'disk admission' not in r.stderr)
                     print(kind,fmt,label,'PASS' if ok else 'FAIL',r.returncode,r.stderr.decode(errors='replace').strip())
                     failures+=not ok
             r=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)
