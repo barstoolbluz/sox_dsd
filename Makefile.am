@@ -763,7 +763,7 @@ EXTRA_DIST += docs/dsd/handoffs/P12.md docs/dsd/handoffs/P12_CHECKPOINT.md \
 # P13 AVX-512F baseline, numeric/guard/ISA tests and host-bound matrix.
 EXTRA_DIST += docs/dsd/handoffs/P13.md docs/dsd/handoffs/P13_CHECKPOINT.md \
   src/dsd_kernels_avx512.c tests/dsd/test_p13.c \
-  tests/dsd/check_p13_isa.py tests/dsd/bench_p13_matrix.py
+  tests/dsd/check_p13_isa.py tests/dsd/test_clang_avx512_policy.py tests/dsd/bench_p13_matrix.py
 
 # P14 observational native statistics and versioned report contract.
 EXTRA_DIST += docs/dsd/handoffs/P14.md docs/dsd/handoffs/P14_CHECKPOINT.md \

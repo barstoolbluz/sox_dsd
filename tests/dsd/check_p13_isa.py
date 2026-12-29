@@ -64,7 +64,7 @@ def main():
         checks['avx512_no_known_non_F_subsets']=not bool(re.search(forbidden,asm))
         config=(build/'src/Makefile').read_text()
         checks['isolated_compiler_flags']=bool(re.search(
-            r'DSD_AVX512_CFLAGS\s*=.*-mavx512f\s+-mno-avx512dq\s+-mno-avx512bw\s+-mno-avx512vl\s+-mno-fma\s+-ffp-contract=off\s+-fno-lto',config))
+            r'DSD_AVX512_CFLAGS\s*=\s*(?:-mavx512f\s+-mno-avx512dq\s+-mno-avx512bw\s+-mno-avx512vl\s+-mno-fma|-mno-fma\s+-mavx512f\s+-mno-avx512dq\s+-mno-avx512bw\s+-mno-avx512vl\s+-U__FMA__)\s+-ffp-contract=off\s+-fno-lto',config))
         # Global ISA flags are permitted if the actual objects retain
         # their assigned instruction-set boundaries.
         checks['baseline_dispatch_no_avx']=not report['objects']['baseline_dispatch']['avx_mnemonics']

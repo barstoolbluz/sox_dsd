@@ -16,6 +16,13 @@
 # pragma GCC optimize ("fp-contract=off")
 #endif
 
+#if defined(__clang__)
+# if defined(__FMA__)
+#  error "AVX-512 DSD kernel must not enable FMA-dependent source paths"
+# endif
+# pragma clang fp contract(off)
+#endif
+
 #include "sox_i.h"
 #include "dsd_kernels.h"
 #define LSX_SDM_INLINE_DECISION 1

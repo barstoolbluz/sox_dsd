@@ -363,6 +363,26 @@ case "$host_cpu" in
         volatile double out[8]; _mm512_storeu_pd((double *)out,d);]])],
       [have_dsd_avx512=yes],[])
     AC_MSG_RESULT([$have_dsd_avx512])
+    dnl Clang's target feature dependency disables AVX512F with -mno-fma.
+    dnl Restore AVX512F and suppress the FMA-dependent preprocessing path.
+    dnl Strict FP contraction remains off; the compiled object is audited
+    dnl independently for FMA and all other out-of-tier instructions.
+    if test "$have_dsd_avx512" != yes; then
+      dsd_clang_avx512_flags='-mno-fma -mavx512f -mno-avx512dq -mno-avx512bw -mno-avx512vl -U__FMA__ -ffp-contract=off -fno-lto'
+      CFLAGS="$save_p11_CFLAGS $dsd_clang_avx512_flags"
+      AC_MSG_CHECKING([for Clang AVX-512F with non-FMA source and contraction policy])
+      AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <immintrin.h>
+#if !defined(__clang__) || !defined(__AVX512F__) || defined(__FMA__)
+#error incompatible target macros
+#endif
+]], [[__m512d d = _mm512_set1_pd(1.);
+        __m512i v = _mm512_setr_epi64(7,6,5,4,3,2,1,0);
+        d = _mm512_permutexvar_pd(v,d);
+        d = _mm512_maskz_mov_pd(0x7f,d);
+        volatile double out[8]; _mm512_storeu_pd((double *)out,d);]])],
+        [have_dsd_avx512=yes; DSD_AVX512_CFLAGS=$dsd_clang_avx512_flags],[])
+      AC_MSG_RESULT([$have_dsd_avx512])
+    fi
     CFLAGS=$save_p11_CFLAGS
     ;;
 esac
