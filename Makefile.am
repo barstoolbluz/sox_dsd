@@ -847,6 +847,7 @@ EXTRA_DIST += src/sdm_p17_candidates.h tests/dsd/test_p17.c \
 EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/handoffs/P18.md docs/dsd/handoffs/P18_CHECKPOINT.md \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \
+  docs/dsd/RELEASE_NOTES_2.0.0.md \
   docs/dsd/P18_RELEASE_MANIFEST.json docs/dsd/P18_RELEASE_MANIFEST.schema.json \
   tests/dsd/reference/p18_fixture_matrix.json tests/dsd/seal_p18_manifest.py \
   tests/dsd/fixtures/p18/p18-22579200-dff-8-1-1.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-17.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-32769.dff \
@@ -1183,3 +1184,13 @@ check-dsd-sdm512: all
 
 EXTRA_DIST += tests/dsd/test_sdm512_cli.py docs/dsd/SDM512_R15_INTEGRATION.md \
   docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_8_2026-12-03.md
+
+# SoX DSD 2.0.0: owner amendments 9-12 (read by the immutable guard) and the
+# documents that RELEASE_NOTES_2.0.0.md links to.
+EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_9_2026-12-28.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_10_2026-12-28.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_11_2026-12-29.md \
+  docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_12_2026-12-29.md \
+  docs/dsd/amendments/P21_HIGH_RATE_ENABLEMENT_2026-10-23.md \
+  docs/dsd/OUTSTANDING_ISSUES.md docs/dsd/ZERO_SPILL.md \
+  docs/dsd/PHASE01_OWNER_LEVEL_POLICY_2026-11-09.md
