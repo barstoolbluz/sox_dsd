@@ -285,9 +285,11 @@ def main():
                     ref=dict(rate=desc['rate'],channels=desc['channels'],
                         frames=desc['frames'],encoder_id=chosen,
                         output_sha256=sha(raw))
+                    # R15 v3 is the DSD512 default since 179ced1 (P73, AM19).
+                    want=('encode.mastering.v3.dsd512' if native==22579200
+                          else f'encode.mastering.v2.dsd{native//44100}')
                     okay=(desc['rate']==native and desc['channels']==2 and
-                          desc['frames']>0 and
-                          chosen==f'encode.mastering.v2.dsd{native//44100}')
+                          desc['frames']>0 and chosen==want)
                 store(key,'PASS' if okay else 'FAIL',dict(output=got,
                     expected='qualified v2 encoder, declared in plan and on disk',
                     reference=ref))
@@ -335,9 +337,12 @@ def main():
             got=command_result([args.sox,'--help'],environment)
             proc=subprocess.run([str(args.sox),'--help'],cwd=ROOT,env=environment,
                 stdin=subprocess.DEVNULL,capture_output=True,timeout=45)
-            matches=b'encode.mastering.vN.dsdNNN' in proc.stdout
+            # The help documents the pattern as encode.<profile>.vN.dsdNNN
+            # (unchanged since af69e13) and lists explicit versioned IDs.
+            matches=(b'encode.<profile>.vN.dsdNNN' in proc.stdout and
+                     b'encode.mastering.v2.dsd512' in proc.stdout)
             store(key,'PASS' if got['exit']==0 and matches else 'FAIL',
-                dict(output=got,expected='v1 and v2 explicit encoder IDs in CLI help',
+                dict(output=got,expected='versioned encoder ID pattern and explicit IDs in CLI help',
                     contains_versioned_id=matches))
         # A refusal that is NOT P18 and must survive its removal: native mode
         # moves native bits and cannot change DSD rate without reconstruction.

@@ -50,9 +50,10 @@ static int capabilities(void)
         LSX_DSD_OPERATION_READ)==LSX_DSD_CAP_UNSUPPORTED);
     CHECK(lsx_dsd_capability_check(high[i],LSX_DSD_ENDPOINT_DSF,
         LSX_DSD_OPERATION_TRANSPORT)==LSX_DSD_CAP_UNSUPPORTED);
-    /* the qualified encoder at each clock is v2, not the defective v1 */
+    /* the qualified encoder at each clock is not the defective v1: R15 v3 at
+     * DSD512 since 179ced1 (P73, AM19), v2 at DSD1024 */
     CHECK(!strcmp(r->encode_mastering_id,
-        high[i]==22579200u?"encode.mastering.v2.dsd512":"encode.mastering.v2.dsd1024"));
+        high[i]==22579200u?"encode.mastering.v3.dsd512":"encode.mastering.v2.dsd1024"));
   }
   /* one past the top supported rate stays unsupported */
   CHECK(lsx_dsd_capability_check(45158400u*2,LSX_DSD_ENDPOINT_DSF,

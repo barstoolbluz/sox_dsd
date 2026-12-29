@@ -124,11 +124,13 @@ static void unit(void)
      * cover the 1.1.2 mastering bank and unchanged wideband behavior. */
     CHECK(rate && rate->capabilities!=0);
     CHECK(rate->decode_mastering_id && rate->decode_wideband_id && rate->encode_mastering_id);
-    CHECK(master && wide && encoder && sdm);
+    /* 179ced1 (P73, AM19): the DSD512 default is the R15 controller, which
+     * has no SDM-8 sdm_profile; v2.dsd512 stays registered behind it. */
+    CHECK(master && wide && encoder && (i ? sdm!=NULL : encoder->sdm512_r15 && !sdm));
     /* the rate binds to v2, not to the defective v1 that still sits in the
      * table behind it and must stay unqualified */
     CHECK(encoder->qualified==1 && encoder->certificate_sha256==NULL);
-    CHECK(!strcmp(encoder->id,i?"encode.mastering.v2.dsd1024":"encode.mastering.v2.dsd512"));
+    CHECK(!strcmp(encoder->id,i?"encode.mastering.v2.dsd1024":"encode.mastering.v3.dsd512"));
     {
       const lsx_pcmdsd_profile *v1=lsx_pcmdsd_profile_find_id(hz,
           i?"encode.mastering.v1.dsd1024":"encode.mastering.v1.dsd512");
@@ -136,9 +138,14 @@ static void unit(void)
       for(unsigned coord=0;coord<8;coord++)
         CHECK(v1->bounds[coord]==lsx_pcmdsd_guards[i+3][coord]);
     }
-    CHECK(encoder->bounds!=NULL);
-    for(unsigned coord=0;coord<8;coord++)
-      CHECK(encoder->bounds[coord]==(i?lsx_pcmdsd_v2_guards:lsx_pcmdsd_p20_guards)[coord]);
+    {
+      /* The SDM-8 guard bounds stay with v2: the DSD1024 default and the
+       * retained (no longer default) v2.dsd512 profile. R15 has none. */
+      const lsx_pcmdsd_profile *g=i?encoder:lsx_pcmdsd_profile_find_id(hz,"encode.mastering.v2.dsd512");
+      CHECK(g && g->bounds!=NULL && (i || encoder->bounds==NULL));
+      for(unsigned coord=0;coord<8;coord++)
+        CHECK(g->bounds[coord]==(i?lsx_pcmdsd_v2_guards:lsx_pcmdsd_p20_guards)[coord]);
+    }
     CHECK(lsx_pcmdsd_qualified(hz));
     CHECK(master->intermediate_hz==(i?705600u:352800u) &&
           master->pass_hz==(i?120000u:88200u) &&
@@ -158,10 +165,16 @@ static void unit(void)
     for(unsigned j=0;j<info.stages;j++)
       CHECK(info.phases[j]==((info.delay_native_frames>>j)&1u));
     lsx_dsd_reconstruction_destroy(d);
-    CHECK(sdm_profile_rate(sdm)==hz && sdm_profile_working_rate(sdm)==176400);
-    CHECK(!sdm_profile_find("encode.mastering.v1.dsd256",hz));
-    CHECK(!sdm_profile_find(encoder->id,11289600));
-    CHECK(!sdm_profile_find(encoder->id,hz/2));
+    {
+      /* SDM-8 profile of the clock: the default at DSD1024, the retained
+       * v2.dsd512 at DSD512 (R15 is the DSD512 default since 179ced1). */
+      const char *sdm_id=i?encoder->id:"encode.mastering.v2.dsd512";
+      const sdm_profile_t *s8=sdm_profile_find(sdm_id,hz);
+      CHECK(s8 && sdm_profile_rate(s8)==hz && sdm_profile_working_rate(s8)==176400);
+      CHECK(!sdm_profile_find("encode.mastering.v1.dsd256",hz));
+      CHECK(!sdm_profile_find(sdm_id,11289600));
+      CHECK(!sdm_profile_find(sdm_id,hz/2));
+    }
     CHECK(lsx_dsd_effective_bandwidth(wide->pass_hz,wide->intermediate_hz,705600)
         <=335160.0);
     if(i){
@@ -275,7 +288,15 @@ static void encode(void)
     lsx_pcmdsd_destroy(p);p=NULL;
     /* Overload and sticky failure must remain effective even with UNQUALIFIED
      * candidate bounds (the normal .5 sample envelope is not optional). */
-    CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,NULL,NULL,&p)==SOX_DSD_OK && p);
+    /* At DSD512 the default (R15) is streaming-only: the per-sample
+     * candidate API is unsupported there. Keep this SDM-8 envelope check on
+     * the retained v2.dsd512 path by naming its candidate bounds. */
+    if(!i){
+      CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,NULL,NULL,&p)==SOX_DSD_OK && p);
+      {double over=.75;CHECK(lsx_pcmdsd_modulate(p,&over,native,1)==SOX_DSD_UNSUPPORTED);}
+      lsx_pcmdsd_destroy(p);p=NULL;
+    }
+    CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,NULL,i?NULL:lsx_pcmdsd_p20_guards,&p)==SOX_DSD_OK && p);
     {double over=.75,quiet=.05;size_t taken=1,capacity=1;
      lsx_pcmdsd_report report;
      CHECK(lsx_pcmdsd_modulate(p,&over,native,1)==SOX_DSD_NUMERIC_ERROR);
