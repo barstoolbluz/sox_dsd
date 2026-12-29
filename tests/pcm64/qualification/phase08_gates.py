@@ -53,7 +53,7 @@ def main():
                 assert data['accepted_v2_fixtures']==19 and data['mutation_rejection']=='PASS'
                 assert data['unified_decoder_reference_approval']=='OPEN'
             if tag=='unified-decoder':
-                assert data['case_count']==64 and data['d16_reference_approval']=='OPEN'
+                assert data['case_count']==88 and data['d16_reference_approval']=='OPEN'
             if tag=='audited-metrology': assert data['case_count']==12
             if tag=='float-boundary':
                 assert data['case_count']>=8 and data['injected_adapter_check_count']>=26
@@ -62,9 +62,15 @@ def main():
                 assert data['native_src_witness_count']==8
                 assert len(data['primitive_and_composed_cases'])==8
                 assert len(data['negative_controls'])==4
+                assert data['snapshot_mutations_rejected']=={
+                    '2':['tap','clock','unapproved-bin'],
+                    '4':['tap','clock','unapproved-bin','W2-revert-975',
+                         'W2-revert-5070','W2-revert-7219']}
             if tag=='p3-final-src':
                 assert data['case_count']==32 and len(data['wrong_tail_mutants'])==2
                 assert data['d11_universal_p3_bound']=='OPEN'
+                assert all(0 <= row['continued_abs_error'] <= row['continued_finite_screen']
+                           for c in data['cases'] for row in c['rows'])
             if tag=='d6-libm':
                 assert data['sample_count']>=41
                 assert data['d6_pow_universal_error_premise']=='OPEN'
@@ -82,6 +88,8 @@ def main():
                 assert data['screen_multiplier_512_is_a_theorem'] is False
                 assert len(data['routes'])==6
                 assert data['finite_witness_count']['composed_rows_checked']>=200
+                assert data['finite_witness_count']['native_decoder']==88
+                assert data['finite_witness_count']['negative_controls_rejected']==15
                 assert data['finite_witness_count']['C_strtod_and_linked_libm_rechecked']>=41
                 assert data['release_authorized'] is False
             if tag=='v3-analysis-v1':

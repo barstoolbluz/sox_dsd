@@ -47,6 +47,71 @@ FRONTEND_FROZEN_FILES = (
     'src/dsd_kernels_scalar.c',
 )
 
+# W2 commit 4eb9ce3389cfb0ba5b515e6392167a754ecb1cc8 changed the
+# FFT4G twiddle generator, not the source FIR design or clock. Replaying the
+# sealed taps with the exact parent FFT reproduces every sealed bin; replay
+# with the W2 FFT changes only these three indexed words in the 4x stage.
+# Preserve byte equality for the entire snapshot after this exact transform.
+_W2_FFT_BIN_TRANSITIONS = {
+    975: ('0x1.f492206c20ce2p-11', '0x1.f492206c20ce1p-11'),
+    5070: ('-0x1.dee7842e3af28p-51', '-0x1.dee7842e3af26p-51'),
+    7219: ('0x1.54bp-53', '0x1.54ap-53'),
+}
+_W2_FFT_SOURCE = {
+    'src/fft4g.c': 'eb34f4c63235e308b25c9c00e0aa0124db5130a8fc8f0d501590869b36bdb70c',
+    'src/dsd_compat_math/legacy-trig.c': '12b2ade37fb5aec6c73dcfcad01298fe4372234fd7bf8966243bae5aaf876d11',
+    'src/dsd_compat_math/legacy-trig.h': '4eaac18c458cc9fa7caf208c7bba1954fc7a0c38565fa75d6344fa8afbb295de',
+    'src/dsd_compat_math/legacy-trig-i.h': 'e0a95bd7d5dc071d59ac87d62ba57b76a51c1dc9dfb665e24eab22c3f9524c93',
+    'src/dsd_compat_math/legacy-table.h': '0cdd9adde27fd9d0ec1e8bb7fa40e8661a42a0f3e2e116915d1558ea19665889',
+}
+
+def _snapshot_bytes(data):
+    return (json.dumps(data, separators=(',', ':')) + '\n').encode()
+
+def expected_stage_snapshot(sealed, multiplier):
+    if multiplier == 2:
+        return sealed
+    demand(multiplier == 4, 'unrecognized frozen stage')
+    data = json.loads(sealed)
+    demand(_snapshot_bytes(data) == sealed, 'noncanonical sealed stage')
+    words = data['stages'][0]['fft4g_realized_bins']
+    for index, (before, after) in _W2_FFT_BIN_TRANSITIONS.items():
+        demand(words[index] == before, f'W2 predecessor FFT bin {index} changed')
+        words[index] = after
+    return _snapshot_bytes(data)
+
+def verify_stage_snapshot(sealed, observed, multiplier):
+    demand(observed == expected_stage_snapshot(sealed, multiplier),
+           f'{multiplier}: production SRC coefficients or clock changed outside exact W2 FFT transition')
+
+def stage_snapshot_controls(sealed, observed, multiplier):
+    # Require exact comparison to reject changed taps, clock and any bin;
+    # also reject reverting each individually approved W2 transition.
+    data = json.loads(observed)
+    mutations = [('tap', 'coefficients', 0, '0x1p-40'),
+                 ('clock', 'L', None, data['stages'][0]['L']+1),
+                 ('unapproved-bin', 'fft4g_realized_bins', 0, '0x1p-40')]
+    if multiplier == 4:
+        mutations += [(f'W2-revert-{i}', 'fft4g_realized_bins', i, before)
+                      for i,(before,after) in _W2_FFT_BIN_TRANSITIONS.items()]
+    passed = []
+    for name, field, index, replacement in mutations:
+        mutant = json.loads(observed)
+        stage = mutant['stages'][0]
+        if index is None:
+            demand(stage[field] != replacement, 'ineffective clock mutation')
+            stage[field] = replacement
+        else:
+            demand(stage[field][index] != replacement, 'ineffective word mutation')
+            stage[field][index] = replacement
+        try:
+            verify_stage_snapshot(sealed, _snapshot_bytes(mutant), multiplier)
+        except AssertionError:
+            passed.append(name)
+        else:
+            raise AssertionError(f'{multiplier}: accepted {name} mutation')
+    return passed
+
 def verify_frozen_encoder_frontend(source):
     """Pin exactly the accepted P2 route, not the Phase 08-changed decoder.
 
@@ -78,6 +143,8 @@ def verify_frozen_encoder_frontend(source):
             observed = sha_file(source/name)
         demand(want and observed==want,
                f'certified encoder front end changed: {name}')
+    for name,want in _W2_FFT_SOURCE.items():
+        demand(sha_file(source/name)==want, f'W2 FFT source changed: {name}')
     for name,want in contract['src_stage_files'].items():
         demand(sha_file(REFERENCE/name)==want,
                f'predecessor independent SRC snapshot changed: {name}')
@@ -246,7 +313,7 @@ def execute(source:Path,exporter:Path,src_probe:Path,cascade:Path,results:Path):
     results.mkdir(parents=True,exist_ok=True)
     att=verify_frozen_encoder_frontend(source)
     rows=[];controls=[];snapshots={};max_src_err=0.;max_cascade_err=0.
-    native_checks=[];max_native_err=0.;attenuated_checks=[]
+    native_checks=[];max_native_err=0.;attenuated_checks=[];snapshot_controls={}
     with tempfile.TemporaryDirectory(prefix='p08-cascade-',dir=results) as d:
         tmp=Path(d)
         for multiplier,native in ((2,2822400),(4,5644800)):
@@ -254,9 +321,11 @@ def execute(source:Path,exporter:Path,src_probe:Path,cascade:Path,results:Path):
             snap=tmp/f'stage-{multiplier}.json'
             invoke([exporter,SOURCE_RATE,working,snap])
             accepted=REFERENCE/f'stage-{multiplier}.json'
-            demand(snap.read_bytes()==accepted.read_bytes(),
-                   f'{multiplier}: production SRC coefficients or clock changed')
-            stage_op=load_snapshot(accepted)
+            verify_stage_snapshot(accepted.read_bytes(), snap.read_bytes(), multiplier)
+            snapshot_controls[str(multiplier)]=stage_snapshot_controls(
+                accepted.read_bytes(), snap.read_bytes(), multiplier)
+            # Independently reconstruct/validate the actual packed bins too.
+            stage_op=load_snapshot(snap)
             demand(stage_op.input_hz==SOURCE_RATE and stage_op.output_hz==working
                    and len(stage_op.stages)==1,
                    f'unexpected actual SRC stage decomposition at {working} Hz')
@@ -418,6 +487,9 @@ def execute(source:Path,exporter:Path,src_probe:Path,cascade:Path,results:Path):
         'binary_sha256':{name:sha256(binary) for name,binary in (
             ('src_exporter',exporter),('src_probe',src_probe),('cascade_probe',cascade))},
         'snapshots':snapshots,'primitive_and_composed_cases':rows,
+        'exact_w2_fft_source_sha256':_W2_FFT_SOURCE,
+        'exact_w2_fft_bin_transitions':_W2_FFT_BIN_TRANSITIONS,
+        'snapshot_mutations_rejected':snapshot_controls,
         'negative_controls':controls,'native_src_witnesses':native_checks,
         'native_src_witness_count':len(native_checks),
         'nonzero_headroom_resonator_input_checks':attenuated_checks,

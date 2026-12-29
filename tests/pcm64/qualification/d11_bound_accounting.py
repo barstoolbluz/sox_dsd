@@ -142,20 +142,52 @@ def verify_receipt_source_hashes(data, source):
 
 
 def verify_witnesses(p2, p3, decoder, libm):
-    require(len(decoder['cases']) == 64, '64 independently reconstructed DSD cases absent')
+    expected = {(rate, profile, backend, n, pattern, channels)
+                for rate in (2822400, 5644800)
+                for profile in ('mastering', 'wideband')
+                for backend in ('scalar', 'auto')
+                for n, pattern, channels in ((1,'ones',1),(7,'69',2),
+                    (31,'distinct',1),(33,'random',2),(257,'zeros',2),
+                    (1025,'ones',2),(8193,'random',2),(32769,'distinct',2),
+                    (8193,'ones',2),(8193,'zeros',2),(8193,'69',2))}
+    require(decoder['case_count'] == len(decoder['cases']) == 88 and
+            {(c['native_hz'],c['profile'],c['backend'],c['native_frames'],
+              c['pattern'],c['channels']) for c in decoder['cases']} == expected,
+            '88 independently reconstructed DSD cases absent or changed')
+    covered = set()
     for c in decoder['cases']:
         require(c['native_hz'] in (2822400, 5644800) and
                 c['profile'] in ('mastering', 'wideband') and
                 c['backend'] in ('scalar', 'auto'), 'unknown native decoder witness')
         for sample in c['samples']:
-            require(0 <= sample['absolute_error_max'] <= sample['conditional_envelope'],
+            # Recompute the exact number of interior frames from the owner
+            # witness definition; null may only represent an empty interior.
+            delay = sample['delay_native_frames']
+            lo = (delay + 32 + 31)//32
+            hi = min(c['pcm_frames']-1, (c['native_frames']-1-delay-32)//32)
+            count = max(0, hi-lo+1)
+            require(sample['interior_frames'] == count,
+                    'native P3 interior count changed')
+            error = sample['absolute_error_max']
+            require((count == 0 and error is None) or
+                    (count > 0 and error is not None and
+                     0 <= error <= sample['conditional_envelope']),
                     'native P3 sample exceeds independent finite screen')
+        require(len(c['samples']) == c['channels'], 'native channel witness absent')
+        if all(x['interior_frames'] > 0 for x in c['samples']):
+            covered.add((c['native_hz'],c['profile'],c['backend'],c['pattern']))
+    require(covered == {(r,p,b,pat) for r,p,b,n,pat,ch in expected},
+            'native P3 interior coverage incomplete')
     require(p3['case_count'] == 32 and len(p3['cases']) == 32 and
             len(p3['wrong_tail_mutants']) == 2, 'P3 final-SRC cases incomplete')
     require(len(p2['primitive_and_composed_cases']) == 8 and
             p2['native_src_witness_count'] == 8 and
             len(p2['native_src_witnesses']) == 8, 'P2 SRC/FIR witnesses incomplete')
-    require(len(p2['negative_controls']) == 4 and
+    require(p2['snapshot_mutations_rejected'] == {
+                '2':['tap','clock','unapproved-bin'],
+                '4':['tap','clock','unapproved-bin','W2-revert-975',
+                     'W2-revert-5070','W2-revert-7219']} and
+            len(p2['negative_controls']) == 4 and
             all(c['status'] == 'REJECTED' for c in p2['negative_controls']) and
             all(c['status'] == 'REJECTED' for c in p3['wrong_tail_mutants']),
             'negative controls not rejected')
@@ -163,13 +195,26 @@ def verify_witnesses(p2, p3, decoder, libm):
             len(libm['samples']) == libm['sample_count'] and
             max(libm['observed_max_pow_ulps'], libm['observed_max_exp_ulps']) < 2,
             'libm operand witness corpus incomplete or above finite screen')
+    expected_p3 = {(r,p,k,n) for r in (2822400,5644800)
+                   for p in ('mastering','wideband') for k in ('scalar','auto')
+                   for n in (33,8193,32787,131073)}
+    require({(c['native_hz'],c['profile'],c['kernel'],c['input_dsd_frames'])
+             for c in p3['cases']} == expected_p3, 'P3 final SRC route coverage changed')
     for c in p3['cases']:
+        target = (c['input_dsd_frames']*96000+c['native_hz']//2)//c['native_hz']
+        require(c['output_pcm_frames'] == target and
+                [row['frame'] for row in c['rows']] ==
+                sorted(i for i in {0,1,2,target//2-1,target//2,target//2+1,
+                                   target-3,target-2,target-1} if 0<=i<target),
+                'P3 original sampled output rows absent')
         require(c['profile'] in ('mastering', 'wideband') and
                 c['kernel'] in ('scalar', 'auto') and
                 c['native_hz'] in (2822400, 5644800), 'unexpected P3 route')
         for row in c['rows']:
             require(0 <= row['abs_error'] <= row['finite_screen'],
                     'P3 final-SRC sample breaks its original numerical screen')
+            require(0 <= row['continued_abs_error'] <= row['continued_finite_screen'],
+                    'P3 continued SRC sample exceeds independent finite screen')
     for c in p2['native_src_witnesses']:
         require(c['rate_hz'] in (2822400, 5644800), 'unrecognized P2 native rate')
         for row in c['native_src_stage_rows']:
@@ -270,6 +315,8 @@ def run(results, sox, source):
     libm = receipt(r('d6-libm/gain-libm-reference.json'), 'PASS_FINITE_WITNESSES_ONLY')
     verify_witnesses(p2, p3, dec, libm)
     verify_receipt_source_hashes(p3, source)
+    for name, digest in p2['exact_w2_fft_source_sha256'].items():
+        require(sha(source/name) == digest, 'W2 FFT source changed: '+name)
     verify_receipt_source_hashes(libm, source)
     operand_count = recheck_runtime_libm_samples(libm)
     require(p3['sox_sha256'] == sha(sox), 'decoder binary changed since SRC witness')
@@ -340,7 +387,7 @@ def run(results, sox, source):
                  x['dsd_hz'] == c['native_hz'] and x['profile'] == c['profile'])
         budget = float(m['fir_out_error_upper_ieee'])
         for sample in c['samples']:
-            require(sample['absolute_error_max'] <= budget,
+            require(sample['absolute_error_max'] is None or sample['absolute_error_max'] <= budget,
                     'native decoder exceeds computed IEEE FIR gamma budget')
     for c in p2['primitive_and_composed_cases']:
         m = next(x for x in source_model if x['route'] == 'P2_encode' and
@@ -380,9 +427,9 @@ def run(results, sox, source):
         'screen_multiplier_512_is_a_theorem': False,
         'model': 'exact stored-tap per-phase infinity norms; stagewise gamma and eta; '
                  'unproven 512*log2(N) FFT4G finite screen',
-        'finite_witness_count': {'native_decoder': 64, 'final_src': 32,
+        'finite_witness_count': {'native_decoder': 88, 'final_src': 32,
              'working_src': 8, 'native_src': 8, 'libm': libm['sample_count'],
-             'negative_controls_rejected': 6, 'composed_rows_checked': comparisons,
+             'negative_controls_rejected': 15, 'composed_rows_checked': comparisons,
              'C_strtod_and_linked_libm_rechecked': operand_count},
         'source_sha256': {rel: sha(source/rel) for rel in
             ('src/rate.c', 'src/fft4g.c', 'src/rate_poly_fir0.h',
@@ -432,6 +479,15 @@ def self_test(results=None):
             pass
         else:
             raise AssertionError('over-budget output mutant was accepted')
+        wrong = copy.deepcopy(p3)
+        first = wrong['cases'][0]['rows'][0]
+        first['continued_abs_error'] = 2*first['continued_finite_screen']
+        try:
+            verify_witnesses(p2, wrong, dec, libm)
+        except InvalidEvidence:
+            pass
+        else:
+            raise AssertionError('over-budget continued output mutant was accepted')
         wrong = copy.deepcopy(p3['source_operator_snapshots']['88200'])
         wrong['sha256'] = '0'*64
         try:

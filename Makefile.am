@@ -1056,6 +1056,7 @@ EXTRA_DIST += docs/dsd/PHASE08_IMPLEMENTATION_STATUS_2026-11-21.md \
   tests/pcm64/qualification/unified_reference.py \
   tests/pcm64/qualification/float_boundary.py \
   tests/pcm64/qualification/decoder_boundary_inject.c \
+  tests/pcm64/qualification/final_src_pair_trace.c \
   tests/pcm64/qualification/final_src_reference.py \
   tests/pcm64/qualification/gain_libm_reference.py \
   tests/pcm64/qualification/coremath_gain_probe.c \
