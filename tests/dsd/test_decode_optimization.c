@@ -134,12 +134,15 @@ static void errors_and_boundaries(const char *tier)
     const lsx_dsd_frontend_profile *f=lsx_dsd_frontend_profile_find(natives[r],profile);
     /* The edge continuation (8e61259, 279c29b) also reserves both edge
      * clocks; the decoder and reconstruction share this one limit. */
-    const uint64_t limit=lsx_dsd_reconstruction_real_frame_limit(d->front);
+    const uint64_t factor=natives[r]/f->intermediate_hz;
+    const uint64_t limit=UINT64_MAX-f->delay_native_frames-factor-
+        d->front->pre_len-d->front->post_frames*factor;
     size_t in=8,cap=8;
     uint64_t expected;
     ++serial;
-    REQUIRE(d->native_limit==limit &&
-        limit<=UINT64_MAX-f->delay_native_frames-natives[r]/f->intermediate_hz);
+    REQUIRE(d->front->pre_len==d->front->pre_frames*factor);
+    REQUIRE(lsx_dsd_reconstruction_real_frame_limit(d->front)==limit &&
+        d->native_limit==limit);
     /* A real stream reaches the limit only after the edge start hold and
      * its replay (owner patch 01). Leave both with real native frames and
      * drain the held PCM before moving the counters near the limit. */
