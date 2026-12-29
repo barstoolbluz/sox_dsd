@@ -29,7 +29,23 @@ static double *p15_capture_design_lpf_checked(double, double, double, double, in
 #define lsx_rate_f64_checkpoint_bytes p15_local_rate_f64_checkpoint_bytes
 #define lsx_rate_f64_checkpoint_copied p15_local_rate_f64_checkpoint_copied
 #define lsx_rate_f64_checkpoint_required p15_local_rate_f64_checkpoint_required
+/* Global rate.c symbols added after P15 (pairing, legacy effect, zero-spill lane). */
+#define lsx_rate_f64_create_pair p15_local_rate_f64_create_pair
+#define lsx_rate_f64_create_decoder_pair p15_local_rate_f64_create_decoder_pair
+#define lsx_rate_f64_create_legacy_effect p15_local_rate_f64_create_legacy_effect
+#define lsx_rate_f64_process_pair p15_local_rate_f64_process_pair
+#define lsx_rate_f64_finish_pair p15_local_rate_f64_finish_pair
+#define lsx_rate_f64_align_decode_prefix p15_local_rate_f64_align_decode_prefix
+#define lsx_rate_f64_legacy_padding p15_local_rate_f64_legacy_padding
+#define lsx_rate_flow_lane p15_local_rate_flow_lane
+#define lsx_rate_drain_lane p15_local_rate_drain_lane
+/* rate.c uses the W2 compat trigonometry (4eb9ce3). The shared library does
+ * not export it, so compile a renamed private copy into this test too. */
+#define dsd_compat_sin p15_local_dsd_compat_sin
+#define dsd_compat_cos p15_local_dsd_compat_cos
+#define dsd_compat_sincos p15_local_dsd_compat_sincos
 #include "../../src/rate.c"
+#include "../../src/dsd_compat_math/legacy-trig.c"
 #undef lsx_design_lpf
 #undef lsx_design_lpf_checked
 #include <inttypes.h>
