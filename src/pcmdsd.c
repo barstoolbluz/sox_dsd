@@ -786,15 +786,6 @@ static sox_dsd_status_t predictive_failure(lsx_pcmdsd *p,int status)
 static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t n)
 {
   size_t j,take=n;
-  if (p->profile->sdm512_r15) {
-    int status;
-    for (j=0;j<n;++j)
-      if (isfinite(in[j]) && fabs(in[j])>p->report.peak) p->report.peak=fabs(in[j]);
-    status=lsx_sdm512_push(&p->sdm512,in,n);
-    if (status) return predictive_failure(p,status);
-    p->native_received+=n;return SOX_DSD_OK;
-  }
-
   for (j=0;j<n;++j) {
     if (!isfinite(in[j])) {
       fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,in[j],UINT_MAX);
@@ -806,7 +797,10 @@ static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t 
       p->report.first_bad_frame=p->native_received+j;return p->error;
     }
   }
-  {
+  if (p->profile->sdm512_r15) {
+    int status=lsx_sdm512_push(&p->sdm512,in,n);
+    if (status) return predictive_failure(p,status);
+  } else {
     int status=p->sdm7?lsx_sdm7_stream_push(p->sdm7,in,&take):lsx_sdm12_stream_push(p->sdm12,in,&take);
     if (status || take!=n) return predictive_failure(p,status?status:(p->sdm7?LSX_SDM7_ARGUMENT:BEAM_INVARIANT));
   }
