@@ -250,8 +250,8 @@ AM8_NEW = {'src/dsd_sdm512.c': '68e75be2fe2180cb5ebb9d7180c25ce5aa18982b39abd419
 # Owner AM3 activation, 2026-12-28. The older tables remain immutable.
 # Each source tuple is (old terminal, P11, ACT, static); the last three
 # values are the endpoints checked by the unchanged independent ledger.
-AMENDMENT8 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_8_2026-12-28.md'
-AMENDMENT8_SHA256 = 'cc723fb4889353020c6d98ed4b5a38d2aca64c1c4e276aec6d45bc99cf954b1c'
+AMENDMENT9 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_9_2026-12-28.md'
+AMENDMENT9_SHA256 = 'cc723fb4889353020c6d98ed4b5a38d2aca64c1c4e276aec6d45bc99cf954b1c'
 AM3_ACTIVATED_SOURCE = {'configure.ac': ('4f6274c125aabcd36e0c5027f40289d7b6dd875d15b8c580e134e2b9aba07c4f',
                   'cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
                   '60aa8d268cab9b52a681adaf10ea13a449dc67aa6e8fb219a16c29a41ffa2881',
@@ -327,12 +327,57 @@ AM3_ACTIVATED_FROZEN = {'AM3_FROZEN': {'src/sdm12/r16/asm_hot.h': ('d23cb0db76ee
                                                 '2ee296c31d75619d9ed836a43f495453f70ee140869c85a4cef7c89c95a89dce')}}
 
 
+# Owner D1, amendment 10: independently verified 58-commit/17-path ledger
+# and the scoped D3 terminal change. Older tables remain unchanged.
+AMENDMENT10 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_10_2026-12-28.md'
+AMENDMENT10_SHA256 = '7c42b899cea3fd0a8b89f70a66f39e7c0ed7434cf78002db183c04796c03e9db'
+P79_AM3_SOURCE = {'configure.ac': ('cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
+                  'a8d8ef7bee8dc912de1025998ba7d7b94658e58bc84228655b65805c659c72a9'),
+ 'src/Makefile.am': ('4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
+                     '1fcd9b8db63beebb02451f4cf2c7e8658f7d8dcc5cbb00f47c3919bf5b5ac1f9'),
+ 'src/dsd.c': ('64d1f6a0fe4ab0fdd75d7ce6192e3448da46abc7a241766b42c346dc921088f0',
+               '1b8073e653df11b24d69f53b377e6243a281b975a3877ccea8486e3c69d66c17'),
+ 'src/dsd.h': ('e3cf92532188a59092f7022e61adf51b967232c569fb5de5922e7aedaf4b90e0',
+               '1e65b5e664b64ab1d768d73212370b346013629cd94618e87e5d2925ecb66dca'),
+ 'src/dsd_f64.c': ('7bb9b4301054b3cbefc81ead53aac002f6a09dac9630160761832ceb052ac04e',
+                   'a078b85065bf8309faeb26c149302f54f9d751c477f7d3f615c9ebb134bd6dfe'),
+ 'src/dsd_f64.h': ('dc88a6880ed0f09d0579254c82bd21430a6529ab69150b1fdcd1ed35938e341c',
+                   'e5711fd4d24707986fbc578bb59dc24c297f1f46e7912f5e2451266b3e6ecf76'),
+ 'src/dsd_plan.c': ('a6f3802482016aee3ae5827924f70960241e67fedf7cfdbc34561f5bbe2dfa8a',
+                    'a20b380579339b8af7caa190132f42e92d76498d111c6810b11a50c09bad3570'),
+ 'src/dsd_sdm12.c': ('2338b50bff1690fb75aa6cef6f62707f82e5a881354bb300daf4248ea5301cf9',
+                     '900675a4c12b547fd11fe303ed00ad7d91d6707c98cc1bce27271aaf85aa2079'),
+ 'src/dsd_stats.c': ('69ca798b9a979aab17faae76194ab6bc8baf76cb26135f06140ffd610988c820',
+                     '6ed78074eaee63157fca0a991dbd4cfd943063a87b33096b889934f800551be2'),
+ 'src/effects.c': ('1546d7fb59ff5d4285010972240eb06b0917f1bf39fafe15337eab7f5fdffd30',
+                   '31882ef07379d7d70a479cdb1ac9567dda9d1d05d8bbd89220e3a30c2ceb8ca3'),
+ 'src/effects_i_dsp.c': ('84609d14ed1c1a5e50fb084b0b53d6d3f2e78fcea26ce623ec7cd783605aa6ac',
+                         '85476a509f1dcac794d234be2a451229beaf1a7a0d8bcd28fe949819f5660238'),
+ 'src/pcmdsd.c': ('6d94acb88be802f6390f9f064392bc9af6a805f588a1bb8cdad8217fd1614819',
+                  'bfe3bf1e243a2423027b9c52750e89c4d783c29d2fe89dd639d47ed9da08aee5'),
+ 'src/pcmdsd.h': ('94247195c08f0bd2a1bf8dd2df53b7527c14618d153ea60508a5000e2eba9dd9',
+                  'f985a47746c52594febb21eaccbbda51d70796a22c30fad0f17070de84e83ea8'),
+ 'src/sox_ng.c': ('753d840ef6e6f95fdb6d4e63ea417eeddf90638465446349a238b81f291c24fa',
+                  'b46544d31bc580f16ae4867d6813fee39ceb604e200990f054febc1a86b6c6eb')}
+P79_AM6_FROZEN = {'src/dsd_sdm7.c': ('88cc47bdb0cfe4fff512b98518a492e7b9c97043dfde484fce5ed8e77aae3f06',
+                    '8f38a31ee22a7636ee3aab52ef62ff3c2c2789c85ca2d5abf1e45257cf6f2638'),
+ 'src/dsd_sdm7.h': ('d765c726778a1f3ac902f4c69fd32fefc0cbcc71585aa06ba3eaf2e516618e44',
+                    '19564152152197dd9d851ec94ef49b9cefe13d87d15e5ade0c01da68ed64a170')}
+P79_AM1_SOURCE = {'src/dsd_decode.c': ('057f70876f66b70b54441b6d7259151ccd2a0463',
+                      'f6b8a3a1a1eb9590f6626d13b9e87e0003db2a28eb6e5aeeb15607525b61c867')}
+
+
 def activated_frozen(table: str, original: dict) -> dict:
     result = original.copy()
     for path, (prior, final) in AM3_ACTIVATED_FROZEN.get(table, {}).items():
         if result.get(path) != prior:
             raise AssertionError(f'AM3 activation frozen predecessor mismatch: {path}')
         result[path] = final
+    if table == 'AM6_NEW':
+        for path, (prior, final) in P79_AM6_FROZEN.items():
+            if result.get(path) != prior:
+                raise AssertionError(f'P79 frozen predecessor mismatch: {path}')
+            result[path] = final
     return result
 
 
@@ -371,6 +416,12 @@ def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None)
             raise AssertionError(f'AM3 activation predecessor mismatch: {path}')
         approved = tuple(endpoints)
         amendments.append('AM3 activation 2026-12-28')
+    if path in P79_AM3_SOURCE:
+        prior, final = P79_AM3_SOURCE[path]
+        if prior not in approved:
+            raise AssertionError(f'P79 source predecessor mismatch: {path}')
+        approved = (*approved, final)
+        amendments.append('AM10 owner ledger approval 2026-12-28')
     actual = digest(raw)
     if actual not in approved:
         raise AssertionError(f'UNAUTHORIZED AM3 SOURCE CHANGE: {path}')
@@ -426,6 +477,15 @@ def validate_am3_sources(source: Path) -> list[dict]:
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM18 R5 source changed: {path}')
+    root = source / 'src/sdm512'
+    actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
+              if not p.is_dir() or p.is_symlink()}
+    if root.is_symlink() or actual != {p for p in AM8_NEW if p.startswith('src/sdm512/')}:
+        raise AssertionError('AM19 R15 source membership changed')
+    for path, want in AM8_NEW.items():
+        f = source / path
+        if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
+            raise AssertionError(f'AM19 R15 source changed: {path}')
     return checked
 
 
@@ -461,7 +521,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT5.read_bytes()) != AMENDMENT5_SHA256 or
         digest(AMENDMENT6.read_bytes()) != AMENDMENT6_SHA256 or
         digest(AMENDMENT7.read_bytes()) != AMENDMENT7_SHA256 or
-        digest(AMENDMENT8.read_bytes()) != AMENDMENT8_SHA256):
+        digest(AMENDMENT9.read_bytes()) != AMENDMENT9_SHA256 or
+        digest(AMENDMENT10.read_bytes()) != AMENDMENT10_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -503,7 +564,8 @@ def owner_approvals() -> dict:
             'AM13-AM14': 'commission-authorized SDM-10 integration; see pinned Amendment 5',
             'AM15-AM16': 'commission-authorized SDM-7 integration; see pinned Amendment 6',
             'AM17-AM18': 'commission-authorized R5 DSD256 integration; see pinned Amendment 7',
-            'AM3-2026-12-28': 'exact 27 transitions; no later deltas approved'}
+            'AM3-2026-12-28': 'exact 27 transitions',
+            'AM10-2026-12-28': 'exact 58-commit ledger, scoped D2/D3 and R15 pin activation'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:
@@ -615,6 +677,13 @@ def validate_am1_source(path: str, raw: bytes) -> dict:
     if path == "src/dsd_stats.c":
         return validate_am3_source(path, raw, git("cat-file", "blob", wanted))
     got = hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest()
+    if path in P79_AM1_SOURCE:
+        prior, final = P79_AM1_SOURCE[path]
+        if prior != wanted:
+            raise AssertionError(f'P79 AM1 source predecessor mismatch: {path}')
+        if digest(raw) == final:
+            return {'path': path, 'git_blob': got, 'sha256': final,
+                    'authorized_owner_amendments': ['AM1', 'AM6', 'AM10']}
     if got != wanted:
         raise AssertionError(f'UNAUTHORIZED SOURCE CHANGE: {path}; differs from AM1-approved Return 1 content')
     return {'path': path, 'git_blob': got, 'sha256': digest(raw),
@@ -719,6 +788,8 @@ def run():
             'AM5_frozen_files': len(AM5_FROZEN),
             'AM6_new_files': len(AM6_NEW),
             'AM7_new_files': len(AM7_NEW),
+            'AM8_new_files': len(AM8_NEW),
+            'P79_owner_ledger': '17 paths, 58 commits plus scoped D3',
             'status':'PASS_LOCKED_PREDECESSOR',
             'baseline':PREDECESSOR, 'baseline_trees':PRED_TREES,
             'owner_approvals': approvals,
