@@ -25,6 +25,7 @@ typedef struct {
         float   *delay, *decay;
         ptrdiff_t *samples, maxsamples;
         size_t   fade_out;
+        unsigned lane_n;
 } priv_t;
 
 /*
@@ -201,7 +202,8 @@ static int sox_echo_start(sox_effect_t * effp)
         sum_in_volume = echo->gain_in;
         for ( i = 0; i < echo->num_delays; i++ )
                 sum_in_volume += echo->decay[i];
-        if ( fabsf(sum_in_volume * echo->gain_out) > 1.0 )
+        if ( (!echo->lane_n || effp->flow < echo->lane_n) &&
+             fabsf(sum_in_volume * echo->gain_out) > 1.0 )
                 lsx_warn("the output may saturate; a safe gain-out is %g",
 		         fabsf(1.0f / sum_in_volume));
         echo->counter = 0;
@@ -370,3 +372,6 @@ int lsx_echo_lane_reach(sox_effect_t const * effp, double * behind)
   *behind = (double)((priv_t const *)effp->priv)->maxsamples;
   return 1;
 }
+
+void lsx_echo_enable_lane(sox_effect_t *e,unsigned n)
+{ ((priv_t *)e->priv)->lane_n=n; }

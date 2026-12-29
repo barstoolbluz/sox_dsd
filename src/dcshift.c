@@ -28,6 +28,7 @@
  * Cannot handle rate change.
  */
 #include "sox_i.h"
+#include "dsd.h"
 
 typedef struct {
     double dcshift; /* DC shift. */
@@ -36,6 +37,7 @@ typedef struct {
     double limitergain; /* limiter gain. */
     uint64_t limited; /* number of limited values to report. */
     uint64_t totalprocessed;
+    unsigned lane_n;
 } priv_t;
 
 /*
@@ -113,6 +115,7 @@ static int sox_dcshift_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_s
     double sample;
     size_t len;
 
+    sox_uint64_t ignored = 0;
     len = min(*osamp, *isamp);
 
     /* report back dealt with amount. */
@@ -120,7 +123,7 @@ static int sox_dcshift_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_s
 
     if (dcs->uselimiter)
     {
-        dcs->totalprocessed += len;
+        dcs->totalprocessed += dcs->lane_n ? len/2 : len;
 
         for (;len>0; len--)
             {
@@ -129,7 +132,7 @@ static int sox_dcshift_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_s
                 if (sample > limiterthreshhold && dcshift > 0)
                 {
                         sample =  (sample - limiterthreshhold) * limitergain / (SOX_SAMPLE_MAX - limiterthreshhold) + limiterthreshhold + dcshift;
-                        dcs->limited++;
+                        if (lsx_dsd_lane_count(dcs->lane_n,len)) dcs->limited++;
                 }
                 else if (sample < -limiterthreshhold && dcshift < 0)
                 {
@@ -137,7 +140,7 @@ static int sox_dcshift_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_s
                          * the clip() below will take care of the overflow.
                          */
                         sample =  (sample + limiterthreshhold) * limitergain / (SOX_SAMPLE_MAX - limiterthreshhold) - limiterthreshhold + dcshift;
-                        dcs->limited++;
+                        if (lsx_dsd_lane_count(dcs->lane_n,len)) dcs->limited++;
                 }
                 else
                 {
@@ -147,13 +150,14 @@ static int sox_dcshift_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_s
                         sample = dcshift * SOX_SAMPLE_MAX + sample;
                 }
 
-                SOX_SAMPLE_CLIP_COUNT(sample, effp->clips);
+                SOX_SAMPLE_CLIP_COUNT(sample,
+                    (*(lsx_dsd_lane_count(dcs->lane_n,len) ? &effp->clips : &ignored)));
                 *obuf++ = sample;
             }
     }
     else for (; len > 0; --len) {            /* quite basic, with clipping */
       double d = dcshift * (SOX_SAMPLE_MAX + 1.) + *ibuf++;
-      *obuf++ = SOX_ROUND_CLIP_COUNT(d, effp->clips);
+      *obuf++ = SOX_ROUND_CLIP_COUNT(d, *(lsx_dsd_lane_count(dcs->lane_n,len) ? &effp->clips : &ignored));
     }
     return SOX_SUCCESS;
 }
@@ -203,3 +207,6 @@ const sox_effect_handler_t *lsx_dcshift_effect_fn(void)
 {
     return &sox_dcshift_effect;
 }
+
+void lsx_dcshift_enable_lane(sox_effect_t *e,unsigned n)
+{ ((priv_t *)e->priv)->lane_n=n; }

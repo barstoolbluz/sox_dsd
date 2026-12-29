@@ -18,6 +18,7 @@
 #define LSX_EFF_ALIAS
 #include "sox_i.h"
 #include "dsd_f64.h"
+#include "dsd.h"
 #include "dsd_coremath_gain.h"
 #include <string.h>
 #include <ctype.h>
@@ -112,6 +113,8 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
 {
   priv_t * p = (priv_t *)effp->priv;
   size_t len;
+  sox_uint64_t ignored = 0;
+  unsigned lane_n = effp->flows == 1 ? p->lane_n : 0;
 
   if (p->do_scan) {
     if (p->spool_failed || lsx_dsd_effect_spool_reserve(p->tmp_file,*isamp,sizeof(*ibuf),&p->charged)) {
@@ -164,7 +167,7 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
       return SOX_SUCCESS;
     }
     if (!p->do_limiter) for (; len; --len, ++ibuf)
-      *obuf++ = SOX_ROUND_CLIP_COUNT(*ibuf * mult, effp->clips);
+      *obuf++ = SOX_ROUND_CLIP_COUNT(*ibuf * mult, *(lsx_dsd_lane_count(lane_n,len) ? &effp->clips : &ignored));
     else for (; len; --len, ++ibuf) {
       double d = *ibuf * mult;
       *obuf++ = d < 0 ? 1 / (1 / d - p->limiter) - .5 :
@@ -243,6 +246,8 @@ static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
   size_t len;
+  sox_uint64_t ignored = 0;
+  unsigned lane_n = effp->flows == 1 ? p->lane_n : 0;
   int result = SOX_SUCCESS;
 
   if (p->spool_failed) {*osamp=0;return LSX_EFF_FATAL;}
@@ -257,7 +262,7 @@ static int drain_gain(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
       result = SOX_EOF;
     }
     if (!p->do_limiter) for (*osamp = len; len; --len, ++obuf)
-      *obuf = SOX_ROUND_CLIP_COUNT(*obuf * p->mult, effp->clips);
+      *obuf = SOX_ROUND_CLIP_COUNT(*obuf * p->mult, *(lsx_dsd_lane_count(lane_n,len) ? &effp->clips : &ignored));
     else for (*osamp = len; len; --len) {
       double d = *obuf * p->mult;
       *obuf++ = d < 0 ? 1 / (1 / d - p->limiter) - .5 :

@@ -8,6 +8,7 @@
  */
 
 #include "sox_i.h"
+#include "dsd.h"
 
 typedef enum {vol_amplitude, vol_dB, vol_power} vol_type_t;
 
@@ -25,6 +26,7 @@ typedef struct {
   double    limitergain;
   uint64_t  limited; /* number of limited values to report. */
   uint64_t  totalprocessed;
+    unsigned lane_n;
 } priv_t;
 
 /*
@@ -163,6 +165,7 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
     register double sample;
     register size_t len;
 
+    sox_uint64_t ignored = 0;
     len = min(*osamp, *isamp);
 
     /* report back dealt with amount. */
@@ -170,7 +173,7 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
 
     if (vol->uselimiter)
     {
-        vol->totalprocessed += len;
+        vol->totalprocessed += vol->lane_n ? len/2 : len;
 
         for (;len>0; len--)
             {
@@ -179,7 +182,7 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
                 if (sample > limiterthreshhold)
                 {
                         sample =  (SOX_SAMPLE_MAX - vol->limitergain * (SOX_SAMPLE_MAX - sample));
-                        vol->limited++;
+                        if (lsx_dsd_lane_count(vol->lane_n,len)) vol->limited++;
                 }
                 else if (sample < -limiterthreshhold)
                 {
@@ -191,11 +194,12 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
                          */
                         if (sample < SOX_SAMPLE_MIN)
                             sample = SOX_SAMPLE_MIN;
-                        vol->limited++;
+                        if (lsx_dsd_lane_count(vol->lane_n,len)) vol->limited++;
                 } else
                         sample = gain * sample;
 
-                SOX_SAMPLE_CLIP_COUNT(sample, effp->clips);
+                SOX_SAMPLE_CLIP_COUNT(sample,
+                    (*(lsx_dsd_lane_count(vol->lane_n,len) ? &effp->clips : &ignored)));
                *obuf++ = sample;
             }
     }
@@ -205,7 +209,8 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
         for (;len>0; len--)
         {
                 sample = gain * *ibuf++;
-                SOX_SAMPLE_CLIP_COUNT(sample, effp->clips);
+                SOX_SAMPLE_CLIP_COUNT(sample,
+                    (*(lsx_dsd_lane_count(vol->lane_n,len) ? &effp->clips : &ignored)));
                 *obuf++ = sample;
         }
     }
@@ -244,3 +249,6 @@ sox_effect_handler_t const * lsx_vol_effect_fn(void)
   };
   return &handler;
 }
+
+void lsx_vol_enable_lane(sox_effect_t *e,unsigned n)
+{ ((priv_t *)e->priv)->lane_n=n; }

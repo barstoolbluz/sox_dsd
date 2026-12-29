@@ -348,6 +348,15 @@ int lsx_dft_filter_reach(sox_effect_t const *, double *ahead, double *behind);
 int lsx_dither_lane_local(sox_effect_t const *);
 void lsx_dither_enable_lane(sox_effect_t *, unsigned);
 void lsx_gain_enable_lane(sox_effect_t *, unsigned);
+void lsx_vol_enable_lane(sox_effect_t *, unsigned);
+void lsx_dcshift_enable_lane(sox_effect_t *, unsigned);
+void lsx_echo_enable_lane(sox_effect_t *, unsigned);
+/* The lane wrapper supplies complete 2N-channel interleaved frames.
+ * A countdown through such frames visits the continued N words first. */
+static inline int lsx_dsd_lane_count(unsigned n, size_t remaining)
+{
+  return !n || (remaining - 1) % (2 * (size_t)n) >= n;
+}
 int lsx_echo_lane_reach(sox_effect_t const *, double *);
 int lsx_echos_lane_reach(sox_effect_t const *, double *);
 int lsx_chorus_lane_reach(sox_effect_t const *, double *);

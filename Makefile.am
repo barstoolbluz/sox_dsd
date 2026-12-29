@@ -280,6 +280,10 @@ check-dsd-transcode-pairing: all
 check-dsd-zero-spill-lane: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_zero_spill_lane.py" \
 	  --sox "$(abs_builddir)/src/sox"
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_lane_warnings.py" \
+	  --sox "$(abs_builddir)/src/sox"
+
+EXTRA_DIST += tests/dsd/test_lane_warnings.py
 
 # Public rate count and ordinary floating WAV extent, no external fixtures.
 .PHONY: check-dsd-short-rate

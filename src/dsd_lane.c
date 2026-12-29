@@ -506,6 +506,12 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   if (cls == LANE_DOUBLE && (!strcmp(effp->handler.name, "gain") ||
         !strcmp(effp->handler.name, "norm")))
     lsx_gain_enable_lane(effp, in0.channels);
+  if (cls == LANE_DOUBLE && !strcmp(effp->handler.name, "vol"))
+    lsx_vol_enable_lane(effp, in0.channels);
+  if (cls == LANE_DOUBLE && !strcmp(effp->handler.name, "dcshift"))
+    lsx_dcshift_enable_lane(effp, in0.channels);
+  if (cls == LANE_DOUBLE && !strcmp(effp->handler.name, "echo"))
+    lsx_echo_enable_lane(effp, in0.channels);
   if (cls == LANE_DOUBLE && !strcmp(effp->handler.name, "dither"))
     lsx_dither_enable_lane(effp, in0.channels);
   if (cls == LANE_SHADOW) {
