@@ -246,6 +246,96 @@ AM8_NEW = {'src/dsd_sdm512.c': '68e75be2fe2180cb5ebb9d7180c25ce5aa18982b39abd419
  'src/sdm512/reference/r7_factor_soa.h': '62a9594ed41861cfe20bdee47913d4b3e71eaa9b98971f5990a3e63a2b7b9dd7',
  'src/sdm512/reference/r8_factor_topk.h': '79d9da91b179d94cf5418575fd7e0b556b99b14fd6673e8a0174359e63ea5c65'}
 
+
+# Owner AM3 activation, 2026-12-28. The older tables remain immutable.
+# Each source tuple is (old terminal, P11, ACT, static); the last three
+# values are the endpoints checked by the unchanged independent ledger.
+AMENDMENT8 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_8_2026-12-28.md'
+AMENDMENT8_SHA256 = 'cc723fb4889353020c6d98ed4b5a38d2aca64c1c4e276aec6d45bc99cf954b1c'
+AM3_ACTIVATED_SOURCE = {'configure.ac': ('4f6274c125aabcd36e0c5027f40289d7b6dd875d15b8c580e134e2b9aba07c4f',
+                  'cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
+                  '60aa8d268cab9b52a681adaf10ea13a449dc67aa6e8fb219a16c29a41ffa2881',
+                  '60aa8d268cab9b52a681adaf10ea13a449dc67aa6e8fb219a16c29a41ffa2881'),
+ 'src/Makefile.am': ('ba5ccb4dd7989b6046d995e850289dcb7affe4c10132bbeff8d749bac858e80e',
+                     '4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
+                     '4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
+                     'ce0d8276e024ed9f383145be02c9e902560fb9b4f1d82d8aa2d200d8194b1d7b'),
+ 'src/dsd.h': ('26f785a2284e42b8e1819858ee53fb770ede48d3476943f3ba6c126e58ac72a3',
+               'e3cf92532188a59092f7022e61adf51b967232c569fb5de5922e7aedaf4b90e0',
+               'e3cf92532188a59092f7022e61adf51b967232c569fb5de5922e7aedaf4b90e0',
+               'e3cf92532188a59092f7022e61adf51b967232c569fb5de5922e7aedaf4b90e0'),
+ 'src/dsd_f64.c': ('f65c943d2f0cf5c3af5d7fe6f08aa858cdb77890403eaca8611f7ac177473cc4',
+                   '7bb9b4301054b3cbefc81ead53aac002f6a09dac9630160761832ceb052ac04e',
+                   '7bb9b4301054b3cbefc81ead53aac002f6a09dac9630160761832ceb052ac04e',
+                   '7bb9b4301054b3cbefc81ead53aac002f6a09dac9630160761832ceb052ac04e'),
+ 'src/dsd_f64.h': ('626e24f1b5611cf8a24656d4ec775f4e4fcdeffc8525af33023b02941c9aa247',
+                   'dc88a6880ed0f09d0579254c82bd21430a6529ab69150b1fdcd1ed35938e341c',
+                   'dc88a6880ed0f09d0579254c82bd21430a6529ab69150b1fdcd1ed35938e341c',
+                   'dc88a6880ed0f09d0579254c82bd21430a6529ab69150b1fdcd1ed35938e341c'),
+ 'src/dsd_plan.c': ('80350ba0f1080fac0becb64085b9358c2396735d108da1b629c69edd8e00545a',
+                    'a6f3802482016aee3ae5827924f70960241e67fedf7cfdbc34561f5bbe2dfa8a',
+                    'a6f3802482016aee3ae5827924f70960241e67fedf7cfdbc34561f5bbe2dfa8a',
+                    'a6f3802482016aee3ae5827924f70960241e67fedf7cfdbc34561f5bbe2dfa8a'),
+ 'src/dsd_sdm12.c': ('03b31a0432551295961dc713d7b6768ed5012cb56a4b8cd246e3bbcce38c4c48',
+                     '2338b50bff1690fb75aa6cef6f62707f82e5a881354bb300daf4248ea5301cf9',
+                     '2338b50bff1690fb75aa6cef6f62707f82e5a881354bb300daf4248ea5301cf9',
+                     '2338b50bff1690fb75aa6cef6f62707f82e5a881354bb300daf4248ea5301cf9'),
+ 'src/dsd_sdm12.h': ('2b88b83fd2612b5ef23d6e72917f57779991dee4ff4289a28d86490c5e927c4d',
+                     '88115f57a551cdd0aa48ca794eedb700e128c705bd733652686e3f6c5d59c492',
+                     '88115f57a551cdd0aa48ca794eedb700e128c705bd733652686e3f6c5d59c492',
+                     '88115f57a551cdd0aa48ca794eedb700e128c705bd733652686e3f6c5d59c492'),
+ 'src/dsd_stats.c': ('2aad1af53430eba5426f1b9fe2da247a9c23720d2ac94d67a50d24140f5bc948',
+                     '69ca798b9a979aab17faae76194ab6bc8baf76cb26135f06140ffd610988c820',
+                     '69ca798b9a979aab17faae76194ab6bc8baf76cb26135f06140ffd610988c820',
+                     '69ca798b9a979aab17faae76194ab6bc8baf76cb26135f06140ffd610988c820'),
+ 'src/effects_i_dsp.c': ('a2191a5c0de6a3d84aa64876f990fd95d196e2663bf2cfc863676043a8450546',
+                         '84609d14ed1c1a5e50fb084b0b53d6d3f2e78fcea26ce623ec7cd783605aa6ac',
+                         '84609d14ed1c1a5e50fb084b0b53d6d3f2e78fcea26ce623ec7cd783605aa6ac',
+                         '84609d14ed1c1a5e50fb084b0b53d6d3f2e78fcea26ce623ec7cd783605aa6ac'),
+ 'src/pcmdsd.c': ('a37ca8621d0232b37569e161b71c3b3b4a988043a6b93da22bab200d43956d71',
+                  '6d94acb88be802f6390f9f064392bc9af6a805f588a1bb8cdad8217fd1614819',
+                  '6d94acb88be802f6390f9f064392bc9af6a805f588a1bb8cdad8217fd1614819',
+                  '6d94acb88be802f6390f9f064392bc9af6a805f588a1bb8cdad8217fd1614819'),
+ 'src/pcmdsd.h': ('500f0d4f2027d2ceabd360f3dd0c94e95bf2a4c3b1e684321a5bdd03adc12ac8',
+                  '94247195c08f0bd2a1bf8dd2df53b7527c14618d153ea60508a5000e2eba9dd9',
+                  '94247195c08f0bd2a1bf8dd2df53b7527c14618d153ea60508a5000e2eba9dd9',
+                  '94247195c08f0bd2a1bf8dd2df53b7527c14618d153ea60508a5000e2eba9dd9'),
+ 'src/sox_ng.c': ('e0280b31c621777e2a26eb7eb535c6f0e2f6d83e250100d030e845d5188c2683',
+                  '753d840ef6e6f95fdb6d4e63ea417eeddf90638465446349a238b81f291c24fa',
+                  '36e413aa2ef69fed12ccf25b74736e15d9f5adc895b2d726e6f1bba0422ef59f',
+                  '36e413aa2ef69fed12ccf25b74736e15d9f5adc895b2d726e6f1bba0422ef59f')}
+AM3_ACTIVATED_FROZEN = {'AM3_FROZEN': {'src/sdm12/r16/asm_hot.h': ('d23cb0db76ee795548e9f5e25c87a51192ccc2435f10912d631848729c2ba927',
+                                            '6a415100612922835ab6c183e93569e7166c073cca000c03021b8c9e2539c99c'),
+                'src/sdm12/r16/beam12_gather.c': ('02636d944a0d45bd5d5c92a05ac4623c843ecb3d73bc74ed602460587e1f716d',
+                                                  '1647502eeca3cc12b1af98b101a63819c2a4a706892d30a617e740962fdc4b56'),
+                'src/sdm12/r16/beam12_plan.c': ('7c7b5b9deb5766130d7898d32c3f3885daa40201cc7ab8dc20d7b0ea33b55d3c',
+                                                '260581181f4d025a2a2645b8388c2896ec587b5c0559324a37fc4473da317240'),
+                'src/sdm12/r16/spec_scheduler.h': ('cd54950092283e1c492ee24097bb4ce2b5c7dc41786d999e3097405a08c646b7',
+                                                   '5ede4b791e3f303eae063d679d4ebc3292f24a50a78a06493ad0b14dc98141de')},
+ 'AM6_NEW': {'src/dsd_sdm7.c': ('5c0f6f31d64a78e88f7a6e89a5a7af96859ec87bf899111a12501860827abff7',
+                                '88cc47bdb0cfe4fff512b98518a492e7b9c97043dfde484fce5ed8e77aae3f06'),
+             'src/dsd_sdm7.h': ('f6a60af02a45e0fecbae87fef15cf7ddac8988f7a3b80615959ea992a4f3b187',
+                                'd765c726778a1f3ac902f4c69fd32fefc0cbcc71585aa06ba3eaf2e516618e44'),
+             'src/sdm7/avx.c': (None, '3f24de89830b9c3421f566e70d5da56cc9d536cda8f55753de346f67c7266120'),
+             'src/sdm7/avx/overlap_simd.inc': (None,
+                                               'b770760d81e47324e1b6b9a66975fed95890429d26145d812f1f4f7a8d5d5bf8'),
+             'src/sdm7/avx2_fast.c': (None,
+                                      'e3f26a8edacf8f331baadf3ac9f2b17024703e736ddc0fe842fe6113bcc90b30'),
+             'src/sdm7/avx2_fast/overlap_simd.inc': (None,
+                                                     '1f1dc5076a1e54c4307e39c3a3d283501f298c22d8f7aaa5aeddfffff8a02e01'),
+             'src/sdm7/avx2_fast/workers.inc': (None,
+                                                '2ee296c31d75619d9ed836a43f495453f70ee140869c85a4cef7c89c95a89dce')}}
+
+
+def activated_frozen(table: str, original: dict) -> dict:
+    result = original.copy()
+    for path, (prior, final) in AM3_ACTIVATED_FROZEN.get(table, {}).items():
+        if result.get(path) != prior:
+            raise AssertionError(f'AM3 activation frozen predecessor mismatch: {path}')
+        result[path] = final
+    return result
+
+
 def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None) -> dict:
     before, after = AM3_SOURCE_PINS[path]
     amendments = ['AM7', 'AM8', 'AM9']
@@ -274,13 +364,26 @@ def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None)
         amendments += ['AM17', 'AM18']
     if predecessor is not None and digest(predecessor) != before:
         raise AssertionError(f'AM3 predecessor mismatch: {path}')
-    if digest(raw) != after:
+    approved = (after,)
+    if path in AM3_ACTIVATED_SOURCE:
+        prior, *endpoints = AM3_ACTIVATED_SOURCE[path]
+        if prior != after:
+            raise AssertionError(f'AM3 activation predecessor mismatch: {path}')
+        approved = tuple(endpoints)
+        amendments.append('AM3 activation 2026-12-28')
+    actual = digest(raw)
+    if actual not in approved:
         raise AssertionError(f'UNAUTHORIZED AM3 SOURCE CHANGE: {path}')
+    after = actual
     return {'path': path, 'sha256': after, 'pre_port_sha256': before,
             'authorized_owner_amendments': amendments}
 
 
 def validate_am3_sources(source: Path) -> list[dict]:
+    am3_frozen = activated_frozen('AM3_FROZEN', AM3_FROZEN)
+    am5_frozen = activated_frozen('AM5_FROZEN', AM5_FROZEN)
+    am6_new = activated_frozen('AM6_NEW', AM6_NEW)
+    am7_new = activated_frozen('AM7_NEW', AM7_NEW)
     checked = []
     for path in AM3_SOURCE_PINS:
         f = source / path
@@ -290,36 +393,36 @@ def validate_am3_sources(source: Path) -> list[dict]:
     root = source / 'src/sdm12'
     actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
               if not p.is_dir() or p.is_symlink()}
-    if root.is_symlink() or actual != set(AM3_FROZEN):
+    if root.is_symlink() or actual != set(am3_frozen):
         raise AssertionError('AM3 frozen encoder membership changed')
-    for path, want in AM3_FROZEN.items():
+    for path, want in am3_frozen.items():
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM3 frozen encoder changed: {path}')
     root = source / 'src/sdm10'
     actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
               if not p.is_dir() or p.is_symlink()}
-    if root.is_symlink() or actual != set(AM5_FROZEN):
+    if root.is_symlink() or actual != set(am5_frozen):
         raise AssertionError('AM14 frozen encoder membership changed')
-    for path, want in AM5_FROZEN.items():
+    for path, want in am5_frozen.items():
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM14 frozen encoder changed: {path}')
     root = source / 'src/sdm7'
     actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
               if not p.is_dir() or p.is_symlink()}
-    if root.is_symlink() or actual != {p for p in AM6_NEW if p.startswith('src/sdm7/')}:
+    if root.is_symlink() or actual != {p for p in am6_new if p.startswith('src/sdm7/')}:
         raise AssertionError('AM16 SDM-7 source membership changed')
-    for path, want in AM6_NEW.items():
+    for path, want in am6_new.items():
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM16 SDM-7 source changed: {path}')
     root = source / 'src/sdm256'
     actual = {p.relative_to(source).as_posix() for p in root.rglob('*')
               if not p.is_dir() or p.is_symlink()}
-    if root.is_symlink() or actual != {p for p in AM7_NEW if p.startswith('src/sdm256/')}:
+    if root.is_symlink() or actual != {p for p in am7_new if p.startswith('src/sdm256/')}:
         raise AssertionError('AM18 R5 source membership changed')
-    for path, want in AM7_NEW.items():
+    for path, want in am7_new.items():
         f = source / path
         if f.is_symlink() or not f.is_file() or digest(f.read_bytes()) != want:
             raise AssertionError(f'AM18 R5 source changed: {path}')
@@ -357,7 +460,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT4.read_bytes()) != AMENDMENT4_SHA256 or
         digest(AMENDMENT5.read_bytes()) != AMENDMENT5_SHA256 or
         digest(AMENDMENT6.read_bytes()) != AMENDMENT6_SHA256 or
-        digest(AMENDMENT7.read_bytes()) != AMENDMENT7_SHA256):
+        digest(AMENDMENT7.read_bytes()) != AMENDMENT7_SHA256 or
+        digest(AMENDMENT8.read_bytes()) != AMENDMENT8_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -398,7 +502,8 @@ def owner_approvals() -> dict:
             'AM11-AM12': 'binary64 route follow-ups; signature recorded in Amendment 4',
             'AM13-AM14': 'commission-authorized SDM-10 integration; see pinned Amendment 5',
             'AM15-AM16': 'commission-authorized SDM-7 integration; see pinned Amendment 6',
-            'AM17-AM18': 'commission-authorized R5 DSD256 integration; see pinned Amendment 7'}
+            'AM17-AM18': 'commission-authorized R5 DSD256 integration; see pinned Amendment 7',
+            'AM3-2026-12-28': 'exact 27 transitions; no later deltas approved'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:
