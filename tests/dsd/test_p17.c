@@ -289,14 +289,16 @@ static void encode(void)
     /* Overload and sticky failure must remain effective even with UNQUALIFIED
      * candidate bounds (the normal .5 sample envelope is not optional). */
     /* At DSD512 the default (R15) is streaming-only: the per-sample
-     * candidate API is unsupported there. Keep this SDM-8 envelope check on
-     * the retained v2.dsd512 path by naming its candidate bounds. */
+     * candidate API is unsupported there. Keep this unguarded SDM-8
+     * envelope check on the retained v2.dsd512 path by naming its control
+     * (no bounds, so the candidate stays unguarded). */
     if(!i){
       CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,NULL,NULL,&p)==SOX_DSD_OK && p);
       {double over=.75;CHECK(lsx_pcmdsd_modulate(p,&over,native,1)==SOX_DSD_UNSUPPORTED);}
       lsx_pcmdsd_destroy(p);p=NULL;
     }
-    CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,NULL,i?NULL:lsx_pcmdsd_p20_guards,&p)==SOX_DSD_OK && p);
+    CHECK(lsx_pcmdsd_candidate_create(176400,hz,.5,0,
+        i?NULL:sdm_profile_find("encode.mastering.v2.dsd512",hz),NULL,&p)==SOX_DSD_OK && p);
     {double over=.75,quiet=.05;size_t taken=1,capacity=1;
      lsx_pcmdsd_report report;
      CHECK(lsx_pcmdsd_modulate(p,&over,native,1)==SOX_DSD_NUMERIC_ERROR);
