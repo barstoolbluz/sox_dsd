@@ -2097,8 +2097,9 @@ sox_format_handler_t const *lsx_dsf_format_fn(void);
 sox_format_handler_t const *lsx_dsdiff_format_fn(void);
 
 /* Phase 06A: the existing DSF/DFF writer gets a same-descriptor, validated
- * regular-file stream. The legacy open_write() path is intentionally intact.
- * No pathname is reopened between admission and the first header byte. */
+ * regular-file stream or seekable character-device stdout. The legacy
+ * open_write() path is intentionally intact. No pathname is reopened
+ * between admission and the first header byte. */
 sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     const sox_signalinfo_t *signal, const sox_encodinginfo_t *encoding,
     const char *filetype, const sox_dsd_layout_t *layout,
@@ -2214,8 +2215,9 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     fd=fileno(stdout);
     flags=fd>=0?fcntl(fd,F_GETFL):-1;
     if (fd<0 || fstat(fd,&after) || flags<0 ||
-        !S_ISREG(after.st_mode) || (flags&O_APPEND) ||
-        (flags&O_ACCMODE)==O_RDONLY || after.st_size!=0) {
+        (!S_ISREG(after.st_mode) && !S_ISCHR(after.st_mode)) ||
+        (flags&O_APPEND) || (flags&O_ACCMODE)==O_RDONLY ||
+        (S_ISREG(after.st_mode) && after.st_size!=0)) {
       lsx_fail("native DSD: stdout must be an empty, seekable regular file");
       goto fail;
     }
@@ -2256,7 +2258,8 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     fd=-1; /* FILE owns this exact inspected descriptor. */
     ft->fp=stream;
   }
-  if (!S_ISREG(after.st_mode) ||
+  if ((!S_ISREG(after.st_mode) &&
+       !(stdout_path && S_ISCHR(after.st_mode))) ||
       aliases_descriptor(&after,source) ||
       aliases_report(&after,report_path) ||
       !is_seekable(ft) || fseeko(stream,0,SEEK_SET)) {
@@ -2283,8 +2286,10 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
   }
   /* Space may have changed during the AUTO scan or pathname acquisition.
    * Recheck the actual retained descriptor before the destructive commit.
-   * Unknown/empty length still needs the complete header. No reservation
-   * is made on an existing target before commit. */
+   * Unknown/empty length still needs the complete header. Check
+   * representability for every output, but only regular files have a
+   * reservable disk extent. No reservation is made on an existing target
+   * before commit. */
   {
     uint64_t frames=0,extent;
     if (signal->length!=SOX_UNSPEC && signal->length!=SOX_UNKNOWN_LEN &&
@@ -2300,7 +2305,7 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
       lsx_fail("native DSD: disk admission: output extent is unrepresentable");
       goto fail;
     }
-    if (lsx_dsd_output_check_extent(stream,extent)) {
+    if (S_ISREG(after.st_mode) && lsx_dsd_output_check_extent(stream,extent)) {
       lsx_fail("native DSD: disk admission on acquired output descriptor: %s",strerror(errno));
       goto fail;
     }
