@@ -30,7 +30,9 @@ RECIPES = {
     'sq100-3': ('square', '100', 'norm', '-3'),
 }
 RATES = (2822400, 5644800, 11289600)
-CLIP_CEILING = dict.fromkeys(RATES, 0.45)
+# 2.0 default encoders at these rates (resonator DSD64/DSD128, R5 DSD256) use the
+# 0.5 nominal warn ceiling of lsx_pcmdsd_profile_clip_ceiling(); 0.45 was v1's.
+CLIP_CEILING = dict.fromkeys(RATES, 0.5)
 FIELDS = ('signal', 'rate', 'duration_s', 'mode', 'exit', 'clipped', 'seconds')
 
 
@@ -116,14 +118,28 @@ def main():
         short = root / 'sq1k-0.5s.wav'
         require_ok(run(sox, fixtures['sq1k+3'], short, 'trim', '0', '0.5'),
                    'short fixture')
-        p, out = encode('sq1k+3', 11289600, short, duration=0.5)
+        default_report = root / 'default-report.json'
+        p, out = encode('sq1k+3', 11289600, short,
+                        options=('--report', str(default_report)), duration=0.5)
         require_ok(p, 'early guard witness')
         default_digest = digest(out)
+        # 2.0 unity-gain level policy: the default applies no constant gain,
+        # so an explicit --headroom 0 gives the same bytes, and a nonzero
+        # explicit headroom still overrides the default.
+        default_encoders = json.loads(default_report.read_text())['processing']['encoder']
+        assert default_encoders and all(
+            e['headroom_applied_db'] == 0 for e in default_encoders), (
+            'default DSD256 encode must apply no constant gain')
         p, out = encode('sq1k+3', 11289600, short,
                         options=('--headroom', '0'), duration=0.5)
         require_ok(p, 'zero headroom')
+        assert digest(out) == default_digest, (
+            'explicit --headroom 0 must equal the unity-gain default')
+        p, out = encode('sq1k+3', 11289600, short,
+                        options=('--headroom', '3'), duration=0.5)
+        require_ok(p, 'explicit headroom')
         assert digest(out) != default_digest, (
-            'explicit --headroom 0 must override the default constant gain')
+            'explicit nonzero --headroom must override the default')
 
         report = root / 'auto-report.json'
         p, out = encode('sq1k+3', 11289600, short,
