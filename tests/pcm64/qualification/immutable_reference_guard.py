@@ -331,6 +331,8 @@ AM3_ACTIVATED_FROZEN = {'AM3_FROZEN': {'src/sdm12/r16/asm_hot.h': ('d23cb0db76ee
 # and the scoped D3 terminal change. Older tables remain unchanged.
 AMENDMENT10 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_10_2026-12-28.md'
 AMENDMENT10_SHA256 = '7c42b899cea3fd0a8b89f70a66f39e7c0ed7434cf78002db183c04796c03e9db'
+AMENDMENT11 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_11_2026-12-29.md'
+AMENDMENT11_SHA256 = 'da00dad7790c234c346386e7d53e1678cbf45df2b2fc21b89c3b0d6f9b680b30'
 P79_AM3_SOURCE = {'configure.ac': ('cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
                   'a8d8ef7bee8dc912de1025998ba7d7b94658e58bc84228655b65805c659c72a9'),
  'src/Makefile.am': ('4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
@@ -522,7 +524,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT6.read_bytes()) != AMENDMENT6_SHA256 or
         digest(AMENDMENT7.read_bytes()) != AMENDMENT7_SHA256 or
         digest(AMENDMENT9.read_bytes()) != AMENDMENT9_SHA256 or
-        digest(AMENDMENT10.read_bytes()) != AMENDMENT10_SHA256):
+        digest(AMENDMENT10.read_bytes()) != AMENDMENT10_SHA256 or
+        digest(AMENDMENT11.read_bytes()) != AMENDMENT11_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -565,7 +568,8 @@ def owner_approvals() -> dict:
             'AM15-AM16': 'commission-authorized SDM-7 integration; see pinned Amendment 6',
             'AM17-AM18': 'commission-authorized R5 DSD256 integration; see pinned Amendment 7',
             'AM3-2026-12-28': 'exact 27 transitions',
-            'AM10-2026-12-28': 'exact 58-commit ledger, scoped D2/D3 and R15 pin activation'}
+            'AM10-2026-12-28': 'exact 58-commit ledger, scoped D2/D3 and R15 pin activation',
+            'AM11-2026-12-29': 'exact 26-commit rate.c/rate_internal.h Phase 08 terminal pin'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:

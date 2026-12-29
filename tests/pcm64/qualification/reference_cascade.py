@@ -60,6 +60,11 @@ def verify_frozen_encoder_frontend(source):
            'invalid predecessor reference schema')
     for name in FRONTEND_FROZEN_FILES:
         want=contract['source_file_sha256'].get(name)
+        # Amendment 11 approves only these two exact terminal file identities.
+        if name == 'src/rate.c':
+            want = '0d2d36cac03c0e94056145b08eef8fc5a27449f20cda0709f9c5acf352798768'
+        elif name == 'src/rate_internal.h':
+            want = '7bde31fd0df97774eb055e8b2539b06e4cc31b2d90e3d4a033a7eda73a53eb2f'
         # AM1 changes only the DSD256+ encoder rows; AM2 changes the D6
         # headroom factor. Verify the complete owner-authorized delta via D13,
         # then compare the pinned *predecessor* for the unchanged v3 rows.
