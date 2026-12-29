@@ -1196,12 +1196,13 @@ static int rate_init(
       return err;
   }
 
-  /* F-domain replication ignores remL when placing words; the block
-   * scheduler and the paired support map assume it is zero there. */
+  /* F-domain replication places words at j*L, independently of remL.
+   * Non-linear phase can give 0 < remL < L.  Since dft_length is
+   * divisible by L, remL + L*num_in >= dft_length still implies a
+   * complete dft_length/L-word window.  Retain the original hop and
+   * remL; pair_dft_marks already uses j*L for this branch. */
   if (shared->paired) for (i=0;i<p->num_stages;++i) {
     stage_t *st=&p->stages[i];
-    if (st->fn==dft_stage_fn && lsx_is_power_of_2(st->L) && st->remL)
-      return SOX_EINVAL;
     if (!(st->pair_work=pair_work_create(st))) return SOX_ENOMEM;
     st->pair_work->checked=checked!=0;
   }
