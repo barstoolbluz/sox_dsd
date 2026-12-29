@@ -432,3 +432,9 @@ dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx512.la
 endif
 dsd_test_sdm512_native_LDADD += -lm
 endif
+
+# OI-ENC-01: native predictive precheck, independent of earlier SRC checks.
+EXTRA_PROGRAMS += dsd_test_enc_01
+dsd_test_enc_01_SOURCES = ../tests/dsd/test_enc_01.c
+dsd_test_enc_01_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_enc_01_LDADD = $(TEST_LIBSOX)

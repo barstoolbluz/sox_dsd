@@ -1178,7 +1178,8 @@ EXTRA_DIST += tests/dsd/pcm-parent.py
 
 .PHONY: check-dsd-sdm512
 check-dsd-sdm512: all
-	$(MAKE) -C test dsd_test_sdm512_native$(EXEEXT)
+	$(MAKE) -C test dsd_test_sdm512_native$(EXEEXT) dsd_test_enc_01$(EXEEXT)
+	"$(abs_builddir)/test/dsd_test_enc_01$(EXEEXT)"
 	SOX_DSD_SDM512_BACKEND=portable "$(abs_builddir)/test/dsd_test_sdm512_native$(EXEEXT)" --self-test
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_sdm512_cli.py" --sox "$(abs_builddir)/src/sox$(EXEEXT)" --unit "$(abs_builddir)/test/dsd_test_sdm512_native$(EXEEXT)"
 
