@@ -278,8 +278,9 @@ check-dsd-transcode-pairing: all
 # independence from --buffer, no external fixtures.
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all
+	$(MAKE) -C test dsd_test_sdm_lane$(EXEEXT)
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_zero_spill_lane.py" \
-	  --sox "$(abs_builddir)/src/sox"
+	  --sox "$(abs_builddir)/src/sox" --sdm-probe "$(abs_builddir)/test/dsd_test_sdm_lane$(EXEEXT)"
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_lane_warnings.py" \
 	  --sox "$(abs_builddir)/src/sox"
 

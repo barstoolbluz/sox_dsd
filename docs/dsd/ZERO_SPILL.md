@@ -44,7 +44,7 @@ the pair directly or computes both values and splices at derived reach.
 | Double | vol, gain, trim, pad, fade, repeat, reverse, norm, upsample, downsample, contrast, saturation, dcshift, echo, echos, chorus, stretch, overdrive |
 | Double | allpass, band, bandpass, bandreject, bass, treble, equalizer, highpass, lowpass, deemph, riaa, biquad, phaser, sinc, fir, firfit, hilbert, loudness; local non-noise-shaping dither |
 | Shadow | remix, channels, swap, oops, earwax, compand, reverb, delay |
-| Unpaired | Other effects; reference becomes continued, with a diagnostic at -V3 |
+| Unpaired | Owner-accepted effects below; reference becomes continued, with a diagnostic at -V3 |
 
 The input combiner supports concatenate, mix, merge, multiply and input
 volume, including mixed PCM and DSD. The decoder and encoder carry the
@@ -66,17 +66,32 @@ pair through private SRC, packed and stereo pumps, and checkpoints.
 * The comparison tools record the bound, changed-word count and head
   and tail reach; the owner tables are not a substitute for local tests.
 
+## Owner-accepted unpaired effects (G3, 2026-12-30)
+
+These retain the existing unpaired class, the -V3 diagnostic and the
+continued-to-reference copy. No new flag or state is involved.
+
+* Noise-shaped dither (-s/-f) and automatic dither (-a): unbounded feedback
+  or RNG divergence.
+* Silence, vad, tempo, pitch and splice: content-dependent sample positions.
+* Bend: accumulated phase; noisered: thresholded, non-uniform contraction.
+* Dolbyb, speexdsp, ladspa, softvol, synth and sdm: arbitrary external or
+  unbounded state.
+* Noncontractive flanger (lsx_flanger_lane_pairable refuses the variant);
+  multiband or delayed mcompand (uncertified crossover or delay).
+
+The low-level sdm class is tested through the library lane at the native
+PCM clock because the public DSD planner refuses this graph before lane
+admission. Delayed mcompand retains its existing flow refusal. Other
+unpaired cases are proposed for owner disposition in OI-W2-08.
+
 ## Deferred
 
-* OI-W2-04 (2.0.1): noise-shaped dither, silence, vad, tempo, pitch,
-  splice, mcompand, flanger, tremolo, bend, noisered, centercut, dolbyb,
-  speexdsp, ladspa, softvol, synth and sdm.
 * OI-W2-05 (2.0.1): combine sequence.
 * OI-W2-06 (2.0.1): some single-instance double-lane effects count
   reference clips too; audio unaffected. Echo in the lane prints its
   "output may saturate" advisory twice as often (stderr only, audio
   identical; P77 ECHO_DIAGNOSTIC.txt).
-* OI-IO-09 (2.0.1): DFF LS/RS role mapping.
 * OI-W2-02 (1.1.x): separately qualified backport after 2.0.0;
   published releases unchanged.
 

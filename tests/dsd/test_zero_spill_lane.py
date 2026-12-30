@@ -3,7 +3,7 @@
 
 1. Admission: every DSD-input route below opens the lane, and each effect
    gets its documented class (dsd_lane.c). A supported effect that runs
-   unpaired is a failure; the effects deferred to 2.0.1 (OI-W2-04) must
+   unpaired is a failure; the owner-accepted unpaired effects (OI-W2-04) must
    report themselves as unpaired.
 2. Buffer independence: the output bytes of each lane route are identical
    for several --buffer sizes (the pre-edge-fix rate effect was not).
@@ -68,13 +68,53 @@ INPUT_ROUTES = [
     ('vol-rate', ['-v', '0.5', 'SRC'] + PCM + ['rate', '48000'], ['input source', 'rate native']),
     ('mix-rate', ['-m', 'SRC', 'SRC'] + PCM + ['rate', '44100'], ['input source', 'rate native']),
 ]
-# deferred to 2.0.1 (OI-W2-04): must report "unpaired"
-DEFERRED = [
+# Owner G3: the existing unpaired class and report are intentional.
+UNPAIRED = [
     ('silence', ['silence', '1', '0.001', '1%']),
+    ('vad', ['vad']),
     ('tempo', ['tempo', '1.1']),
+    ('pitch', ['pitch', '100']),
+    ('splice', ['splice', '0.08,0.005,0.005']),
+    ('bend', ['bend', '0.01,100,0.12']),
+    ('noisered', ['noisered', 'PROFILE', '0.2']),
+    ('dolbyb', ['rate', '44100', 'dolbyb']),
+    ('speexdsp', ['rate', '16000', 'speexdsp']),
+    ('ladspa', ['ladspa', 'PLUGIN']),
+    ('softvol', ['softvol', '0.8']),
+    ('synth', ['synth', '0.1', 'sine', '1000']),
     ('flanger-unbounded', ['flanger', '1', '2', '100']),
+    ('mcompand-multiband', ['mcompand', '0.005,0.01 -60,-60,0,-10',
+                          '1000', '0.005,0.01 -60,-60,0,-10']),
+    ('mcompand-delayed', ['mcompand', '0.005,0.01 -60,-60,0,-10 0 -90 0.01']),
     ('dither-s', ['rate', '44100', 'dither', '-s']),
+    ('dither-f', ['rate', '44100', 'dither', '-f', 'lipshitz']),
+    ('dither-a', ['rate', '44100', 'dither', '-a']),
 ]
+# The plugin is an ordinary identity transform. It tests the loaded
+# external-effect lane, not any installed or user-configured plugin.
+LADSPA_FIXTURE = r"""
+#include <ladspa.h>
+#include <stdlib.h>
+typedef struct { LADSPA_Data *in, *out; } State;
+static LADSPA_Handle instantiate(const LADSPA_Descriptor *d, unsigned long rate)
+{ (void)d; (void)rate; return calloc(1,sizeof(State)); }
+static void connect(LADSPA_Handle h,unsigned long p,LADSPA_Data *data)
+{ State *s=h; if(p==0)s->in=data;else s->out=data; }
+static void run(LADSPA_Handle h,unsigned long n)
+{ State *s=h; for(unsigned long i=0;i<n;++i)s->out[i]=s->in[i]; }
+static void cleanup(LADSPA_Handle h) { free(h); }
+static const LADSPA_PortDescriptor ports[]={
+  LADSPA_PORT_INPUT|LADSPA_PORT_AUDIO,LADSPA_PORT_OUTPUT|LADSPA_PORT_AUDIO};
+static const char * const names[]={"Input","Output"};
+static const LADSPA_PortRangeHint hints[2]={{0,0,0},{0,0,0}};
+static const LADSPA_Descriptor desc={
+  .UniqueID=41001,.Label="identity",.Name="Test identity",
+  .Maker="SoX DSD test",.Copyright="none",.PortCount=2,
+  .PortDescriptors=ports,.PortNames=names,.PortRangeHints=hints,
+  .instantiate=instantiate,.connect_port=connect,.run=run,.cleanup=cleanup};
+const LADSPA_Descriptor *ladspa_descriptor(unsigned long i)
+{ return i?NULL:&desc; }
+"""
 BUFFERS = ('997', '8192', '65536')
 
 
@@ -102,6 +142,7 @@ def classes(stderr):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--sox', type=Path, required=True)
+    p.add_argument('--sdm-probe', type=Path, help='native-clock direct library lane probe')
     p.add_argument('--scratch', type=Path, default=None)
     p.add_argument('--seconds', default='0.25')
     a = p.parse_args()
@@ -154,16 +195,45 @@ def main():
             route(name, args, expect, False)
         for name, args, expect in MONO_ROUTES:
             route(name, args, expect, 'SRC' not in args, mono)
-        for name, fx in DEFERRED:
+        help_text=subprocess.run([sox,'--help'],env=env,check=True,capture_output=True,text=True).stdout
+        available=set(re.search(r'^EFFECTS: (.*)$',help_text,re.M)[1].split())
+        profile=root/'noise.prof'
+        subprocess.run([sox,str(wav),'-n','noiseprof',str(profile)],env=env,check=True,capture_output=True)
+        plugin=root/'identity.so'
+        if 'ladspa' in available:
+            c=root/'identity.c'
+            c.write_text(LADSPA_FIXTURE)
+            subprocess.run([os.environ.get('CC','cc'),'-shared','-fPIC',str(c),'-o',str(plugin)],
+                           check=True,capture_output=True)
+        for name, fx in UNPAIRED:
+            effect=name.split('-')[0]
+            if effect not in available:
+                print(f'UNRUN optional unpaired effect {name}: not built')
+                continue
             out = root / f'{name}.raw'
-            fmt = PCM if name != 'dither-s' else ['-t', 'raw', '-e', 'signed', '-b', '16', 'OUT']
+            fmt = ['-t', 'raw', '-e', 'signed', '-b', '16', 'OUT'] if effect=='dither' else PCM
+            fx=[str(profile) if x=='PROFILE' else str(plugin) if x=='PLUGIN' else x for x in fx]
+            if effect=='ladspa': fx+=['identity']
             r = run(sox, [str(src)] + [str(out) if x == 'OUT' else x for x in fmt] + fx, env)
             text, found = classes(r.stderr)
             checked += 1
-            if r.returncode:
-                failures.append(f'{name}: exit {r.returncode}: {text.strip().splitlines()[-1:]}')
-            elif not any(f.endswith(' unpaired') for f in found):
-                failures.append(f'{name}: deferred effect does not report unpaired; found {sorted(found)}')
+            if name=='mcompand-delayed':
+                # The inner effect currently refuses nonzero delay during
+                # flow. The class and report must precede that refusal.
+                if r.returncode!=1 or 'using a compander delay is currently not supported' not in text:
+                    failures.append(f'{name}: expected existing delay refusal, got {r.returncode}')
+            elif r.returncode:
+                failures.append(f'{name}: exit {r.returncode}: {text.strip().splitlines()[-3:]}')
+            if f'{effect} unpaired' not in found or f'{effect} is not paired' not in text:
+                failures.append(f'{name}: missing unpaired class/report; found {sorted(found)}')
+        if a.sdm_probe:
+            r=subprocess.run([str(a.sdm_probe.resolve())],env=env,capture_output=True)
+            text,found=classes(r.stderr)
+            checked+=1
+            if r.returncode or 'sdm unpaired' not in found or 'sdm is not paired' not in text:
+                failures.append(f'sdm: native-clock lane probe failed: {text}')
+        else:
+            print('UNRUN sdm direct native-clock lane probe: use check-dsd-zero-spill-lane')
     for f in failures:
         print('FAIL', f)
     print(f'{"FAIL" if failures else "PASS"}: {checked} lane runs, {len(failures)} failures')

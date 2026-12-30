@@ -438,3 +438,9 @@ EXTRA_PROGRAMS += dsd_test_enc_01
 dsd_test_enc_01_SOURCES = ../tests/dsd/test_enc_01.c
 dsd_test_enc_01_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_enc_01_LDADD = $(TEST_LIBSOX)
+
+# OI-W2-04: low-level sdm has no admissible DSD-decoder CLI route.
+EXTRA_PROGRAMS += dsd_test_sdm_lane
+dsd_test_sdm_lane_SOURCES = ../tests/dsd/test_sdm_lane.c
+dsd_test_sdm_lane_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_sdm_lane_LDADD = $(TEST_LIBSOX)
