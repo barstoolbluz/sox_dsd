@@ -439,6 +439,57 @@ static int dsd_output_hold_extent(uint64_t bytes)
   return ok?1:mem_refuse();
 }
 
+/* Retain the largest resident allowance across sequence segments. The
+ * caller derives the graph/worker estimate after preflight, before opening
+ * any output. This is separate from requested-byte allocation charges. */
+int lsx_dsd_resident_admit(uint64_t bytes)
+{
+  static uint64_t held;
+  if(!lsx_dsd_memory_active() || bytes<=held)return 1;
+  if (!lsx_dsd_memory_claim(bytes-held)) {
+    lsx_fail("DSD resident admission: graph, worker stacks and output cache cannot fit");
+    return 0;
+  }
+  held=bytes;
+  return 1;
+}
+
+/* Keep dirty regular-file cache bounded on tight budgets. The admitted
+ * resident allowance includes 4 MiB of dirty cache plus one graph buffer.
+ * Do not change ordinary jobs, and do not discard tmpfs pages (they were
+ * charged separately at the allocation point). */
+int lsx_dsd_cache_checkpoint(sox_format_t *ft,size_t bytes)
+{
+#if defined(__linux__)
+  const uint64_t interval=UINT64_C(4)*1024*1024;
+  struct stat st;
+  struct statfs fs;
+  uint64_t pos=ft->tell_off;
+  int fd,rc;
+  if(!dsd_mem_active || dsd_mem_limit>=UINT64_C(128)*1024*1024 ||
+     !bytes || !ft->seekable || ft->io_type!=lsx_io_file ||
+     !ft->fp || !ft->filename || !*ft->filename || pos>UINT64_MAX-bytes ||
+     pos/interval==(pos+bytes)/interval)return 0;
+  fd=fileno(ft->fp);
+  if(fstat(fd,&st) || fstatfs(fd,&fs))return -1;
+  if(!S_ISREG(st.st_mode) || (unsigned long)fs.f_type==TMPFS_MAGIC ||
+     (unsigned long)fs.f_type==RAMFS_MAGIC)return 0;
+  if(fflush(ft->fp))goto failed;
+  do rc=fdatasync(fd);while(rc && errno==EINTR);
+  if(rc)goto failed;
+  /* A kernel may retain clean pages; they are reclaimable. */
+  (void)posix_fadvise(fd,0,0,POSIX_FADV_DONTNEED);
+#else
+  (void)ft;(void)bytes;
+#endif
+  return 0;
+#if defined(__linux__)
+failed:
+  lsx_fail_errno(ft,errno?errno:EIO,"DSD output cache checkpoint failed");
+  return -1;
+#endif
+}
+
 /* External codec instances are separate from the format object. Reserve
  * a conservative 64 MiB working-set allowance per instance plus the input
  * extent for library-controlled metadata on finite inputs. Charges live

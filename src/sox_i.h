@@ -103,6 +103,8 @@ typedef struct {
 } lsx_dsd_output_target;
 void lsx_dsd_output_target_capture(lsx_dsd_output_target *,const sox_format_t *);
 void lsx_dsd_output_target_release(lsx_dsd_output_target *,int failed);
+int lsx_dsd_resident_admit(uint64_t);
+int lsx_dsd_cache_checkpoint(sox_format_t *,size_t);
 int lsx_dsd_codec_handler(const sox_format_handler_t *);
 int lsx_dsd_codec_admit(const sox_format_handler_t *, uint64_t input_bytes);
 int lsx_dsd_codec_output_reserve(sox_format_t *,size_t);

@@ -6251,6 +6251,42 @@ static int process(void)
   set_combiner_and_output_encoding_parameters();
   calculate_output_signal_parameters();
   preflight_dsd();
+  if (dsd_runtime_active && lsx_dsd_memory_active()) {
+    /* Owner measurements: the 64-bit DSD1024 route peaks at 31 MiB and
+     * can be killed at 20/24 MiB despite requested-byte admission.
+     * Charge a 24 MiB resident floor for high-rate native graphs, 8 MiB
+     * otherwise (runtime, 4 MiB dirty cache); add graph buffers and
+     * default worker stack extents. Conservative: may refuse a tight job
+     * that happens to touch fewer pages. */
+    const uint64_t mib=UINT64_C(1024)*1024;
+    uint64_t allowance=8*mib, buffers, workers=0;
+    unsigned max_channels=dsd_runtime_plan.output_channels;
+    size_t j;
+    for (j=0;j<input_count;++j) {
+      if (files[j]->ft->signal.channels>max_channels)
+        max_channels=files[j]->ft->signal.channels;
+      if (files[j]->ft->encoding.encoding==SOX_ENCODING_DSD &&
+          files[j]->ft->signal.rate>=22579200)allowance=24*mib;
+    }
+    if (dsd_runtime_plan.output_domain==LSX_DSD_NATIVE &&
+        dsd_runtime_plan.output_rate>=22579200)allowance=24*mib;
+#ifdef HAVE_OPENMP
+    if (sox_globals.use_threads)
+      workers=(uint64_t)max(0,min((int)max_channels,min(omp_get_max_threads(),omp_get_num_procs()))-1);
+#endif
+    if (dsd_runtime_plan.encoder_id &&
+        (!strcmp(dsd_runtime_plan.encoder_id,lsx_dsd_encode_id_SDM7) ||
+         !strcmp(dsd_runtime_plan.encoder_id,lsx_dsd_encode_id_SDM12)))
+      workers+=(uint64_t)max_channels*(dsd_workers_for(dsd_runtime_plan.encoder_id)-1);
+    if (input_count>=UINT64_MAX/sizeof(sox_sample_t)-2 ||
+        (uint64_t)sox_globals.bufsiz>UINT64_MAX/((input_count+2)*sizeof(sox_sample_t))) {
+      lsx_fail("DSD resident admission: buffer extent overflow");exit(2);
+    }
+    buffers=(uint64_t)sox_globals.bufsiz*(input_count+2)*sizeof(sox_sample_t);
+    if (workers>(UINT64_MAX-allowance)/(8*mib) ||
+        buffers>UINT64_MAX-allowance-workers*8*mib ||
+        !lsx_dsd_resident_admit(allowance+workers*8*mib+buffers))exit(2);
+  }
   dsd_report_preflight_destination();
   if (dsd_native_pcm_active) {
     int result=dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE?

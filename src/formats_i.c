@@ -261,7 +261,7 @@ size_t lsx_writebuf(sox_format_t * ft, void const * buf, size_t len)
 {
   size_t ret;
 
-  if (lsx_dsd_codec_output_reserve(ft,len)) return 0;
+  if (lsx_dsd_cache_checkpoint(ft,len) || lsx_dsd_codec_output_reserve(ft,len)) return 0;
   /* If writing zero bytes, use sparse files to save disk space.
    * See sox_close() */
   if (ft->seekable && is_zero(buf, len) &&
