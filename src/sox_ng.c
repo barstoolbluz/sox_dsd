@@ -6278,7 +6278,7 @@ static int process(void)
     if (dsd_runtime_plan.encoder_id &&
         (!strcmp(dsd_runtime_plan.encoder_id,lsx_dsd_encode_id_SDM7) ||
          !strcmp(dsd_runtime_plan.encoder_id,lsx_dsd_encode_id_SDM12)))
-      workers+=(uint64_t)max_channels*(dsd_workers_for(dsd_runtime_plan.encoder_id)-1);
+      workers+=(uint64_t)max_channels*dsd_workers_for(dsd_runtime_plan.encoder_id);
     if (input_count>=UINT64_MAX/sizeof(sox_sample_t)-2 ||
         (uint64_t)sox_globals.bufsiz>UINT64_MAX/((input_count+2)*sizeof(sox_sample_t))) {
       lsx_fail("DSD resident admission: buffer extent overflow");exit(2);
