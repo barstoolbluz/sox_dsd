@@ -45,3 +45,18 @@ with tempfile.TemporaryDirectory() as td:
         print('FAIL resident admission',q.returncode,out.exists())
         raise SystemExit(1)
     print('PASS resident admission: clean refusal before output creation')
+
+    if not a.systemd:
+        # Zero speculative workers is supported; it must not underflow
+        # the resident allowance and reject an otherwise admitted job.
+        import wave
+        pcm=t/'one.wav'; encoded=t/'one.dsf'
+        with wave.open(str(pcm),'wb') as w:
+            w.setparams((1,2,88200,16,'NONE','not compressed'))
+            w.writeframes(b'\0'*32)
+        (t/'high').write_text('MemAvailable: 2097152 kB\n')
+        q=subprocess.run([sox,'-D','--precision','64','--sdm12-workers','0',
+                          str(pcm),'-r','dsd64',str(encoded)],
+                         env=dict(env,TEST_MEMINFO=str(t/'high')),capture_output=True,text=True)
+        assert q.returncode==0 and encoded.exists(),q.stderr
+        print('PASS zero speculative workers')
