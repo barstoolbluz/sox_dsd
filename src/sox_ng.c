@@ -408,6 +408,7 @@ static struct {
   sox_dsd_layout_t *layout;
   sox_format_t preview;
   uint64_t writer_hold;
+  sox_int32_t rng_at_open;
   int graph_started;
 } pending_output;
 static sox_format_t *graph_output(void)
@@ -3001,13 +3002,21 @@ static int commit_output_file(void)
 {
   /* Transfer the writer hold at the immediately following real acquisition.
    * All graph startup claims remain live across this transfer. */
+  sox_int32_t rng_after_graph=sox_globals.ranqd1;
   lsx_dsd_memory_release(pending_output.writer_hold);
   pending_output.writer_hold=0;
+  /* The graph has already consumed its historical draws. Let the real
+   * writer see its original starting state, then resume the graph's
+   * sequence (which already includes the reserved writer draw). */
+  if (pending_output.graph_started)
+    sox_globals.ranqd1=pending_output.rng_at_open;
   ofile->ft = pending_output.layout ?
       sox_open_write_dsd(pending_output.path,&ofile->signal,&ofile->encoding,
           ofile->filetype,&pending_output.oob,overwrite_permitted,pending_output.layout) :
       sox_open_write(pending_output.path,&ofile->signal,&ofile->encoding,
           ofile->filetype,&pending_output.oob,overwrite_permitted);
+  if (pending_output.graph_started)
+    sox_globals.ranqd1=rng_after_graph;
   discard_pending_output();
   if (!ofile->ft) return 0;
   if (show_progress==sox_option_default)
@@ -6475,6 +6484,15 @@ static int process(void)
       lsx_fail("DSD memory admission: writer startup cannot be admitted before graph construction");
       exit(2);
     }
+    /* In the historical order the writer starts before the effects.
+     * Vorbis is the only output handler consuming sox_globals.ranqd1:
+     * one draw for its Ogg serial. Reserve that draw before starting any
+     * effects; all other writers consume none. The real open replays
+     * only its part of the sequence after admission. This also preserves
+     * dither's per-flow seeds and the lane's shadow save/restore. */
+    pending_output.rng_at_open=sox_globals.ranqd1;
+    if (!strcmp(pending_output.preview.handler.names[0],"vorbis"))
+      (void)RANQD1;
     pending_output.graph_started=1;
     if (!effects_chain)
       effects_chain=sox_create_effects_chain(&combiner_encoding,&graph_output()->encoding);
