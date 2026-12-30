@@ -4,7 +4,7 @@ Base: fa8a07ac6b5cb476c98cbbf024e347ea45be3a02.
 
 The ledger records changes to pinned paths only. No guard or sealed reference edits are committed.
 
-Ledger SHA-256: `0375c95d208ff83e9d351b32e304c19d5a4498532bce6b5a90354f02b557d293`
+Ledger SHA-256: `d455fece912fdd0169b62149273627b490114c047ec7dafb67300a8f1847624e`
 
 | Path | Final SHA-256 |
 |---|---|
