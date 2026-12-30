@@ -46,6 +46,9 @@ ROUTES = [
      ['rate native', 'dither double']),
     ('to-dsd-gain', ['-r', 'dsd64', 'OUT.dsf', 'gain', '-1', 'highpass', '20'],
      ['gain double', 'highpass double settle', 'pcmdsd encoder']),
+    ('flanger', PCM + ['flanger'], ['flanger shadow reach']),
+    ('flanger-feedback', PCM + ['flanger', '1', '2', '50'], ['flanger shadow settle']),
+    ('tremolo', PCM + ['tremolo', '7', '60'], ['tremolo shadow']),
     ('gain-en', PCM + ['gain', '-en', '-1'], ['gain double']),
     ('gain-enh', PCM + ['gain', '-en', '-h', '-3', 'rate', '48000'], ['gain double', 'rate native']),
     ('delay-to-dsd', ['-r', 'dsd64', 'OUT.dsf', 'delay', '0.01', '0.01'], ['delay shadow', 'pcmdsd encoder']),
@@ -67,7 +70,7 @@ INPUT_ROUTES = [
 DEFERRED = [
     ('silence', ['silence', '1', '0.001', '1%']),
     ('tempo', ['tempo', '1.1']),
-    ('flanger', ['flanger']),
+    ('flanger-unbounded', ['flanger', '1', '2', '100']),
     ('dither-s', ['rate', '44100', 'dither', '-s']),
 ]
 BUFFERS = ('997', '8192', '65536')
