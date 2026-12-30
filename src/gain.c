@@ -32,7 +32,7 @@ typedef struct {
   off_t         num_samples;
   sox_sample_t  min, max;
   FILE          * tmp_file;
-  uint64_t      charged;
+  uint64_t      charged, state_charge;
   sox_bool      spool_failed;
   /* DSD zero-spill lane (dsd_lane.c): the instance carries N continued then
    * N reference channels; scan-derived gains come from the reference
@@ -77,7 +77,7 @@ static int create_gain(sox_effect_t * effp, int argc, char * * argv)
 static int start_gain(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  p->charged=0;p->spool_failed=sox_false;
+  p->charged=p->state_charge=0;p->spool_failed=sox_false;
 
   if (effp->flow == 0) {
     if (p->do_restore) {
@@ -95,7 +95,7 @@ static int start_gain(sox_effect_t * effp)
   p->max = 1;
   p->min = -1;
   if (p->do_scan) {
-    p->tmp_file = lsx_tmpfile();
+    p->tmp_file = lsx_dsd_effect_spool_open(effp,sizeof(*p),&p->charged,&p->state_charge);
     if (p->tmp_file == NULL) {
       lsx_fail("can't create temporary file: %s", strerror(errno));
       return SOX_EOF;
@@ -281,6 +281,9 @@ static int stop_gain(sox_effect_t * effp)
       if (lsx_dsd_spool_close(p->tmp_file,&p->charged)) p->spool_failed=sox_true;
     } else lsx_close_tmpfile(p->tmp_file);
     p->tmp_file=NULL;
+  }
+  if (p->state_charge) {
+    lsx_dsd_memory_release(p->state_charge);p->state_charge=0;
   }
   return p->spool_failed?SOX_EOF:SOX_SUCCESS;
 }

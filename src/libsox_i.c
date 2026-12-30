@@ -557,6 +557,59 @@ int lsx_dsd_effect_spool_reserve(FILE *fp,size_t samples,size_t width,uint64_t *
   return dsd_disk_reserve(fp,(uint64_t)samples*width,charged,"DSD graph effect spool",-1);
 }
 
+/* Admit all known spool bytes before a graph effect starts consuming input.
+ * KEEP_SIZE reserves storage without making unwritten samples visible to
+ * reverse/repeat/gain at drain, including an upstream early EOF. Multiple
+ * flows and effects hold their reservations concurrently. Unknown lengths
+ * retain the per-block path. Ordinary PCM/library policy is unchanged. */
+FILE *lsx_dsd_effect_spool_open(sox_effect_t *effp,size_t priv,
+    uint64_t *charged,uint64_t *state)
+{
+  FILE *fp;
+  *charged=*state=0;
+  if (!lsx_dsd_memory_active()) return lsx_tmpfile();
+  /* The fixed per-flow state and stdio data buffer remain live until stop. */
+  if (priv>UINT64_MAX-BUFSIZ || !lsx_dsd_memory_claim((uint64_t)priv+BUFSIZ))
+    return NULL;
+  *state=(uint64_t)priv+BUFSIZ;
+  fp=lsx_tmpfile();
+  if (!fp) goto failure;
+#if defined(__linux__)
+  if (effp->in_signal.length!=SOX_UNKNOWN_LEN &&
+      effp->in_signal.length!=SOX_UNSPEC) {
+    uint64_t samples=effp->in_signal.length, bytes, extent;
+    off_t end;
+    int rc;
+    if (effp->flows>1) {
+      unsigned ch=effp->in_signal.channels;
+      if (!ch) {errno=EINVAL;goto failure;}
+      samples=samples/ch+!!(samples%ch);
+    }
+    if (samples>INT64_MAX/sizeof(sox_sample_t)) {errno=EFBIG;goto failure;}
+    bytes=samples*sizeof(sox_sample_t);
+    end=(off_t)bytes;
+    if (end<0 || (uint64_t)end!=bytes) {errno=EFBIG;goto failure;}
+    if (!dsd_memory_fd_size(fileno(fp),bytes,&extent)) goto failure;
+    if (!lsx_dsd_memory_claim(extent)) goto failure;
+    *charged=extent;
+    if (end) {
+      do rc=fallocate(fileno(fp),FALLOC_FL_KEEP_SIZE,0,end);
+      while (rc && errno==EINTR);
+      if (rc) goto failure;
+    }
+  }
+#endif
+  return fp;
+failure:
+  {
+    int saved=errno;
+    if (fp) lsx_dsd_spool_close(fp,charged);
+    lsx_dsd_memory_release(*state);*state=0;
+    errno=saved;
+    return NULL;
+  }
+}
+
 /* Release only storage known to disappear on a successful close. */
 int lsx_dsd_spool_close(FILE *fp,uint64_t *charged)
 {

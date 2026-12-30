@@ -22,7 +22,7 @@ typedef struct {
   unsigned      num_repeats, remaining_repeats;
   uint64_t      num_samples, remaining_samples;
   FILE          * tmp_file;
-  uint64_t      charged;
+  uint64_t      charged, state_charge;
   sox_bool      spool_failed;
 } priv_t;
 
@@ -42,11 +42,11 @@ static int create_repeat(sox_effect_t * effp, int argc, char * * argv)
 static int start_repeat(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *)effp->priv;
-  p->charged=0;p->spool_failed=sox_false;
+  p->charged=p->state_charge=0;p->spool_failed=sox_false;
   if (!p->num_repeats)
     return SOX_EFF_NULL;
 
-  if (!(p->tmp_file = lsx_tmpfile())) {
+  if (!(p->tmp_file = lsx_dsd_effect_spool_open(effp,sizeof(*p),&p->charged,&p->state_charge))) {
     lsx_fail("can't create temporary file: %s", strerror(errno));
     return SOX_EOF;
   }
@@ -116,6 +116,9 @@ static int stop_repeat(sox_effect_t * effp)
       if (lsx_dsd_spool_close(p->tmp_file,&p->charged)) p->spool_failed=sox_true;
     } else lsx_close_tmpfile(p->tmp_file);
     p->tmp_file=NULL;
+  }
+  if (p->state_charge) {
+    lsx_dsd_memory_release(p->state_charge);p->state_charge=0;
   }
   return p->spool_failed?SOX_EOF:SOX_SUCCESS;
 }
