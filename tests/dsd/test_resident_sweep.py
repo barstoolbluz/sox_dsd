@@ -62,6 +62,7 @@ def main():
     p.add_argument('--sox',type=pathlib.Path,required=True)
     p.add_argument('--inputs',type=pathlib.Path,required=True)
     p.add_argument('--budgets',default=','.join(map(str,range(8,129))))
+    p.add_argument('--budget-kib',action='store_true',help='interpret budgets in KiB for boundary tests')
     p.add_argument('--systemd',action='store_true')
     p.add_argument('--scratch',type=pathlib.Path,help='disk-backed temporary directory (not tmpfs)')
     p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode,vorbis-decode,wavpack-decode,w64-decode')
@@ -87,16 +88,20 @@ def main():
             if name not in a.jobs.split(','):continue
             out=t/('out.'+ext)
             cmd=[str(t/'runner'),str(a.sox.resolve()),*args,str(out)]
-            def run(m):
+            sentinel=b'previous destination\x00\xff\n'
+            sentinel_digest=hashlib.sha256(sentinel).hexdigest()
+            def run(m,existing=False):
                 out.unlink(missing_ok=True)
+                if existing:out.write_bytes(sentinel)
+                budget=(m*(1024 if a.budget_kib else 1048576)) if m else 32768*1048576
                 e=dict(env);c=cmd
                 if m and a.systemd:
                     c=['systemd-run','--user','--wait','--pipe','--quiet','--collect',
-                       '-p',f'MemoryMax={m}M','-p','MemorySwapMax=0',str(t/'one.sh'),*cmd]
+                       '-p',f'MemoryMax={budget}','-p','MemorySwapMax=0',str(t/'one.sh'),*cmd]
                 else:
                     (t/'mem').write_text('MemAvailable: 33554432 kB\n')
                     (t/'cg').write_text('0::/sox-resident-test\n')
-                    (t/'max').write_text(f'{(m or 32768)*1048576}\n')
+                    (t/'max').write_text(f'{budget}\n')
                     (t/'stat').write_text('inactive_file 0\n')
                     e.update(LD_PRELOAD=str(t/'p.so'),TEST_MEMINFO=str(t/'mem'),
                              TEST_CGROUP=str(t/'cg'),TEST_MAX=str(t/'max'),
@@ -125,12 +130,16 @@ def main():
             if rc or baseline=='-':raise RuntimeError((name,rc,err))
             print(f'BASE {name} peak={rss}KiB sha256={baseline}',flush=True)
             for m in map(int,a.budgets.split(',')):
-                rc,rss,dig,cg,err,created=run(m)
-                ok=(rc==0 and dig==baseline and 0<rss<=m*1024) or (rc==2 and dig=='-' and not created and m<must)
-                if a.systemd:ok=ok and bool(cg) and int(cg[1])<=m*1048576 and int(cg[2])==0
-                bad+=not ok
-                print(f'{"PASS" if ok else "FAIL"} {name} {m}MiB rc={rc} peak={rss}KiB sha256={dig} created={created}'+
-                      (f' cgroup={cg[1]} oom={cg[2]}' if cg else ''),flush=True)
-                if not ok:print(err[-500:],flush=True)
+                kib=m if a.budget_kib else m*1024
+                for existing in (False,True):
+                    rc,rss,dig,cg,err,created=run(m,existing)
+                    expected=sentinel_digest if existing else '-'
+                    ok=0<rss<=kib and ((rc==0 and dig==baseline) or
+                        (rc==2 and dig==expected and not created and kib<must*1024))
+                    if a.systemd:ok=ok and bool(cg) and int(cg[1])<=kib*1024 and int(cg[2])==0
+                    bad+=not ok
+                    print(f'{"PASS" if ok else "FAIL"} {name} {m}{"KiB" if a.budget_kib else "MiB"} rc={rc} peak={rss}KiB sha256={dig} created={created} existing={existing}'+
+                          (f' cgroup={cg[1]} oom={cg[2]}' if cg else ''),flush=True)
+                    if not ok:print(err[-500:],flush=True)
     return bool(bad)
 if __name__=='__main__':raise SystemExit(main())
