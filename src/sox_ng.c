@@ -6236,6 +6236,95 @@ cleanup:
   return rc;
 }
 
+/* Reserve the writer's accounted instance and format storage while the
+ * direct implicit decoder is constructed. The real graph starts only
+ * after this check; no output descriptor is acquired by this probe.
+ * The paired decoder is per-channel, so probe all channels concurrently
+ * in the ledger (not one channel at a time). The extra graph allowance
+ * covers the output/combiner/effect/interleave buffers, and a separately
+ * derived conservative allowance for the common nonidentity SRC.
+ *
+ * This is limited to the single implicit decoder: arbitrary effect chains
+ * and native runners need their own complete flow allocation bounds. */
+static int direct_decode_memory_admit(void)
+{
+  const lsx_dsd_plan *p=&dsd_runtime_plan;
+  const sox_format_handler_t *handler;
+  const lsx_dsd_plan_step *step=NULL;
+  const lsx_dsd_frontend_profile *profile;
+  sox_dsd_decode_options_t opts;
+  sox_dsd_decoder_t *probe[64]={0};
+  const char *type=NULL;
+  uint64_t used=lsx_dsd_memory_used(),hold=0,graph,format_bytes;
+  size_t i, made=0;
+  int ok=0;
+  if (!lsx_dsd_memory_active() || !dsd_runtime_active || dsd_native_pcm_active ||
+      input_count!=1 || eff_chain_count!=1 || nuser_effects[current_eff_chain] ||
+      p->graph_decode_count!=1 || p->input_decode_count || p->encode_count ||
+      p->dop_count || p->output_domain!=LSX_PCM_AUDIO ||
+      p->combiner_channels!=p->output_channels || !p->combiner_channels ||
+      p->combiner_channels>array_length(probe) || is_guarded)
+    return 1;
+  handler=sox_write_handler(ofile->filename,ofile->filetype,&type);
+  if (!handler || !type || (!lsx_dsd_codec_handler(handler) &&
+      strcmp(handler->names[0],"wav"))) return 1;
+  for(i=0;i<p->step_count;++i)
+    if(!strcmp(p->steps[i].name,"implicit_dsdpcm")) {step=&p->steps[i];break;}
+  if(!step || !isfinite(step->rate_before) || !isfinite(step->rate_after) ||
+      step->rate_before<1 || step->rate_before>UINT32_MAX ||
+      step->rate_after<1 || step->rate_after>UINT32_MAX) return 1;
+  profile=lsx_dsd_frontend_profile_find((uint32_t)step->rate_before,dsd_policy.decode);
+  if(!profile) return 1;
+  /* Match open_write's format object, metadata, private handler storage
+   * and stdio claim. The five graph buffers cover input, decoder,
+   * optional dither, output and interleave (including allocation headers
+   * and small layout/permutation metadata in the separate 64 KiB margin). */
+  if(sox_globals.bufsiz>(UINT64_MAX-65536)/(5*sizeof(sox_sample_t)))
+    return 0;
+  graph=(uint64_t)sox_globals.bufsiz*5*sizeof(sox_sample_t)+65536;
+  format_bytes=sizeof(sox_format_t)+strlen(ofile->filename)+strlen(type)+2;
+  if(handler->priv_size>UINT64_MAX-format_bytes)return 0;
+  format_bytes+=handler->priv_size;
+  if(!(handler->flags&SOX_FILE_NOSTDIO)) {
+    uint64_t stream=max(sox_globals.bufsiz,(size_t)BUFSIZ);
+    if(stream>UINT64_MAX-format_bytes)return 0;
+    format_bytes+=stream;
+  }
+  if(format_bytes>UINT64_MAX-graph)return 0;
+  graph+=format_bytes;
+  if(step->rate_after!=profile->intermediate_hz) {
+    /* For this direct decoder the SRC feeds one intermediate frame at a
+     * time and flushes in 128-frame batches. Retain an additional MiB
+     * per channel for stage FIFO, paired input/output scratch and realloc
+     * overlap. This is not a universal rate-stage bound. */
+    if((uint64_t)p->combiner_channels*1024*1024>UINT64_MAX-graph)return 0;
+    graph+=(uint64_t)p->combiner_channels*1024*1024;
+  }
+  if(!lsx_dsd_memory_claim(graph))return 0;
+  hold=graph;
+  if(!lsx_dsd_codec_admit(handler,&ofile->signal,0))goto done;
+  hold=lsx_dsd_memory_used()-used;
+  sox_dsd_decode_options_init(&opts);
+  opts.native_hz=(uint32_t)step->rate_before;
+  opts.output_hz=(uint32_t)step->rate_after;
+  opts.channels=1;
+  opts.profile=(sox_dsd_decode_profile_t)dsd_policy.decode;
+  opts.level=(sox_dsd_decode_level_t)dsd_policy.level;
+  opts.bandwidth=(sox_dsd_decode_bandwidth_t)dsd_policy.bandwidth;
+  for(i=0;i<p->combiner_channels;++i) {
+    if(lsx_dsd_decoder_create_paired(&opts,&probe[i])!=SOX_DSD_OK) {
+      /* Preserve the ordinary handling of non-admission failures. */
+      ok=!lsx_dsd_memory_refused();goto done;
+    }
+    ++made;
+  }
+  ok=1;
+done:
+  while(made)sox_dsd_decoder_destroy(probe[--made]);
+  lsx_dsd_memory_release(hold);
+  return ok;
+}
+
 static int process(void)
 {         /* Input(s) -> Balancing -> Combiner -> Effects -> Output */
   int flow_status;
@@ -6308,6 +6397,10 @@ static int process(void)
       user_efftab[i]=NULL;
     }
     return result;
+  }
+  if (!direct_decode_memory_admit()) {
+    lsx_fail("DSD memory admission: direct codec decode graph cannot fit before output open");
+    exit(2);
   }
   open_output_file();
   dsd_report_observe_output(ofile->ft);

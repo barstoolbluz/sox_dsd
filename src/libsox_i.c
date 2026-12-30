@@ -201,13 +201,20 @@ void lsx_close_tmpfile(FILE *fp)
 static atomic_flag dsd_mem_lock=ATOMIC_FLAG_INIT;
 static uint64_t dsd_mem_limit=UINT64_MAX,dsd_mem_used,dsd_mem_startup_anon;
 static int dsd_mem_active;
+static atomic_int dsd_mem_refused;
 static uint64_t dsd_spool_hold,dsd_output_hold;
 static int dsd_job_admitted;
 static void mem_lock(void) {while (atomic_flag_test_and_set(&dsd_mem_lock)) {}}
 static void mem_unlock(void) {atomic_flag_clear(&dsd_mem_lock);}
 
+int lsx_dsd_memory_refused(void)
+{
+  return atomic_load(&dsd_mem_refused);
+}
+
 static int mem_refuse(void)
 {
+  atomic_store(&dsd_mem_refused,1);
   lsx_fail("DSD memory admission: requested byte budget exceeded");
   errno=ENOMEM;
   return 0;
