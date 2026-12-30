@@ -48,6 +48,7 @@ ROUTES = [
      ['gain double', 'highpass double settle', 'pcmdsd encoder']),
     ('flanger', PCM + ['flanger'], ['flanger shadow reach']),
     ('flanger-feedback', PCM + ['flanger', '1', '2', '50'], ['flanger shadow settle']),
+    ('centercut', PCM + ['centercut', '-w', '256'], ['centercut shadow reach']),
     ('tremolo', PCM + ['tremolo', '7', '60'], ['tremolo shadow']),
     ('gain-en', PCM + ['gain', '-en', '-1'], ['gain double']),
     ('gain-enh', PCM + ['gain', '-en', '-h', '-3', 'rate', '48000'], ['gain double', 'rate native']),
