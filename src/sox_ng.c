@@ -1692,17 +1692,17 @@ static int dsd_legacy_pair(void)
 static int dsd_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
-  return dsd_runtime_active && combine_method!=sox_sequence && eff_chain_count==1 &&
+  return dsd_runtime_active && eff_chain_count==1 &&
       p->graph_decode_count==1 && !p->input_decode_count && p->encode_count<=1 &&
       !dsd_legacy_pair();
 }
 /* The same lane when the inputs are decoded before the combiner (input
  * volume, mix, merge, multiply, PCM and DSD together): the combiner is the
- * lane's source. Sequence mode restarts the chain per input: not yet. */
+ * lane's source. Sequence mode restarts the lane with each segment. */
 static int dsd_input_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
-  return dsd_runtime_active && combine_method!=sox_sequence && eff_chain_count==1 &&
+  return dsd_runtime_active && eff_chain_count==1 &&
       p->input_decode_count && !p->graph_decode_count && p->encode_count<=1;
 }
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
@@ -1982,8 +1982,9 @@ static int add_effects(sox_effects_chain_t *chain)
   }
   else
   {
-    if (lsx_dsd_lane_is_open(chain)) {
-      lsx_fail("DSD zero-spill lane: a reused output effect cannot join a lane");
+    if ((combine_method==sox_sequence && !lsx_dsd_lane_reuse_sink(chain,&save_output_eff,&signal)) ||
+        (combine_method!=sox_sequence && lsx_dsd_lane_is_open(chain))) {
+      lsx_fail("DSD zero-spill lane: incompatible reused output effect");
       exit(2);
     }
     sox_push_effect_last(chain, save_output_eff);
@@ -2028,7 +2029,7 @@ static int advance_eff_chain(void)
     if (combine_method==sox_sequence && current_input<input_count &&
         output_method==sox_single && dsd_runtime_active &&
         (dsd_runtime_plan.graph_decode_count ||
-         dsd_runtime_plan.input_decode_count))
+         dsd_runtime_plan.input_decode_count || dsd_runtime_plan.output_domain==LSX_PCM_AUDIO))
       save_output_eff=sox_pop_effect_last(effects_chain);
     sox_delete_effects(effects_chain);
   } else

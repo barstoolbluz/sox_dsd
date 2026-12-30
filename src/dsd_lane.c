@@ -62,6 +62,7 @@ typedef struct {
   lane_splice splice;
   sox_effect_t *inner, *shadow; /* flow arrays (shadow: shadow class only) */
   size_t flows;          /* inner flows */
+  int sink_unpaired;    /* reused sequence sink can also consume ordinary frames */
   unsigned ich, och;     /* lane width N (input, output) */
   double ahead;          /* input words after an output's time that it reads */
   double behind;         /* input words before it (FIR support or settle length) */
@@ -235,7 +236,7 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
   lane_priv *p = effp->priv;
   const int draining = ibuf == NULL;
   const unsigned N = p->ich, M = p->och;
-  const unsigned istride = p->cls == LANE_SOURCE ? N : 2 * N;
+  const unsigned istride = p->cls == LANE_SOURCE || (p->cls == LANE_SINK && p->sink_unpaired) ? N : 2 * N;
   const unsigned ostride = p->cls == LANE_ENCODER ? M : 2 * M;
   size_t in_frames = draining ? 0 : *isamp / istride;
   size_t out_frames = p->cls == LANE_SINK ? 0 : *osamp / ostride;
@@ -637,5 +638,46 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   /* After the encoder the stream is native DSD: no reference words. */
   if (cls == LANE_ENCODER) lsx_dsd_lane_close();
   *result = SOX_SUCCESS;
+  return 1;
+}
+
+
+/* The output writer survives a sequence reset. Never instantiate a second
+ * writer: wrap the already-started sink when a later segment first needs a
+ * lane, then switch its input stride on subsequent segments. */
+int lsx_dsd_lane_reuse_sink(sox_effects_chain_t *chain,sox_effect_t **saved,
+    sox_signalinfo_t const *signal)
+{
+  sox_effect_t *e=*saved;
+  lane_priv *p;
+  int paired=lsx_dsd_lane_is_open(chain);
+  if(e->handler.flow==lane_flow) {
+    p=e->priv;
+    if(p->cls!=LANE_SINK || p->ich!=signal->channels)return 0;
+  } else {
+    sox_effect_t *wrap;
+    size_t words;
+    if(!paired)return 1;
+    if(strcmp(e->handler.name,"output") || e->flows!=1 ||
+       e->in_signal.channels!=signal->channels)return 0;
+    p=lsx_calloc(1,sizeof(*p));
+    p->cls=LANE_SINK;p->inner=e;p->flows=1;
+    p->ich=p->och=signal->channels;p->cap=sox_globals.bufsiz;
+    words=p->cap*2*(size_t)p->ich;
+    p->a=lsx_calloc(words,sizeof(*p->a));
+    p->c=lsx_calloc(words,sizeof(*p->c));
+    wrap=lsx_malloc(sizeof(*wrap));*wrap=*e;
+    wrap->handler.flow=lane_flow;wrap->handler.drain=lane_drain;
+    wrap->handler.start=lane_start;wrap->handler.stop=lane_stop;
+    wrap->handler.kill=lane_kill;wrap->handler.priv_size=sizeof(*p);
+    wrap->priv=p;
+    e->obuf=NULL;e->obeg=e->oend=0;
+    *saved=e=wrap;
+  }
+  p->sink_unpaired=!paired;
+  e->in_signal=*signal;
+  p->inner[0].in_signal=*signal;
+  if(p->inner[0].handler.start(&p->inner[0])!=SOX_SUCCESS)return 0;
+  if(paired)lsx_debug("DSD zero-spill lane: output sink (reused sequence writer)");
   return 1;
 }

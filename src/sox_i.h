@@ -103,6 +103,7 @@ typedef struct {
 } lsx_dsd_output_target;
 void lsx_dsd_output_target_capture(lsx_dsd_output_target *,const sox_format_t *);
 void lsx_dsd_output_target_release(lsx_dsd_output_target *,int failed);
+int lsx_dsd_lane_reuse_sink(sox_effects_chain_t *,sox_effect_t **,sox_signalinfo_t const *);
 int lsx_flanger_lane_pairable(sox_effect_t const *);
 int lsx_flanger_lane_reach(sox_effect_t const *,double *);
 void lsx_tremolo_lane_gain(sox_effect_t *,sox_effect_t *);
