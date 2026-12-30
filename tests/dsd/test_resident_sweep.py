@@ -78,7 +78,8 @@ def main():
           ('w64-decode',[dsd,'-b','24','-r','88200'],'w64',32),
           # Optional boundary reproducer: nonidentity paired SRC also makes
           # substantial allocations after the FLAC writer starts.
-          ('flac-rate-decode',[dsd,'-b','24','-r','48000'],'flac',32)]
+          ('flac-rate-decode',[dsd,'-b','24','-r','48000'],'flac',32),
+          ('flac-effect-decode',[dsd,'-b','24','-r','48000'],'flac',32)]
     bad=0
     with tempfile.TemporaryDirectory(dir=a.scratch) as tmp:
         t=pathlib.Path(tmp)
@@ -91,6 +92,7 @@ def main():
             if name not in a.jobs.split(','):continue
             out=t/('out.'+ext)
             cmd=[str(t/'runner'),str(a.sox.resolve()),*args,str(out)]
+            if name=='flac-effect-decode':cmd+=['gain','-3']
             sentinel=b'previous destination\x00\xff\n'
             sentinel_digest=hashlib.sha256(sentinel).hexdigest()
             def run(m,existing=False):
