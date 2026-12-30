@@ -81,9 +81,17 @@ int lsx_dsd_memory_active(void);
 int lsx_dsd_memory_refused(void);
 void lsx_dsd_job_memory_end(void);
 int lsx_dsd_memory_check(uint64_t);
+int lsx_dsd_memory_refuse(void);
 int lsx_dsd_memory_claim(uint64_t);
 void lsx_dsd_memory_release(uint64_t);
 uint64_t lsx_dsd_memory_used(void);
+size_t lsx_dsd_alloc_charge(size_t);
+int lsx_effects_prepare_buffers(sox_effects_chain_t *);
+int lsx_flow_effects_prepared(sox_effects_chain_t *,
+    int (*)(sox_bool,void *),void *);
+struct sox_dsd_layout;
+int lsx_dsd_writer_start_hold(const sox_format_t *,const struct sox_dsd_layout *,uint64_t *);
+
 void *lsx_dsd_malloc(size_t);
 void *lsx_dsd_calloc(size_t,size_t);
 void *lsx_dsd_realloc(void *,size_t);

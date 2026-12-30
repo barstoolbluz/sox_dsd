@@ -100,6 +100,7 @@ void sox_delete_effects_chain(sox_effects_chain_t *ecp)
 {
     if (ecp && ecp->length)
         sox_delete_effects(ecp);
+    lsx_dsd_free(ecp->il_buf);
     free(ecp->effects);
     free(ecp);
 } /* sox_delete_effects_chain */
@@ -456,25 +457,21 @@ static int drain_effect(sox_effects_chain_t * chain, size_t n)
 #else
 #define LSX_FLOW_EFFECTS_ALIGN
 #endif
-int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* callback)(sox_bool all_done, void * client_data), void * client_data)
+int lsx_effects_prepare_buffers(sox_effects_chain_t *chain)
 {
-  int flow_status = SOX_SUCCESS;
-  size_t e, source_e = 0;               /* effect indices */
-  size_t max_flows = 0;
-  sox_bool draining = sox_true;
-
+  size_t e, max_flows=0;
   /* These private buffers can be exchanged with il_buf below. All use
    * the same ownership and allocation-time accounting. Do not begin flow
    * until every buffer has been admitted. */
   if (sox_globals.bufsiz > SIZE_MAX / sizeof(sox_sample_t)) {
-    lsx_fail_impl("DSD memory admission: effects buffer size overflow");
-    return LSX_EFF_FATAL;
+    lsx_dsd_memory_refuse();
+    return SOX_EOF;
   }
   for (e = 0; e < chain->length; ++e) {
     sox_effect_t *effp = chain->effects[e];
     sox_sample_t *buf = lsx_dsd_realloc(effp->obuf,
         sox_globals.bufsiz * sizeof(*buf));
-    if (!buf) return LSX_EFF_FATAL;
+    if (!buf) return SOX_EOF;
     effp->obuf = buf;
       /* Memory will be freed by sox_delete_effect() later. */
       /* Possibly there was already a buffer, if this is a used effect;
@@ -489,8 +486,21 @@ int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* 
   chain->il_buf = NULL;
   if (max_flows > 1) { /* might need interleave buffer */
     chain->il_buf = lsx_dsd_malloc(sox_globals.bufsiz * sizeof(*chain->il_buf));
-    if (!chain->il_buf) return LSX_EFF_FATAL;
+    if (!chain->il_buf) return SOX_EOF;
   }
+
+  return SOX_SUCCESS;
+}
+
+static int LSX_FLOW_EFFECTS_ALIGN flow_effects(sox_effects_chain_t *chain,
+    int (*callback)(sox_bool all_done, void *client_data),void *client_data,
+    int prepared)
+{
+  int flow_status=SOX_SUCCESS;
+  size_t e, source_e=0;
+  sox_bool draining=sox_true;
+  if (!prepared && lsx_effects_prepare_buffers(chain)!=SOX_SUCCESS)
+    return LSX_EFF_FATAL;
 
   /* Go through the effects, and if there are samples in one of the
      buffers, deinterleave it (if necessary).  */
@@ -560,6 +570,18 @@ int LSX_FLOW_EFFECTS_ALIGN sox_flow_effects(sox_effects_chain_t * chain, int (* 
   lsx_dsd_free(chain->il_buf);
   chain->il_buf = NULL;
   return flow_status;
+}
+
+int sox_flow_effects(sox_effects_chain_t *chain,
+    int (*callback)(sox_bool all_done,void *client_data),void *client_data)
+{
+  return flow_effects(chain,callback,client_data,0);
+}
+
+int lsx_flow_effects_prepared(sox_effects_chain_t *chain,
+    int (*callback)(sox_bool all_done,void *client_data),void *client_data)
+{
+  return flow_effects(chain,callback,client_data,1);
 }
 
 sox_uint64_t sox_effects_clips(sox_effects_chain_t * chain)

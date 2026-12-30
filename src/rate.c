@@ -1320,11 +1320,74 @@ static void rate_close_owned(rate_t * p,int release_coefs)
       free(shared->poly_fir_coefs);
     }
   }
-  memset(shared, 0, sizeof(*shared));
+  if (release_coefs) memset(shared, 0, sizeof(*shared));
   if (p->checked) lsx_dsd_free(p->stages); else free(p->stages);
 }
 
 static void rate_close(rate_t *p) {rate_close_owned(p,1);}
+
+/* Bound one scheduler batch from the actual stage geometry. A direct
+ * stage leaves at most its pre/post window; an overlap-save stage leaves
+ * fewer than ceil(DFT length / L) input words. Every completed DFT block
+ * consumes at least floor(hop / L) and produces at most ceil(hop / M).
+ * The first call may additionally contain the stage's initialized prefix.
+ * Carry that larger initial occupancy through the same calculation.
+ * No assumption about sample values or signal duration enters this bound. */
+static int rate_prepare_pair_scratch(rate_t *p,size_t batch)
+{
+  for (int i=0;i<p->num_stages;++i) {
+    stage_t *s=&p->stages[i];
+    size_t initial=lsx_fifo_occupancy(&s->fifo),carry,n,out;
+    if (s->fn==dft_stage_fn) {
+      const dft_filter_t *f=&s->shared->dft_filter[s->dft_filter_num];
+      size_t length=(size_t)f->dft_length,hop=length-(size_t)f->num_taps+1;
+      size_t L=(size_t)s->L,M,consume,produce,blocks;
+      if (!L || !hop || !s->step.parts.integer) return 0;
+      if (s->step.parts.integer>0) M=(size_t)s->step.parts.integer;
+      else {
+        unsigned shift=(unsigned)-s->step.parts.integer;
+        if (shift>=sizeof(size_t)*CHAR_BIT) return 0;
+        M=(size_t)1<<shift;
+      }
+      carry=max(initial,length/L+!!(length%L)-1);
+      if (batch>SIZE_MAX-carry) return 0;
+      n=batch+carry;
+      consume=hop/L;
+      if (!consume) return 0;
+      produce=hop/M+!!(hop%M);
+      blocks=n/consume;
+      if (blocks==SIZE_MAX || produce>SIZE_MAX/(blocks+1)) return 0;
+      out=(blocks+1)*produce;
+      /* The paired FFT workspace was allocated for the whole DFT at create. */
+    } else {
+      double ratio=s->out_in_ratio;
+      size_t available;
+      carry=max(initial,s->pre_post);
+      if (batch>SIZE_MAX-carry) return 0;
+      n=batch+carry;
+      if (s->pair_work && !pair_work_reserve(s->pair_work,n)) return 0;
+      if (!ratio) {
+        /* Only the fixed half-band decimator has no out_in_ratio. */
+        int half=0;
+        for (size_t j=0;j<array_length(half_firs);++j)
+          if (s->fn==half_firs[j].fn) half=1;
+        if (!half) return 0;
+        ratio=.5;
+      }
+      available=n>s->pre_post?n-s->pre_post:0;
+      /* The original stage requests 1 + available * ratio words. Round
+       * outward using the same binary64 ratio; include a second word for
+       * the ceiling and arithmetic endpoint. */
+      {
+        double extent=ceil((double)available*ratio);
+        if (!isfinite(extent) || extent<0 || extent>=(double)(SIZE_MAX-2)) return 0;
+        out=(size_t)extent+2;
+      }
+    }
+    batch=out;
+  }
+  return 1;
+}
 
 /*------------------------------- SoX Wrapper --------------------------------*/
 
@@ -1467,6 +1530,19 @@ static int start_rate(sox_effect_t * effp)
   if (!p->rate.num_stages) {
     lsx_warn("input and output rates too close, skipping resampling");
     return SOX_EFF_NULL;
+  }
+
+  if (lsx_dsd_memory_active()) {
+    /* The public effect supplies at most one graph-flow block, twice its
+     * initial LPC history, or the 1024-word drain batch per stage run. */
+    size_t batch=max((size_t)1024,sox_globals.bufsiz/effp->flows);
+    if (p->rate.lpc_length>SIZE_MAX/2 ||
+        !rate_prepare_pair_scratch(&p->rate,max(batch,2*p->rate.lpc_length))) {
+      if (!lsx_dsd_memory_refused()) lsx_dsd_memory_refuse();
+      lsx_fail("rate: cannot admit paired stage scratch before flow");
+      rate_close_owned(&p->rate,effp->flow==0);
+      return SOX_ENOMEM;
+    }
   }
 
   return SOX_SUCCESS;
@@ -2130,6 +2206,11 @@ static sox_dsd_status_t rate_f64_create(
       return paired && err==SOX_EINVAL?SOX_DSD_UNSUPPORTED:SOX_DSD_NUMERIC_ERROR;
     }
   }
+  if (paired && !ctx->identity && lsx_dsd_memory_active() &&
+      !rate_prepare_pair_scratch(&ctx->rate,128)) {
+    if (!lsx_dsd_memory_refused()) lsx_dsd_memory_refuse();
+    rate_close(&ctx->rate);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
+  }
   if (paced && !ctx->identity && !rate_f64_padding_limit(&ctx->rate,&ctx->padding_limit)) {
     rate_close(&ctx->rate);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
   }
@@ -2223,6 +2304,13 @@ sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *ctx,
       s->ref_zero = (size_t)prefix;
     }
   }
+  /* Decoder grid alignment can increase initial occupancy. Include that
+   * actual prefix in the same bound before the context is used. */
+  if (ctx->shared.paired && lsx_dsd_memory_active() &&
+      !rate_prepare_pair_scratch(&ctx->rate,128)) {
+    if (!lsx_dsd_memory_refused()) lsx_dsd_memory_refuse();
+    return SOX_DSD_NUMERIC_ERROR;
+  }
   return SOX_DSD_OK;
 }
 
@@ -2297,6 +2385,11 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
         rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
       }
       if (s->preload) memset(initial,0,s->preload*s->fifo.item_size);
+    }
+    if (ctx->shared.paired && lsx_dsd_memory_active() &&
+        !rate_prepare_pair_scratch(&ctx->rate,128)) {
+      if (!lsx_dsd_memory_refused()) lsx_dsd_memory_refuse();
+      rate_close_owned(&ctx->rate,0);rate_f64_free_context(ctx);return SOX_DSD_NUMERIC_ERROR;
     }
     ++*ctx->shared_refs;
   }

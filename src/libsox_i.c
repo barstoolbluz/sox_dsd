@@ -220,6 +220,11 @@ static int mem_refuse(void)
   return 0;
 }
 
+int lsx_dsd_memory_refuse(void)
+{
+  return mem_refuse();
+}
+
 #if defined(__linux__)
 /* Read only nonnegative, in-range counters. Missing or malformed data
  * contributes no constraint; a known finite maximum still contributes
@@ -620,6 +625,10 @@ int lsx_dsd_codec_admit(const sox_format_handler_t *h,
 /* Charge the complete new allocation while the old allocation is live.
  * The header preserves malloc alignment and travels with its allocation. */
 typedef union {max_align_t align;size_t bytes;} dsd_alloc_header;
+size_t lsx_dsd_alloc_charge(size_t bytes)
+{
+  return bytes>SIZE_MAX-sizeof(dsd_alloc_header)?0:bytes+sizeof(dsd_alloc_header);
+}
 void *lsx_dsd_malloc(size_t bytes)
 {
   dsd_alloc_header *h;

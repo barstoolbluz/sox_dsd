@@ -399,6 +399,24 @@ static int success = 0;
 static int cleanup_called = 0;
 static sox_sample_t omax[2], omin[2];
 
+/* A planned graph uses negotiated output metadata before the destination
+ * exists. The writer and graph own separate checked claims; the preview
+ * never owns a descriptor and cleanup must never pass it to sox_close. */
+static struct {
+  char *path;
+  sox_oob_t oob;
+  sox_dsd_layout_t *layout;
+  sox_format_t preview;
+  uint64_t writer_hold;
+  int graph_started;
+} pending_output;
+static sox_format_t *graph_output(void)
+{
+  return pending_output.path ? &pending_output.preview : ofile->ft;
+}
+static int commit_output_file(void);
+static void discard_pending_output(void);
+
 /* A failed finalization can no longer inspect ft after sox_close frees it.
  * Use the same regular-file-only policy as cleanup(), before closing. */
 static void dsd_adapter_destroy(file_t *f);
@@ -452,6 +470,14 @@ static void cleanup(void)
     char const * env_opts = getenv(SOX_OPTS);
     if (env_opts && *env_opts)
       lsx_report("used "SOX_OPTS"=%s", env_opts);
+  }
+  if (pending_output.path) {
+    /* A graph-start failure other than memory admission retains the
+     * historical open-and-cleanup behavior. A memory refusal never opens
+     * the destination, including a previously existing target. */
+    if (pending_output.graph_started && !lsx_dsd_memory_refused()) {
+      if (commit_output_file()) dsd_report_observe_output(ofile->ft);
+    } else discard_pending_output();
   }
   /* Effect stop has already captured graph conversion identities. Input
    * adapters are retired first, while native stream metadata is still live. */
@@ -1294,7 +1320,7 @@ static void auto_effect(sox_effects_chain_t *chain, char const *name, int argc,
   if (sox_effect_options(effp, argc, argv) == SOX_EOF)
     exit(1); /* The failing effect should have displayed an error message */
 
-  if (add_effect(chain, effp, signal, &ofile->ft->signal, guard) != SOX_SUCCESS)
+  if (add_effect(chain, effp, signal, &graph_output()->signal, guard) != SOX_SUCCESS)
     exit(2); /* The effects chain should have displayed an error message */
   free(effp);
 }
@@ -1743,7 +1769,7 @@ static void dsd_insert_boundary(sox_effects_chain_t *chain,
       lsx_dsd_lane_open(chain);
       lsx_debug("DSD zero-spill lane: open");
     }
-    if (add_effect(chain,e,signal,&ofile->ft->signal,guard)!=SOX_SUCCESS) exit(2);
+    if (add_effect(chain,e,signal,&graph_output()->signal,guard)!=SOX_SUCCESS) exit(2);
     free(e);
   }
   /* Guard headroom belongs to PCM, not to the native input of dsdpcm.
@@ -1806,7 +1832,7 @@ static void dsd_insert_encoder(sox_effects_chain_t *chain,
     }
     ((lsx_pcmdsd_private *)e->priv)->reference_source=decoder;
   }
-  if (add_effect(chain,e,signal,&ofile->ft->signal,&no_guard)!=SOX_SUCCESS) exit(2);
+  if (add_effect(chain,e,signal,&graph_output()->signal,&no_guard)!=SOX_SUCCESS) exit(2);
   free(e);dsd_encode_before[index]=0;*guard=-1;
 }
 static int dsd_composite_pending(size_t index)
@@ -1862,7 +1888,7 @@ static int add_effects(sox_effects_chain_t *chain)
       lsx_debug("DSD zero-spill lane: open");
     }
     effp = sox_create_effect(input_combiner_effect_fn());
-    if (sox_add_effect(chain, effp, &signal, &ofile->ft->signal)!=SOX_SUCCESS)
+    if (sox_add_effect(chain, effp, &signal, &graph_output()->signal)!=SOX_SUCCESS)
       return LSX_EFF_FATAL;
     free(effp);
   }
@@ -1884,7 +1910,7 @@ static int add_effects(sox_effects_chain_t *chain)
       lsx_dsd_lane_open(chain);
       lsx_debug("DSD zero-spill lane: open");
     }
-    if (add_effect(chain, user_efftab[i], &signal, &ofile->ft->signal,
+    if (add_effect(chain, user_efftab[i], &signal, &graph_output()->signal,
           &guard) != SOX_SUCCESS) {
       /* sox_add_effect() has already freed a rejected start object. */
       user_efftab[i] = NULL;
@@ -1905,12 +1931,12 @@ static int add_effects(sox_effects_chain_t *chain)
 
   /* Add auto effects if still needed at this point */
   if (!dsd_composite_pending(i) &&
-      signal.channels < ofile->ft->signal.channels &&
-      signal.rate != ofile->ft->signal.rate)
+      signal.channels < graph_output()->signal.channels &&
+      signal.rate != graph_output()->signal.rate)
     auto_effect(chain, "rate", rate_arg != NULL, &rate_arg, &signal, &guard);
-  if (signal.channels != ofile->ft->signal.channels)
+  if (signal.channels != graph_output()->signal.channels)
     auto_effect(chain, "channels", 0, NULL, &signal, &guard);
-  if (!dsd_composite_pending(i) && signal.rate != ofile->ft->signal.rate)
+  if (!dsd_composite_pending(i) && signal.rate != graph_output()->signal.rate)
     auto_effect(chain, "rate", rate_arg != NULL, &rate_arg, &signal, &guard);
 
   if (is_guarded && guard >= 0 &&
@@ -1931,9 +1957,9 @@ static int add_effects(sox_effects_chain_t *chain)
   if (i == nuser_effects[current_eff_chain] && !no_dither &&
       !dsd_composite_pending(i) &&
       !(dsd_runtime_active &&
-        !strcmp(ofile->ft->handler.names[0],"null")) &&
-      signal.precision > ofile->ft->signal.precision &&
-      ofile->ft->signal.precision < 24)
+        !strcmp(graph_output()->handler.names[0],"null")) &&
+      signal.precision > graph_output()->signal.precision &&
+      graph_output()->signal.precision < 24)
     auto_effect(chain, "dither", 0, NULL, &signal, &guard);
 
   /* Add user specified effects from `dither' onwards */
@@ -1941,7 +1967,7 @@ static int add_effects(sox_effects_chain_t *chain)
     dsd_insert_boundary(chain,&signal,&guard,i);
     dsd_insert_encoder(chain,&signal,&guard,i,&p10_normalized);
     dsd_prepare_explicit_encoder(chain,&signal,&guard,i,&p10_normalized);
-    if (add_effect(chain, user_efftab[i], &signal, &ofile->ft->signal,
+    if (add_effect(chain, user_efftab[i], &signal, &graph_output()->signal,
           &guard) != SOX_SUCCESS) {
       /* sox_add_effect() has already freed a rejected start object. */
       user_efftab[i] = NULL;
@@ -1976,7 +2002,7 @@ static int add_effects(sox_effects_chain_t *chain)
   {
     /* Last `effect' in the chain is the output file */
     effp = sox_create_effect(output_effect_fn());
-    if (sox_add_effect(chain, effp, &signal, &ofile->ft->signal) != SOX_SUCCESS)
+    if (sox_add_effect(chain, effp, &signal, &graph_output()->signal) != SOX_SUCCESS)
       exit(2);
     free(effp);
   }
@@ -2885,7 +2911,7 @@ static int legacy_dsd_disk_admission(const char *path,
 #endif
 }
 
-static void open_output_file(void)
+static void prepare_output_file(void)
 {
   double factor;
   int i;
@@ -2893,9 +2919,7 @@ static void open_output_file(void)
   sox_oob_t oob = files[0]->ft->oob;
   char *expand_fn;
 
-  /* Skip opening file if we are not recreating output effect */
-  if (save_output_eff)
-    return;
+  assert(!pending_output.path && !save_output_eff);
 
   oob.comments = sox_copy_comments(files[0]->ft->oob.comments);
 
@@ -2923,38 +2947,81 @@ static void open_output_file(void)
     expand_fn = fndup_with_count(ofile->filename, ++output_count);
   else
     expand_fn = lsx_strdup(ofile->filename);
-  {
-    sox_dsd_layout_t *layout=dsd_plan_output(expand_fn,ofile->filetype);
-    if (legacy_dsd_disk_admission(expand_fn,layout)) {
-      lsx_fail("legacy PCM-to-DSD: disk admission before output open: %s",strerror(errno));
-      sox_dsd_layout_free(layout);
-      sox_delete_comments(&oob.comments);
-      free(expand_fn);
-      exit(2);
-    }
-    ofile->ft = layout ?
-        sox_open_write_dsd(expand_fn, &ofile->signal, &ofile->encoding,
-            ofile->filetype, &oob, overwrite_permitted, layout) :
-        sox_open_write(expand_fn, &ofile->signal, &ofile->encoding,
-            ofile->filetype, &oob, overwrite_permitted);
-    sox_dsd_layout_free(layout);
-  }
-  sox_delete_comments(&oob.comments);
-  free(expand_fn);
-
-  if (!ofile->ft)
-    /* sox_open_write() will call lsx_warn for most errors.
-     * Rely on that printing something. */
+  pending_output.layout=dsd_plan_output(expand_fn,ofile->filetype);
+  if (legacy_dsd_disk_admission(expand_fn,pending_output.layout)) {
+    lsx_fail("legacy PCM-to-DSD: disk admission before output open: %s",strerror(errno));
+    sox_dsd_layout_free(pending_output.layout);
+    pending_output.layout=NULL;
+    sox_delete_comments(&oob.comments);
+    free(expand_fn);
     exit(2);
+  }
+  pending_output.path=expand_fn;
+  pending_output.oob=oob;
+}
 
-  /* If the progress display (similar to that of ogg123) has not been
-   * specified by the user, auto turn on when outputting to an audio
-   * device: */
-  if (show_progress == sox_option_default)
-    show_progress = (ofile->ft->handler.flags & SOX_FILE_DEVICE) != 0 &&
-                    (ofile->ft->handler.flags & SOX_FILE_PHONY) == 0;
+static void discard_pending_output(void)
+{
+  lsx_dsd_memory_release(pending_output.writer_hold);
+  pending_output.writer_hold=0;
+  sox_dsd_layout_free(pending_output.layout);
+  sox_delete_comments(&pending_output.oob.comments);
+  free(pending_output.path);
+  pending_output.path=NULL;
+  pending_output.layout=NULL;
+  pending_output.graph_started=0;
+}
 
+static int prepare_graph_output(void)
+{
+  const sox_format_handler_t *handler;
+  const char *type=NULL;
+  sox_format_t *ft=&pending_output.preview;
+  prepare_output_file();
+  handler=sox_write_handler(pending_output.path,ofile->filetype,&type);
+  if (!handler) return 0;
+  memset(ft,0,sizeof(*ft));
+  ft->filename=pending_output.path;
+  ft->filetype=(char *)type;
+  ft->handler=*handler;
+  ft->signal=ofile->signal;
+  ft->encoding=ofile->encoding;
+  if (!lsx_pcm_f64_resolve_output(handler,ft->filename,&ft->signal,&ft->encoding))
+    return 0;
+  if (ofile->signal.rate && ofile->signal.channels)
+    ft->signal.length=ft->signal.length*ft->signal.rate/ofile->signal.rate*
+        ft->signal.channels/ofile->signal.channels+.5;
+  /* Hold exactly the writer's explicit startup claims while the real
+   * graph acquires its effect instances and flow buffers. No speculative
+   * decoder construction is required for those graph-start charges. */
+  return lsx_dsd_writer_start_hold(ft,pending_output.layout,&pending_output.writer_hold);
+}
+
+static int commit_output_file(void)
+{
+  /* Transfer the writer hold at the immediately following real acquisition.
+   * All graph startup claims remain live across this transfer. */
+  lsx_dsd_memory_release(pending_output.writer_hold);
+  pending_output.writer_hold=0;
+  ofile->ft = pending_output.layout ?
+      sox_open_write_dsd(pending_output.path,&ofile->signal,&ofile->encoding,
+          ofile->filetype,&pending_output.oob,overwrite_permitted,pending_output.layout) :
+      sox_open_write(pending_output.path,&ofile->signal,&ofile->encoding,
+          ofile->filetype,&pending_output.oob,overwrite_permitted);
+  discard_pending_output();
+  if (!ofile->ft) return 0;
+  if (show_progress==sox_option_default)
+    show_progress=(ofile->ft->handler.flags&SOX_FILE_DEVICE)!=0 &&
+        (ofile->ft->handler.flags&SOX_FILE_PHONY)==0;
   report_file_info(ofile);
+  return 1;
+}
+
+static void open_output_file(void)
+{
+  if (save_output_eff) return;
+  prepare_output_file();
+  if (!commit_output_file()) exit(2);
 }
 
 static void setsig(int sig, void (*handler)(int))
@@ -6327,7 +6394,7 @@ done:
 
 static int process(void)
 {         /* Input(s) -> Balancing -> Combiner -> Effects -> Output */
-  int flow_status;
+  int flow_status, graph_prepared=0;
 
   /* Activate report capture before effect parsing/preflight so a rejected
    * strict64 graph produces a truthful refusal receipt. Report preflight
@@ -6402,7 +6469,27 @@ static int process(void)
     lsx_fail("DSD memory admission: direct codec decode graph cannot fit before output open");
     exit(2);
   }
-  open_output_file();
+  if (dsd_runtime_active && lsx_dsd_memory_active() && !save_output_eff) {
+    size_t e,f;
+    if (!prepare_graph_output()) {
+      lsx_fail("DSD memory admission: writer startup cannot be admitted before graph construction");
+      exit(2);
+    }
+    pending_output.graph_started=1;
+    if (!effects_chain)
+      effects_chain=sox_create_effects_chain(&combiner_encoding,&graph_output()->encoding);
+    else effects_chain->out_enc=&graph_output()->encoding;
+    if (add_effects(effects_chain)!=SOX_SUCCESS) return LSX_EFF_FATAL;
+    if (lsx_effects_prepare_buffers(effects_chain)!=SOX_SUCCESS) return LSX_EFF_FATAL;
+    graph_prepared=1;
+    if (!commit_output_file()) exit(2);
+    /* The prepared effects refer to equivalent negotiated metadata.
+     * Rebind their public encoding pointers to the actual writer. */
+    effects_chain->out_enc=&ofile->ft->encoding;
+    for (e=0;e<effects_chain->length;++e)
+      for (f=0;f<effects_chain->effects[e]->flows;++f)
+        effects_chain->effects[e][f].out_encoding=effects_chain->out_enc;
+  } else open_output_file();
   dsd_report_observe_output(ofile->ft);
   dsd_report_check_open_output_alias();
   if (dsd_runtime_active &&
@@ -6414,10 +6501,12 @@ static int process(void)
     exit(2);
   }
 
-  if (!effects_chain)
-    effects_chain = sox_create_effects_chain(&combiner_encoding,
-                                             &ofile->ft->encoding);
-  if (add_effects(effects_chain)!=SOX_SUCCESS) return LSX_EFF_FATAL;
+  if (!graph_prepared) {
+    if (!effects_chain)
+      effects_chain = sox_create_effects_chain(&combiner_encoding,
+                                               &ofile->ft->encoding);
+    if (add_effects(effects_chain)!=SOX_SUCCESS) return LSX_EFF_FATAL;
+  }
 
   if (very_first_effchain)
     optimize_trim();
@@ -6479,7 +6568,9 @@ static int process(void)
     d = now.tv_sec - load_timeofday.tv_sec + (now.tv_usec - load_timeofday.tv_usec) / TIME_FRAC;
     lsx_debug("start-up time = %g", d);
   }
-  flow_status = sox_flow_effects(effects_chain, update_status, NULL);
+  flow_status = graph_prepared ?
+      lsx_flow_effects_prepared(effects_chain,update_status,NULL) :
+      sox_flow_effects(effects_chain, update_status, NULL);
   {
     size_t j;
     for(j=0;j<input_count;++j)

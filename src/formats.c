@@ -1447,6 +1447,47 @@ sox_format_handler_t const * sox_write_handler(
   return handler;
 }
 
+/* The legacy writer must acquire these same accounted object, path/type,
+ * handler and stdio charges before touching the stream. Layout validation
+ * and DSF/DFF starter storage are also checked allocations. Retain their
+ * combined requested bytes during graph construction. The CLI releases the
+ * temporary hold immediately before passing the same metadata to open_write.
+ * File extents are accounted separately by the disk/memory-file ledger. */
+int lsx_dsd_writer_start_hold(const sox_format_t *ft,
+    const sox_dsd_layout_t *layout,uint64_t *held)
+{
+  uint64_t before=lsx_dsd_memory_used();
+  size_t n;
+  int ok=0;
+  *held=0;
+  if (!format_claim(sizeof(*ft)) ||
+      !format_claim_metadata(ft->filename,ft->filetype,ft->handler.priv_size) ||
+      !lsx_dsd_codec_admit(&ft->handler,&ft->signal,0) ||
+      (!(ft->handler.flags&SOX_FILE_NOSTDIO) &&
+       !format_claim_stream(sox_globals.bufsiz))) goto done;
+  if (layout) {
+    n=lsx_dsd_alloc_charge(sizeof(*layout)+(size_t)layout->channels*sizeof(layout->channel[0]));
+    if (!n || !format_claim(n)) goto done;
+    if ((!strcmp(ft->handler.names[0],"wav") || !strcmp(ft->handler.names[0],"w64"))) {
+      n=lsx_dsd_alloc_charge((size_t)layout->channels*sizeof(unsigned));
+      if (!n || !format_claim(n)) goto done;
+    }
+  }
+  if (!strcmp(ft->handler.names[0],"dsf")) {
+    if (ft->signal.channels>SIZE_MAX/LSX_DSD_DSF_BLOCK_BYTES) goto done;
+    n=lsx_dsd_alloc_charge((size_t)ft->signal.channels*LSX_DSD_DSF_BLOCK_BYTES);
+    if (!n || !format_claim(n)) goto done;
+  } else if (!strcmp(ft->handler.names[0],"dff")) {
+    n=lsx_dsd_alloc_charge(ft->signal.channels);
+    if (!n || !format_claim(n)) goto done;
+  }
+  ok=1;
+done:
+  *held=lsx_dsd_memory_used()-before;
+  if (!ok) {lsx_dsd_memory_release(*held);*held=0;}
+  return ok;
+}
+
 static sox_format_t * open_write(
     char               const * path,
     void                     * buffer UNUSED,
