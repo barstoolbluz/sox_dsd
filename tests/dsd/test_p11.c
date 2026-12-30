@@ -139,12 +139,12 @@ static void set_override(const char *name,const char *value)
 static int legacy_sdm(const lsx_pcmdsd_profile *p)
 {
   return p && !p->resonator && !p->sdm12 && !p->sdm10 && !p->sdm7 &&
-         !p->sdm256_r5 && !p->sdm1024;
+         !p->sdm256_r5 && !p->sdm1024 && !p->sdm512_r15;
 }
 
 static void test_context_overrides(void)
 {
-  static const char *tiers[]={"scalar","sse2","avx1","avx2"};
+  static const char *tiers[]={"scalar","sse2","avx1","avx2","avx512"};
   unsigned i;
   lsx_dsd_reconstruction *fir_first=NULL,*fir_second=NULL;
   lsx_pcmdsd *sdm_first=NULL,*sdm_second=NULL;
@@ -153,7 +153,7 @@ static void test_context_overrides(void)
   const lsx_dsd_kernel *kernel=NULL;
   /* 2.0.0: DSD64/128 encode with the scalar resonator, and (AM7) DSD256 with
    * the R5 modulator. SDM tier forcing is exercised at the lowest clock whose
-   * default profile still runs the legacy SDM (DSD512 when this was written). */
+   * default profile still runs the legacy SDM (DSD1024 after the R15 DSD512 port). */
   static const uint32_t clocks[]={2822400u,5644800u,11289600u,22579200u,45158400u};
   const lsx_pcmdsd_profile *profile=NULL;
   uint32_t sdm_hz=0;
@@ -167,13 +167,18 @@ static void test_context_overrides(void)
   for(i=0;i<sizeof(tiers)/sizeof(*tiers);++i) {
     const char *tier=tiers[i];
     int supported=lsx_dsd_kernel_select(LSX_DSD_FIR,tier,&kernel)==0;
-    if(!supported) continue; /* scalar always, ISA tiers only if supported */
+    if(!supported) {printf("UNRUN FIR context tier=%s: unavailable hardware/compiler\n",tier);continue;}
     set_override("SOX_DSD_KERNEL_FIR",tier);
     set_override("SOX_DSD_KERNEL_SDM",tier);
     CHECK(lsx_dsd_reconstruction_create(2822400,LSX_DSD_PROFILE_MASTERING,1,
               &fir_second)==SOX_DSD_OK,"documented FIR force creates context");
     CHECK(!strcmp(lsx_dsd_reconstruction_kernel_name(fir_second),tier),
           "documented FIR force selects requested implementation");
+    if (lsx_dsd_kernel_select_sdm_rate(tier,sdm_hz,&kernel)) {
+      printf("UNRUN legacy SDM context tier=%s: unavailable at selected clock\n",tier);
+      lsx_dsd_reconstruction_destroy(fir_second);fir_second=NULL;
+      continue;
+    }
     CHECK(lsx_pcmdsd_candidate_create(88200,sdm_hz,.5,0,NULL,
               profile->bounds,&sdm_second)==SOX_DSD_OK,
           "documented SDM force creates candidate context");
