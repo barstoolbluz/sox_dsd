@@ -528,6 +528,10 @@ static int export_fir(uint32_t hz,int profile,unsigned channels,size_t frames)
   CHECK(lsx_dsd_reconstruction_create_kernel(hz,
       profile?LSX_DSD_PROFILE_WIDEBAND:LSX_DSD_PROFILE_MASTERING,
       channels,"scalar",&ctx)==SOX_DSD_OK);
+  /* The independent polynomial oracle assumes numeric-zero boundaries.
+   * Exercise that explicit reference path; production continuation is
+   * covered by the paired-edge and packed/expanded checks. */
+  CHECK(lsx_dsd_reconstruction_reference_boundary(ctx)==SOX_DSD_OK);
   while(used<frames){
     size_t take=frames-used;if(take>233)take=233;
     size_t done=0;
