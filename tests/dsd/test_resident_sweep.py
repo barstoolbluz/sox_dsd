@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Owner W10 sweep: actual child peak RSS, native command and byte identity.
+--systemd additionally checks the physical unit peak and oom_kill counter."""
+import argparse, hashlib, os, pathlib, subprocess, tempfile
+PRELOAD=r'''
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+static FILE *redirect(const char *p,const char *m,int wide) {
+  if (!strcmp(p,"/proc/meminfo")) p=getenv("TEST_MEMINFO");
+  else if (!strcmp(p,"/proc/self/cgroup")) p="/dev/null";
+  FILE *(*f)(const char*,const char*)=dlsym(RTLD_NEXT,wide?"fopen64":"fopen");
+  return f(p,m);
+}
+FILE *fopen(const char *p,const char *m){return redirect(p,m,0);}
+FILE *fopen64(const char *p,const char *m){return redirect(p,m,1);}
+'''
+RUNNER=r'''
+#define _GNU_SOURCE
+#include <sys/wait.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+int main(int n,char **v) {
+  struct rusage r; int s; pid_t p;
+  if(n<2 || (p=fork())<0)return 125;
+  if(!p){execv(v[1],v+1);_exit(125);}
+  if(wait4(p,&s,0,&r)<0)return 125;
+  fprintf(stderr,"PEAK_KIB=%ld\n",r.ru_maxrss);
+  return WIFEXITED(s)?WEXITSTATUS(s):128+WTERMSIG(s);
+}
+'''
+UNIT=r'''#!/bin/sh
+cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)
+"$@"; rc=$?
+printf 'CGROUP_PEAK=%s OOM_KILL=%s\n' "$(cat "$cg/memory.peak")" "$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events")" >&2
+exit "$rc"
+'''
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--sox',type=pathlib.Path,required=True)
+    p.add_argument('--inputs',type=pathlib.Path,required=True)
+    p.add_argument('--budgets',default=','.join(map(str,range(8,129))))
+    p.add_argument('--systemd',action='store_true')
+    p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode')
+    a=p.parse_args()
+    inp=a.inputs.resolve()
+    dsd=str(inp/'dsd/stereo-sines.dsd64.dsf')
+    jobs=[('wav-encode',[str(inp/'stereo-sines.wav'),'-r','dsd64'],'dsf',16),
+          ('wav-decode',[dsd,'-b','24','-r','88200'],'wav',16),
+          ('flac-decode',[dsd,'-b','24','-r','88200'],'flac',16),
+          ('wide-transcode',['--precision','64',dsd,'-r','dsd1024'],'dsf',32)]
+    bad=0
+    with tempfile.TemporaryDirectory() as tmp:
+        t=pathlib.Path(tmp)
+        (t/'p.c').write_text(PRELOAD);(t/'r.c').write_text(RUNNER)
+        (t/'one.sh').write_text(UNIT);(t/'one.sh').chmod(0o755)
+        subprocess.run(['cc','-shared','-fPIC','-o',str(t/'p.so'),str(t/'p.c'),'-ldl'],check=True)
+        subprocess.run(['cc','-O2','-o',str(t/'runner'),str(t/'r.c')],check=True)
+        env=dict(os.environ,LC_ALL='C',OMP_NUM_THREADS='2')
+        for name,args,ext,must in jobs:
+            if name not in a.jobs.split(','):continue
+            out=t/('out.'+ext)
+            cmd=[str(t/'runner'),str(a.sox.resolve()),*args,str(out)]
+            def run(m):
+                out.unlink(missing_ok=True)
+                e=dict(env);c=cmd
+                if m and a.systemd:
+                    c=['systemd-run','--user','--wait','--pipe','--quiet','--collect',
+                       '-p',f'MemoryMax={m}M','-p','MemorySwapMax=0',str(t/'one.sh'),*cmd]
+                else:
+                    (t/'mem').write_text(f'MemAvailable: {(m or 32768)*1024} kB\n')
+                    e.update(LD_PRELOAD=str(t/'p.so'),TEST_MEMINFO=str(t/'mem'))
+                q=subprocess.run(c,env=e,capture_output=True,text=True)
+                import re
+                peak=re.search(r'PEAK_KIB=(\d+)',q.stderr)
+                cg=re.search(r'CGROUP_PEAK=(\d+) OOM_KILL=(\d+)',q.stderr)
+                dig=hashlib.sha256(out.read_bytes()).hexdigest() if out.exists() else '-'
+                return q.returncode,int(peak[1]) if peak else -1,dig,cg,q.stderr
+            rc,rss,baseline,_,err=run(None)
+            if rc or baseline=='-':raise RuntimeError((name,rc,err))
+            print(f'BASE {name} peak={rss}KiB sha256={baseline}',flush=True)
+            for m in map(int,a.budgets.split(',')):
+                rc,rss,dig,cg,err=run(m)
+                ok=(rc==0 and dig==baseline and 0<rss<=m*1024) or (rc==2 and dig=='-' and m<must)
+                if a.systemd:ok=ok and bool(cg) and int(cg[1])<=m*1048576 and int(cg[2])==0
+                bad+=not ok
+                print(f'{"PASS" if ok else "FAIL"} {name} {m}MiB rc={rc} peak={rss}KiB sha256={dig}'+
+                      (f' cgroup={cg[1]} oom={cg[2]}' if cg else ''),flush=True)
+                if not ok:print(err[-500:],flush=True)
+    return bool(bad)
+if __name__=='__main__':raise SystemExit(main())
