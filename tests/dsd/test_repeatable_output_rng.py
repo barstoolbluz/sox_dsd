@@ -31,13 +31,15 @@ def instrument(source, out):
                 '    fprintf(stderr, "RNG_START %s %zu %d\\n", flows[f].handler.name, f, (int)sox_globals.ranqd1);\n'
                 "    if (start(&flows[f]) != SOX_SUCCESS) {")
         elif name == "formats.c":
-            anchor = "  return open_write(path, NULL, (size_t)0, NULL, NULL, signal, encoding, filetype, oob, overwrite_permitted, NULL);"
-            text = replace_once(text, anchor,
-                '  fprintf(stderr, "RNG_OPEN %d\\n", (int)sox_globals.ranqd1);\n'
-                '  if (getenv("SOX_TEST_OUTPUT_DRAW")) {\n'
-                '    (void)RANQD1;\n'
-                '    fprintf(stderr, "RNG_DRAW %d\\n", (int)sox_globals.ranqd1);\n'
-                '  }\n' + anchor)
+            trace = ('  fprintf(stderr, "RNG_OPEN %d\\n", (int)sox_globals.ranqd1);\n'
+                     '  if (getenv("SOX_TEST_OUTPUT_DRAW")) {\n'
+                     '    (void)RANQD1;\n'
+                     '    fprintf(stderr, "RNG_DRAW %d\\n", (int)sox_globals.ranqd1);\n'
+                     '  }\n')
+            for function in ("sox_open_write(", "sox_open_write_dsd("):
+                begin = text.index("sox_format_t * " + function)
+                anchor = text.index("  return open_write(", begin)
+                text = text[:anchor] + trace + text[anchor:]
         elif "static int prepare_graph_output(void)" in text:
             # For the preview only, expose a handler that consumes a single
             # draw, without changing the actual WAV writer or its metadata.
