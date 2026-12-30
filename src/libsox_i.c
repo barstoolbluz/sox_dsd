@@ -199,7 +199,7 @@ void lsx_close_tmpfile(FILE *fp)
  * allocations and memory-backed file reservations, not allocator internals
  * or kernel charges. Library users retain the previous unlimited policy. */
 static atomic_flag dsd_mem_lock=ATOMIC_FLAG_INIT;
-static uint64_t dsd_mem_limit=UINT64_MAX,dsd_mem_used;
+static uint64_t dsd_mem_limit=UINT64_MAX,dsd_mem_used,dsd_mem_startup_anon;
 static int dsd_mem_active;
 static uint64_t dsd_spool_hold,dsd_output_hold;
 static int dsd_job_admitted;
@@ -258,10 +258,32 @@ static uint64_t dsd_cgroup_inactive_file(const char *file)
   return n;
 }
 
-/* Read the standard visible cgroup v2 hierarchy. A hidden or remapped
- * hierarchy is not a topology proof. Apply every available finite limit,
- * excluding its reclaimable inactive file pages from current usage. */
-static void dsd_cgroup_limit(uint64_t *limit)
+/* Only anonymous RSS belongs to the process envelope. File-backed
+ * pages may already have been charged to the unit by another process;
+ * they must not be credited back (nor may shared-memory RSS). */
+static uint64_t dsd_startup_anon(void)
+{
+  FILE *fp=fopen("/proc/self/status","r");
+  char line[256],key[64],value[64],unit[16],extra;
+  uint64_t kb=0;
+  if (!fp) return 0;
+  while (fgets(line,sizeof(line),fp))
+    if (sscanf(line,"%63s %63s %15s %c",key,value,unit,&extra)==3 &&
+        !strcmp(key,"RssAnon:") && !strcmp(unit,"kB")) {
+      if (!dsd_memory_counter(value,&kb) || kb>UINT64_MAX/1024) kb=0;
+      break;
+    }
+  fclose(fp);
+  return kb*1024;
+}
+
+/* Convert each cgroup ceiling into a total process budget, not a
+ * future-growth budget. The startup anonymous RSS is included in the
+ * resident floor and runtime ledger allowance, so do not subtract it
+ * again from memory.current. Keep other tasks, kernel charges and active
+ * file cache in the external share; reclaimable inactive file is excluded.
+ * If the proc counter is unavailable the credit is zero. */
+static void dsd_cgroup_limit(uint64_t *limit,uint64_t startup_anon)
 {
   char line[4096],path[4096],file[8192];
   FILE *fp=fopen("/proc/self/cgroup","r");
@@ -286,6 +308,7 @@ static void dsd_cgroup_limit(uint64_t *limit)
         snprintf(file,sizeof(file),"/sys/fs/cgroup%s/memory.stat",path);
         reclaim=dsd_cgroup_inactive_file(file);
         used-=reclaim<used?reclaim:used;
+        used-=startup_anon<used?startup_anon:used;
         max_bytes=used>=max_bytes?0:max_bytes-used;
       }
       if (max_bytes<*limit) *limit=max_bytes;
@@ -299,7 +322,7 @@ static void dsd_cgroup_limit(uint64_t *limit)
 
 void lsx_dsd_memory_begin(void)
 {
-  uint64_t limit=UINT64_C(32)*1024*1024*1024;
+  uint64_t limit=UINT64_C(32)*1024*1024*1024,startup_anon=0;
 #if defined(__linux__)
   char line[256], key[64], value[64], unit[16], extra;
   uint64_t kb, free_kb=0;
@@ -319,7 +342,8 @@ void lsx_dsd_memory_begin(void)
     fclose(fp);
   }
   if (!found && have_free && free_kb<limit/1024) limit=free_kb*1024;
-  dsd_cgroup_limit(&limit);
+  startup_anon=dsd_startup_anon();
+  dsd_cgroup_limit(&limit,startup_anon);
 #endif
   /* Local admission reserve, not a measured resident-memory upper bound.
    * Retain the 2 GiB ceiling but scale down on small hosts/containers;
@@ -329,7 +353,7 @@ void lsx_dsd_memory_begin(void)
     limit-=reserve<cap?reserve:cap;
   }
   mem_lock();
-  if (!dsd_mem_active) {dsd_mem_limit=limit;dsd_mem_active=1;}
+  if (!dsd_mem_active) {dsd_mem_limit=limit;dsd_mem_startup_anon=startup_anon;dsd_mem_active=1;}
   mem_unlock();
 }
 
@@ -340,7 +364,7 @@ void lsx_dsd_memory_end_detection(void)
 {
   mem_lock();
   assert(!dsd_job_admitted && !dsd_spool_hold && !dsd_output_hold);
-  dsd_mem_active=0;dsd_mem_limit=UINT64_MAX;
+  dsd_mem_active=0;dsd_mem_limit=UINT64_MAX;dsd_mem_startup_anon=0;
   mem_unlock();
 }
 
@@ -445,8 +469,18 @@ static int dsd_output_hold_extent(uint64_t bytes)
 int lsx_dsd_resident_admit(uint64_t minimum,uint64_t untracked)
 {
   static uint64_t held;
-  uint64_t used=lsx_dsd_memory_used(), extra=untracked>held?untracked-held:0;
+  uint64_t used=lsx_dsd_memory_used(),extra;
+  const uint64_t startup_allowance=UINT64_C(3)*1024*1024;
   if(!lsx_dsd_memory_active())return 1;
+  /* The 4 MiB caller allowance includes 3 MiB of startup/runtime and
+   * 1 MiB dirty cache. If startup anonymous RSS exceeds that allowance,
+   * carry the excess in the ledger rather than admitting uncharged bytes. */
+  if (dsd_mem_startup_anon>startup_allowance) {
+    uint64_t excess=dsd_mem_startup_anon-startup_allowance;
+    if (untracked>UINT64_MAX-excess) return mem_refuse();
+    untracked+=excess;
+  }
+  extra=untracked>held?untracked-held:0;
   if (!lsx_dsd_memory_check(minimum>used?minimum-used:0) ||
       !lsx_dsd_memory_claim(extra)) {
     lsx_fail("DSD resident admission: graph, worker stacks and output cache cannot fit");

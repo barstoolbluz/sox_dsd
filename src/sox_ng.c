@@ -6253,11 +6253,15 @@ static int process(void)
   calculate_output_signal_parameters();
   preflight_dsd();
   if (dsd_runtime_active && lsx_dsd_memory_active()) {
-    /* Peak RSS from the four owner jobs: ~6 MiB encode, ~10 MiB
-     * decode, ~12 MiB high-rate transcode here; owner cgroup high-rate
-     * peak 31 MiB includes file cache. Check a whole-resident envelope
-     * independently of the requested-byte ledger. Charge only runtime,
-     * dirty cache and untracked worker/graph allocations, not that envelope. */
+    /* P86 owner physical cgroup peaks were 5.5 MiB encode, 9.1
+     * MiB WAV/8.7 MiB FLAC decode, and 12.9 MiB high-rate transcode
+     * (including the other unit processes). Keep 10/12/24 MiB floors:
+     * the 12 MiB decode floor exceeds both cgroup peaks, while full RSS
+     * includes mapped file pages already accounted as external charges.
+     * The separate 1/8 admission reserve and 8 MiB per opt-in additional
+     * worker remain conservative: the owner measurements do not bound
+     * arbitrary worker stacks. Charge runtime, dirty cache and untracked
+     * worker/graph allocations, not the whole-resident floor itself. */
     const uint64_t mib=UINT64_C(1024)*1024;
     uint64_t minimum=10*mib, allowance=4*mib, buffers, workers=0;
     unsigned max_channels=dsd_runtime_plan.output_channels;
@@ -6266,7 +6270,7 @@ static int process(void)
       if (files[j]->ft->signal.channels>max_channels)
         max_channels=files[j]->ft->signal.channels;
       if (files[j]->ft->encoding.encoding==SOX_ENCODING_DSD &&
-          dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE)minimum=14*mib;
+          dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE)minimum=12*mib;
       if (files[j]->ft->encoding.encoding==SOX_ENCODING_DSD &&
           files[j]->ft->signal.rate>=22579200)minimum=24*mib;
     }
