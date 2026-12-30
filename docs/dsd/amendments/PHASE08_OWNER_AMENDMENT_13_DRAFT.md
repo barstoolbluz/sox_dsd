@@ -13,6 +13,6 @@ Ledger SHA-256: `0375c95d208ff83e9d351b32e304c19d5a4498532bce6b5a90354f02b557d29
 | `src/dsd.h` | `93a05ef8d268477a8167b9d22dd5dd9bb246c915a0c83ec32c49c50789ff733b` |
 | `src/dsd_f64.c` | `b119748e74a9b4b8fb4c703ce00b3e1a7ce23e7396c4a6b515f62c85a8ba84eb` |
 | `src/pcmdsd.c` | `eb863a917784ad12cb867778034d3bb91519ea7eb7a81d9c8227f4df5d5cb0ac` |
-| `src/sox_ng.c` | `7a415c2a0dc5fadeda4c61d910f8714ac35b96edac5ad8e87f61ddca1f5e30ea` |
+| `src/sox_ng.c` | `37720bd9cc57fff756b0b45b6f8bd1baf577d0fc4c96dfb6d8806720dc80231d` |
 
 Owner approval required before updating any qualification pin.
