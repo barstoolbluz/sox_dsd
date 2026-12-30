@@ -42,6 +42,7 @@ static int qword_io(sox_format_t *f,uint64_t b)
 #define lsx_dsdiff_format_fn w4_test_dsdiff_format_fn
 #define lsx_wsd_format_fn w4_test_wsd_format_fn
 #define lsx_dff_read_packed w4_test_dff_read_packed
+#define lsx_dff_dst_failed w4_test_dff_dst_failed
 #define lsx_dff_write_packed w4_test_dff_write_packed
 #include "../../src/dsf.c"
 #include "../../src/dsdiff.c"

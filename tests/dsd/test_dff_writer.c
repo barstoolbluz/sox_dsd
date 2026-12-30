@@ -43,6 +43,7 @@ static int flush_output(sox_format_t *ft)
 #define lsx_dsdiff_format_fn p01_test_dsdiff_format_fn
 #define lsx_wsd_format_fn p01_test_wsd_format_fn
 #define lsx_dff_read_packed p01_test_dff_read_packed
+#define lsx_dff_dst_failed p01_test_dff_dst_failed
 #define lsx_dff_write_packed p01_test_dff_write_packed
 #include "../../src/dsdiff.c"
 
