@@ -284,6 +284,7 @@ check-dsd-zero-spill-lane: all
 	  --sox "$(abs_builddir)/src/sox"
 
 EXTRA_DIST += tests/dsd/test_lane_warnings.py
+EXTRA_DIST += tests/dsd/test_dst_general.py tests/dsd/test_resident_sweep.py tests/dsd/check_dsd_step.py tests/dsd/test_check_dsd_all.py
 
 # Public rate count and ordinary floating WAV extent, no external fixtures.
 .PHONY: check-dsd-short-rate
@@ -340,6 +341,7 @@ check-dsd: all
 	fi
 	$(DSD_STEP) $(MAKE) -C test dsd_test_io$(EXEEXT)
 	$(DSD_STEP) $(MAKE) -C test dsd_test_dff_writer$(EXEEXT)
+	$(DSD_STEP) python3 $(srcdir)/tests/dsd/test_dst_general.py --sox $(abs_builddir)/src/sox
 	@if test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18"; then \
 	  $(DSD_STEP) $(MAKE) -C test dsd_test_p16$(EXEEXT); \
 	fi
