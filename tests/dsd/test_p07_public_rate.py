@@ -21,6 +21,9 @@ def main():
     p.add_argument('--sox',type=Path,required=True)
     p.add_argument('--goldens',type=Path,default=ROOT/'tests/dsd/results/P07/numeric/public-rate-goldens.json')
     args=p.parse_args()
+    if not args.goldens.is_file():
+        print(f"UNRUN required P07 public rate: frozen P06-plus-hotfix manifest missing: {args.goldens}")
+        return 2
     manifest=json.loads(args.goldens.read_text())
     if not manifest.get('all_equivalent') or len(manifest['cases'])!=9:
         raise AssertionError('missing/unqualified P06-plus-hotfix public-rate goldens')
