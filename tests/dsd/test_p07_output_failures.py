@@ -93,17 +93,21 @@ def main():
                    not complete_message, cp, failure_diagnostic=fatal,
                    output_removed=removed, reported_completion=complete_message)
 
-            # This small decoded stream fits stdio buffering. The write
-            # succeeds during flow but its deferred flush must fail at close.
+            # This small decoded stream fits stdio buffering, but regular-file
+            # reservation may now detect the limit before stdio accepts it.
+            # Require either that explicit reservation failure or deferred flush.
             dest = d / 'buffered-finalization.wav'
             cp = invoke(sox, [small, dest, 'dsdpcm', '88200'], 128)
             final = 'finalization failed' in cp.stderr
             short = 'output write failed' in cp.stderr
             removed = not dest.exists()
             complete = 'Done.' in cp.stderr
+            reservation = 'disk reservation failed' in cp.stderr
             record('buffered_regular_finalization_limit',
-                   cp.returncode != 0 and final and not short and removed and
+                   cp.returncode != 0 and ((final and not short) or
+                   (short and reservation)) and removed and
                    not complete, cp, finalization_diagnostic=final,
+                   reservation_diagnostic=reservation,
                    short_write_diagnostic=short, output_removed=removed,
                    reported_completion=complete)
         else:
