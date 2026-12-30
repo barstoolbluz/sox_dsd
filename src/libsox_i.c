@@ -346,10 +346,16 @@ void lsx_dsd_memory_begin(void)
   dsd_cgroup_limit(&limit,startup_anon);
 #endif
   /* Local admission reserve, not a measured resident-memory upper bound.
-   * Retain the 2 GiB ceiling but scale down on small hosts/containers;
-   * reserve one eighth of the available budget, capped at 2 GiB. */
+   * On tiny budgets the measured whole-resident floors already contain
+   * several MiB of margin (owner P86); another 1/8 of the first 16 MiB
+   * prevented a FLAC graph from completing initialization at 16 MiB.
+   * Reserve 1/32 of that first band and 1/8 of additional capacity.
+   * The gradual transition preserves monotonic admission headroom;
+   * the existing 2 GiB cap remains. */
   {
-    uint64_t reserve=limit/8, cap=UINT64_C(2048)*1024*1024;
+    const uint64_t first=UINT64_C(16)*1024*1024;
+    uint64_t reserve=(limit<first?limit:first)/32+
+        (limit>first?(limit-first)/8:0), cap=UINT64_C(2048)*1024*1024;
     limit-=reserve<cap?reserve:cap;
   }
   mem_lock();
