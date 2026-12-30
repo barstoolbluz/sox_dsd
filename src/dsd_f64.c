@@ -483,6 +483,15 @@ static int start_predictive(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
 
 /* The immutable source-block contract is shared by serial and batched
  * execution. Called only by the coordinator, before either lane advances. */
+/* Only called after the block's IEEE storage check. Classify the
+ * exponent as integer bits, with no FP operation on untrusted words. */
+static int encoder_finite_word(const double *word)
+{
+  uint64_t bits;
+  memcpy(&bits,word,sizeof(bits));
+  return (bits & UINT64_C(0x7ff0000000000000))!=UINT64_C(0x7ff0000000000000);
+}
+
 static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input,
     size_t available,bool owned,uint64_t generation,size_t offset,size_t *at)
 {
@@ -507,13 +516,14 @@ static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input
    * This is a metadata/word test, not a source amplitude limiter. A suffix
    * of a successfully admitted immutable generation has the same proof. */
   if (!retain) {
+    if (available && pcm_f64_check_ieee_storage()!=PCM_F64_OK)
+      return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     for (frame=0;frame<available;frame++) for (c=0;c<e->channels;c++) {
-      pcm_f64_word_class kind;
       const double *word=input+(frame*e->channels+c)*(e->edge_planar?2:1);
-      if (pcm_f64_classify(word,&kind)!=PCM_F64_OK || kind!=PCM_F64_WORD_FINITE)
+      if (!encoder_finite_word(word))
         return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
       if (e->edge_planar) {
-        if (pcm_f64_classify(word+1,&kind)!=PCM_F64_OK || kind!=PCM_F64_WORD_FINITE)
+        if (!encoder_finite_word(word+1))
           return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
         e->edge_planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=(lsx_rate_pair){word[0],word[1]};
       } else e->planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=*word;
