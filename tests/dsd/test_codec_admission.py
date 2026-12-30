@@ -67,6 +67,16 @@ with tempfile.TemporaryDirectory() as td:
                 print('FAIL',codec,case,q.returncode,bad.exists(),q.stderr.decode());errors+=1
                 bad.unlink(missing_ok=True)
             else: print('PASS',codec,case)
+        if codec=='flac':
+            # Failed handler start never owns an existing pathname or a link.
+            existing=t/'existing.flac'; existing.write_bytes(b'')
+            link=t/'link.flac'; link.symlink_to(existing)
+            for path in (existing,link):
+                q=subprocess.run([*command,'-C','99',str(path)],env=env,capture_output=True)
+                if q.returncode!=2 or not existing.is_file() or not link.is_symlink():
+                    print('FAIL codec start ownership',path.name);errors+=1
+                    existing.touch(exist_ok=True)
+                else: print('PASS codec start ownership',path.name)
         q=subprocess.run([sox,'-D',str(good),'-r','dsd64',str(t/'bad.dsf')],
                          env=dict(env,TEST_MEMINFO=str(t/'low')),capture_output=True)
         if q.returncode!=2 or b'codec instance' not in q.stderr or (t/'bad.dsf').exists():
