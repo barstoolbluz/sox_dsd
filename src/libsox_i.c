@@ -439,6 +439,34 @@ static int dsd_output_hold_extent(uint64_t bytes)
   return ok?1:mem_refuse();
 }
 
+/* External codec instances are separate from the format object. Reserve
+ * a conservative 64 MiB working-set allowance per instance plus the input
+ * extent for library-controlled metadata on finite inputs. Charges live
+ * to CLI exit, like the format-object admission charges. */
+int lsx_dsd_codec_handler(const sox_format_handler_t *h)
+{
+  static const char *const names[]={
+    "flac","vorbis","wv","opus","mp3","mp2","mp1","lame","mad","hip","twolame",
+    "amr-nb","amr-wb","sndfile","caf","fap","mat4","mat5","mpc2k","paf",
+    "pvf","sd2","sds","w64","xi",NULL
+  };
+  unsigned i;
+  if(!h || !h->names || !h->names[0])return 0;
+  for(i=0;names[i];++i)if(!strcmp(h->names[0],names[i]))return 1;
+  return 0;
+}
+int lsx_dsd_codec_admit(const sox_format_handler_t *h,uint64_t input_bytes)
+{
+  const uint64_t working=UINT64_C(64)*1024*1024;
+  if (!lsx_dsd_memory_active() || !lsx_dsd_codec_handler(h))return 1;
+  if (input_bytes>UINT64_MAX-working ||
+      !lsx_dsd_memory_claim(working+input_bytes)) {
+    lsx_fail("DSD codec instance admission: %s",h->names[0]);
+    return 0;
+  }
+  return 1;
+}
+
 /* Charge the complete new allocation while the old allocation is live.
  * The header preserves malloc alignment and travels with its allocation. */
 typedef union {max_align_t align;size_t bytes;} dsd_alloc_header;
@@ -504,6 +532,46 @@ static int dsd_memory_fd_size(int fd,uint64_t bytes,uint64_t *out)
   return !fstatfs(fd,&fs) && dsd_memory_file_size(&fs,bytes,out);
 }
 #endif
+
+/* Reserve the actual codec write range, including header, seeks and flush
+ * callbacks. KEEP_SIZE is important: libsndfile and FLAC consult the
+ * logical file extent and must not observe unwritten reservation bytes. */
+int lsx_dsd_codec_output_reserve(sox_format_t *ft,size_t bytes)
+{
+#if defined(__linux__)
+  struct stat st;
+  off_t pos;
+  uint64_t end,old,required,prior;
+  int rc;
+  if (!bytes || !lsx_dsd_memory_active() || !lsx_dsd_codec_handler(&ft->handler) ||
+      !ft->seekable || ft->io_type!=lsx_io_file || !ft->filename || !*ft->filename)
+    return 0;
+  if (fstat(fileno(ft->fp),&st))goto failed;
+  if (!S_ISREG(st.st_mode))return 0;
+  pos=ftello(ft->fp);
+  if (pos<0 || bytes>(uint64_t)INT64_MAX-(uint64_t)pos) {
+    errno=EFBIG;goto failed;
+  }
+  end=(uint64_t)pos+bytes;
+  old=max((uint64_t)st.st_size,(uint64_t)pos);
+  if(!dsd_memory_fd_size(fileno(ft->fp),end,&required) ||
+     !dsd_memory_fd_size(fileno(ft->fp),old,&prior))goto failed;
+  if(required>prior && !dsd_file_claim(required-prior,1)) {errno=ENOMEM;goto failed;}
+  do rc=fallocate(fileno(ft->fp),FALLOC_FL_KEEP_SIZE,pos,(off_t)bytes);
+  while(rc<0 && errno==EINTR);
+  if(rc)goto failed;
+#else
+  (void)ft;(void)bytes;
+#endif
+  return 0;
+#if defined(__linux__)
+failed:
+  rc=errno?errno:EIO;
+  lsx_fail_errno(ft,rc,"DSD codec output reservation: %s",strerror(rc));
+  lsx_fail("DSD codec output reservation: %s",strerror(rc));
+  return -1;
+#endif
+}
 
 /* Linux allocation is a kernel/filesystem reservation, not a sampled free
  * space estimate. The filesystem arbitrates simultaneous channel spools.
@@ -645,7 +713,8 @@ void lsx_dsd_output_target_capture(lsx_dsd_output_target *target,
   struct stat opened,entry;
   if (!ft || (strcmp(ft->handler.names[0],"dsf") &&
       strcmp(ft->handler.names[0],"dff") &&
-      (!lsx_dsd_memory_active() || strcmp(ft->handler.names[0],"wav")))) return;
+      (!lsx_dsd_memory_active() || (strcmp(ft->handler.names[0],"wav") &&
+       !lsx_dsd_codec_handler(&ft->handler))))) return;
   target->active=1;
   if (!ft->fp || ft->fp==stdout || ft->io_type!=lsx_io_file ||
       !ft->filename || !*ft->filename ||

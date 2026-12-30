@@ -68,6 +68,7 @@ typedef struct {
   lsx_dsd_layout_state_t layout; /* shared prefix for W64 only */
   uint32_t w64_mask;
   sox_bool w64_header_written;
+  int vio_write_failed;
   SNDFILE *sf_file;
   SF_INFO *sf_info;
   char * log_buffer;
@@ -346,6 +347,7 @@ static sf_count_t vio_seek(sf_count_t offset, int whence, void *user_data)
 {
     sox_format_t *ft=user_data;
     priv_t *sf=ft->priv;
+    if (sf->vio_write_failed) return -1;
     if (sf->w64_mask) {
       sf_count_t origin=0;
       if (whence==SEEK_CUR) origin=w64_logical(sf,lsx_tell(ft));
@@ -374,12 +376,13 @@ static sf_count_t vio_write(const void *ptr, sf_count_t count, void *user_data)
 {
     sox_format_t *ft=user_data;
     priv_t *sf=ft->priv;
-    if (sf->w64_mask) {
-      off_t pos=lsx_tell(ft);
-      if (pos==0) return w64_write_header(ft,ptr,count);
-      if (pos<W64_FMT_END+W64_EXTRA) return 0;
-    }
-    return lsx_writebuf(ft,ptr,(size_t)count);
+    sf_count_t actual;
+    if (sf->vio_write_failed) return 0;
+    if (sf->w64_mask && lsx_tell(ft)==0) actual=w64_write_header(ft,ptr,count);
+    else if (sf->w64_mask && lsx_tell(ft)<W64_FMT_END+W64_EXTRA) actual=0;
+    else actual=lsx_writebuf(ft,ptr,(size_t)count);
+    if (actual!=count) sf->vio_write_failed=1;
+    return actual;
 }
 
 static sf_count_t vio_tell(void *user_data)
@@ -482,7 +485,8 @@ int stop_sndfile(sox_format_t * ft)
   if (sf->sf_file) {
     sf->sf_stop(sf->sf_file);
     drain_log_buffer(ft);
-    if (sf->sf_close(sf->sf_file) || (sf->w64_mask && ft->sox_errno))
+    if (sf->sf_close(sf->sf_file) || sf->vio_write_failed ||
+        (sf->w64_mask && ft->sox_errno))
       rc=SOX_EOF;
   }
   free((void *)sf->log_buffer);
@@ -672,6 +676,10 @@ static int startwrite_sndfile(sox_format_t * ft)
   }
   drain_log_buffer(ft);
 
+  if (sf->vio_write_failed) {
+    stop_sndfile(ft);
+    return SOX_EOF;
+  }
   if (sf->sf_file == NULL) {
     memset(ft->sox_errstr, 0, sizeof(ft->sox_errstr));
     strncpy(ft->sox_errstr, sf->sf_strerror(sf->sf_file), sizeof(ft->sox_errstr)-1);
