@@ -1511,8 +1511,8 @@ static sox_format_t * open_write(
     unsigned *order = NULL;
     const char *kind = ft->handler.names[0];
     if (!signal || signal->channels != layout->channels ||
-        (strcmp(kind,"dsf") && strcmp(kind,"dff") && strcmp(kind,"wav")) ||
-        (!strcmp(kind,"wav") &&
+        (strcmp(kind,"dsf") && strcmp(kind,"dff") && strcmp(kind,"wav") && strcmp(kind,"w64")) ||
+        ((!strcmp(kind,"wav") || !strcmp(kind,"w64")) &&
          ((!strcmp(filetype,"wavpcm")) ||
           (encoding && encoding->encoding &&
            encoding->encoding!=SOX_ENCODING_SIGN2 &&
@@ -1524,7 +1524,7 @@ static sox_format_t * open_write(
     if (!strcmp(kind,"dsf")) {
       type = lsx_dsd_layout_resolve_dsf(layout);
       if (!type) { lsx_fail("DSF cannot encode this channel identity"); goto error; }
-    } else if (!strcmp(kind,"wav") &&
+    } else if ((!strcmp(kind,"wav") || !strcmp(kind,"w64")) &&
                sox_dsd_layout_wav_mask(layout,&mask,NULL,0)==SOX_DSD_OK) {
       order = lsx_dsd_malloc(layout->channels * sizeof(*order));
       if (!order) goto error;
@@ -1621,7 +1621,8 @@ static sox_format_t * open_write(
   /* WAVE_FORMAT_EXTENSIBLE encodes role assignments only for uncompressed
    * PCM or IEEE float.  wavpcm expressly disables that container extension.
    * Reject before the first header byte, not after the writer has run. */
-  if (layout && !strcmp(ft->handler.names[0], "wav") &&
+  if (layout && (!strcmp(ft->handler.names[0], "wav") ||
+                 !strcmp(ft->handler.names[0], "w64")) &&
       (!strcmp(ft->filetype, "wavpcm") ||
        (ft->encoding.encoding != SOX_ENCODING_SIGN2 &&
         ft->encoding.encoding != SOX_ENCODING_UNSIGNED &&

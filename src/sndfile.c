@@ -19,6 +19,7 @@
  */
 
 #include "sox_i.h"
+#include "dsd_layout_i.h"
 
 #ifdef HAVE_SNDFILE
 
@@ -64,6 +65,9 @@ static const char* const sndfile_library_names[] =
 
 /* Private data for sndfile files */
 typedef struct {
+  lsx_dsd_layout_state_t layout; /* shared prefix for W64 only */
+  uint32_t w64_mask;
+  sox_bool w64_header_written;
   SNDFILE *sf_file;
   SF_INFO *sf_info;
   char * log_buffer;
@@ -255,6 +259,79 @@ static int sf_stop_stub(SNDFILE *sndfile UNUSED)
     return 1;
 }
 
+/* libsndfile's W64 writer emits a classic PCM/float fmt chunk even for
+ * named multichannel input (SFC_SET_CHANNEL_MAP_INFO is unsupported).
+ * Preserve its sample conversion and virtual I/O contract: the logical
+ * header stays the library's size; physical W64 adds the 24-byte aligned
+ * WAVE_FORMAT_EXTENSIBLE extension. Fail closed if the library changes the
+ * classic header grammar, rather than guessing where audio begins.
+ */
+#define W64_FMT_END 80
+#define W64_EXTRA 24
+static uint64_t w64_le(const unsigned char *p, unsigned n)
+{
+  uint64_t v = 0;
+  while(n) v = (v << 8) | p[--n];
+  return v;
+}
+
+static void w64_put(unsigned char *p, uint64_t v, unsigned n)
+{
+  while(n--) { *p++ = (unsigned char)v; v >>= 8; }
+}
+
+static sf_count_t w64_logical(priv_t const *sf, sf_count_t physical)
+{
+  return sf->w64_header_written && physical >= W64_FMT_END + W64_EXTRA ?
+      physical - W64_EXTRA : physical;
+}
+
+static sf_count_t w64_write_header(sox_format_t *ft, unsigned char const *p,
+    sf_count_t count)
+{
+  static const unsigned char guid_tail[12] =
+      {0xf3,0xac,0xd3,0x11,0x8c,0xd1,0,0xc0,0x4f,0x8e,0xdb,0x8a};
+  static const unsigned char riff_tail[12] =
+      {0x2e,0x91,0xcf,0x11,0xa5,0xd6,0x28,0xdb,4,0xc1,0,0};
+  static const unsigned char subtype_tail[12] =
+      {0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71};
+  unsigned char h[136 + W64_EXTRA];
+  priv_t *sf = ft->priv;
+  uint64_t length;
+  unsigned tag, data_at;
+  if ((count != 104 && count != 136) || memcmp(p,"riff",4) ||
+      memcmp(p+4,riff_tail,12) || memcmp(p+24,"wave",4) ||
+      memcmp(p+28,guid_tail,12) || memcmp(p+40,"fmt ",4) ||
+      memcmp(p+44,guid_tail,12) || w64_le(p+56,8)!=40)
+    goto bad;
+  tag=(unsigned)w64_le(p+64,2);
+  data_at=count==104 ? 80 : 112;
+  if ((tag!=1 && tag!=3) || memcmp(p+data_at,"data",4) ||
+      memcmp(p+data_at+4,guid_tail,12) ||
+      (count==136 && (memcmp(p+80,"fact",4) ||
+       memcmp(p+84,guid_tail,12) || w64_le(p+96,8)!=32)))
+    goto bad;
+  length=w64_le(p+16,8);
+  if (length>UINT64_MAX-W64_EXTRA) goto bad;
+  memcpy(h,p,W64_FMT_END);
+  w64_put(h+16,length+W64_EXTRA,8);
+  w64_put(h+56,64,8);
+  w64_put(h+64,0xfffe,2);
+  w64_put(h+80,22,2);
+  memcpy(h+82,p+78,2);
+  w64_put(h+84,sf->w64_mask,4);
+  w64_put(h+88,tag,4);
+  memcpy(h+92,subtype_tail,12);
+  memcpy(h+104,p+80,(size_t)count-80);
+  if (lsx_writebuf(ft,h,(size_t)count+W64_EXTRA)!=(size_t)count+W64_EXTRA)
+    return 0;
+  sf->w64_header_written=sox_true;
+  return count;
+bad:
+  lsx_fail_errno(ft,SOX_EFMT,"unsupported libsndfile W64 header for named speaker layout");
+  return 0;
+}
+
 static sf_count_t vio_get_filelen(void *user_data)
 {
   sox_format_t *ft = (sox_format_t *)user_data;
@@ -262,14 +339,30 @@ static sf_count_t vio_get_filelen(void *user_data)
   /* lsf excepts unbuffered I/O behavior for get_filelen() so force that */
   lsx_flush(ft);
 
-  return (sf_count_t)lsx_filelength((sox_format_t *)user_data);
+  return w64_logical(ft->priv,(sf_count_t)lsx_filelength(ft));
 }
 
 static sf_count_t vio_seek(sf_count_t offset, int whence, void *user_data)
 {
-    if (lsx_seeki((sox_format_t *)user_data, (off_t)offset, whence))
-       return SOX_EINVAL;
-    return lsx_tell((sox_format_t *)user_data);
+    sox_format_t *ft=user_data;
+    priv_t *sf=ft->priv;
+    if (sf->w64_mask) {
+      sf_count_t origin=0;
+      if (whence==SEEK_CUR) origin=w64_logical(sf,lsx_tell(ft));
+      else if (whence==SEEK_END) origin=vio_get_filelen(ft);
+      else if (whence!=SEEK_SET) return -1;
+      if (origin<0 || offset < -origin || offset > INT64_MAX-origin) return -1;
+      offset+=origin;
+      if (offset>=W64_FMT_END) {
+        if (!sf->w64_header_written || offset>INT64_MAX-W64_EXTRA) return -1;
+        offset+=W64_EXTRA;
+      }
+      if ((sf_count_t)(off_t)offset!=offset || lsx_seeki(ft,(off_t)offset,SEEK_SET))
+        return -1;
+      return w64_logical(sf,lsx_tell(ft));
+    }
+    if (lsx_seeki(ft,(off_t)offset,whence)) return SOX_EINVAL;
+    return lsx_tell(ft);
 }
 
 static sf_count_t vio_read(void *ptr, sf_count_t count, void *user_data)
@@ -279,12 +372,20 @@ static sf_count_t vio_read(void *ptr, sf_count_t count, void *user_data)
 
 static sf_count_t vio_write(const void *ptr, sf_count_t count, void *user_data)
 {
-    return lsx_writebuf((sox_format_t *)user_data, ptr, (size_t)count);
+    sox_format_t *ft=user_data;
+    priv_t *sf=ft->priv;
+    if (sf->w64_mask) {
+      off_t pos=lsx_tell(ft);
+      if (pos==0) return w64_write_header(ft,ptr,count);
+      if (pos<W64_FMT_END+W64_EXTRA) return 0;
+    }
+    return lsx_writebuf(ft,ptr,(size_t)count);
 }
 
 static sf_count_t vio_tell(void *user_data)
 {
-    return lsx_tell((sox_format_t *)user_data);
+    sox_format_t *ft=user_data;
+    return w64_logical(ft->priv,lsx_tell(ft));
 }
 
 static SF_VIRTUAL_IO vio =
@@ -377,14 +478,18 @@ static int start_sndfile(sox_format_t * ft)
 int stop_sndfile(sox_format_t * ft)
 {
   priv_t * sf = (priv_t *)ft->priv;
-  sf->sf_stop(sf->sf_file);
-  drain_log_buffer(ft);
-  sf->sf_close(sf->sf_file);
+  int rc=SOX_SUCCESS;
+  if (sf->sf_file) {
+    sf->sf_stop(sf->sf_file);
+    drain_log_buffer(ft);
+    if (sf->sf_close(sf->sf_file) || (sf->w64_mask && ft->sox_errno))
+      rc=SOX_EOF;
+  }
   free((void *)sf->log_buffer);
   free((void *)sf->sf_info);
   free(sf->read_buffer);
   LSX_DLLIBRARY_CLOSE(sf, sndfile_dl);
-  return SOX_SUCCESS;
+  return rc;
 }
 
 static int check_read_params(sox_format_t * ft, unsigned channels,
@@ -427,6 +532,12 @@ int startread_sndfile(sox_format_t * ft)
 
   if (start_sndfile(ft) == SOX_EOF)
       return SOX_EOF;
+
+  if (sf->layout.layout && (sf->sf_info->format & SF_FORMAT_TYPEMASK)==SF_FORMAT_W64) {
+    uint32_t mask=0;
+    if (sox_dsd_layout_wav_mask(sf->layout.layout,&mask,NULL,0)==SOX_DSD_OK)
+      sf->w64_mask=mask;
+  }
 
   /*
    * The SD2 format relies on a resource fork,
@@ -542,6 +653,12 @@ static int startwrite_sndfile(sox_format_t * ft)
 #endif
 	)
       lsx_warn("cannot use desired output encoding, choosing default");
+  }
+
+  if (sf->layout.layout && (sf->sf_info->format & SF_FORMAT_TYPEMASK)==SF_FORMAT_W64) {
+    uint32_t mask=0;
+    if (sox_dsd_layout_wav_mask(sf->layout.layout,&mask,NULL,0)==SOX_DSD_OK)
+      sf->w64_mask=mask;
   }
 
   /*

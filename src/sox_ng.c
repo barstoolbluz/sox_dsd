@@ -2609,7 +2609,8 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
   if (!handler)return NULL; /* The normal open path reports unsupported type. */
   kind = handler->names[0];
   native_output = !strcmp(kind,"dsf") || !strcmp(kind,"dff");
-  wav_output = !strcmp(kind,"wav") && (!type || strcmp(type,"wavpcm")) &&
+  wav_output = (!strcmp(kind,"wav") || !strcmp(kind,"w64")) &&
+      (!type || strcmp(type,"wavpcm")) &&
       (!ofile->encoding.encoding || ofile->encoding.encoding==SOX_ENCODING_SIGN2 ||
        ofile->encoding.encoding==SOX_ENCODING_UNSIGNED ||
        ofile->encoding.encoding==SOX_ENCODING_FLOAT);

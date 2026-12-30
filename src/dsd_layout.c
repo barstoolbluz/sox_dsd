@@ -317,7 +317,7 @@ lsx_dsd_layout_state_t *lsx_dsd_layout_state(const sox_format_t *ft)
   const char *name;
   if (!ft || !ft->priv || !ft->handler.names || !(name=ft->handler.names[0]))return NULL;
   if (!strcmp(name,"dsf") || !strcmp(name,"dff") || !strcmp(name,"wsd") ||
-      !strcmp(name,"wav"))
+      (!strcmp(name,"wav") || !strcmp(name,"w64")))
     return (lsx_dsd_layout_state_t *)ft->priv;
   return NULL;
 }
