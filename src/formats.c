@@ -1097,7 +1097,7 @@ static sox_format_t * open_read(
     ft->handler.flags |= LSX_WAV_NATIVE_RF64_TABLE;
   }
   if (!format_claim_metadata(path,filetype,ft->handler.priv_size) ||
-      !lsx_dsd_codec_admit(&ft->handler,ft->fp?lsx_filelength(ft):0)) goto error;
+      !lsx_dsd_codec_admit(&ft->handler,NULL,1)) goto error;
   ft->mode = 'r';
   ft->filetype = lsx_strdup(filetype);
   ft->filename = lsx_strdup(path);
@@ -1542,7 +1542,7 @@ static sox_format_t * open_write(
   }
 
   if (!format_claim_metadata(path,filetype,ft->handler.priv_size) ||
-      !lsx_dsd_codec_admit(&ft->handler,0)) goto error;
+      !lsx_dsd_codec_admit(&ft->handler,signal,0)) goto error;
   if (!(ft->handler.flags & SOX_FILE_NOSTDIO)) {
     if (!format_claim_stream(sox_globals.bufsiz)) goto error;
     if (!strcmp(path, "-")) { /* Use stdout if the filename is "-" */

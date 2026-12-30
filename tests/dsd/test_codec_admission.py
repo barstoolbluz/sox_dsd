@@ -40,7 +40,7 @@ int fallocate64(int fd,int mode,off64_t offset,off64_t size)
 with tempfile.TemporaryDirectory() as td:
     t=pathlib.Path(td)
     (t/'probe.c').write_text(src)
-    (t/'low').write_text('MemAvailable: 32768 kB\n')
+    (t/'low').write_text('MemAvailable: 1024 kB\n')
     (t/'high').write_text('MemAvailable: 2097152 kB\n')
     subprocess.run(['gcc','-shared','-fPIC','-o',str(t/'probe.so'),str(t/'probe.c'),'-ldl'],check=True)
     env=dict(os.environ,LD_PRELOAD=str(t/'probe.so'),TEST_MEMINFO=str(t/'high'))
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as td:
         for case,change in [('instance',{'TEST_MEMINFO':str(t/'low')}),
                             ('reserve',{'TEST_CODEC_NOSPACE':'1'})]:
             q=subprocess.run([*command,str(bad)],env=dict(env,**change),capture_output=True)
-            want=b'codec instance' if case=='instance' else b'codec output reservation'
+            want=b'admission' if case=='instance' else b'codec output reservation'
             if q.returncode!=2 or want not in q.stderr or bad.exists():
                 print('FAIL',codec,case,q.returncode,bad.exists(),q.stderr.decode());errors+=1
                 bad.unlink(missing_ok=True)
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as td:
                 else: print('PASS codec start ownership',path.name)
         q=subprocess.run([sox,'-D',str(good),'-r','dsd64',str(t/'bad.dsf')],
                          env=dict(env,TEST_MEMINFO=str(t/'low')),capture_output=True)
-        if q.returncode!=2 or b'codec instance' not in q.stderr or (t/'bad.dsf').exists():
+        if q.returncode!=2 or b'admission' not in q.stderr or (t/'bad.dsf').exists():
             print('FAIL',codec,'read instance',q.returncode,q.stderr.decode());errors+=1
             (t/'bad.dsf').unlink(missing_ok=True)
         else: print('PASS',codec,'read instance')

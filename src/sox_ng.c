@@ -6253,24 +6253,25 @@ static int process(void)
   calculate_output_signal_parameters();
   preflight_dsd();
   if (dsd_runtime_active && lsx_dsd_memory_active()) {
-    /* Owner measurements: the 64-bit DSD1024 route peaks at 31 MiB and
-     * can be killed at 20/24 MiB despite requested-byte admission.
-     * Charge a 24 MiB resident floor for high-rate native graphs, 8 MiB
-     * otherwise (runtime, 4 MiB dirty cache); add graph buffers and
-     * default worker stack extents. Conservative: may refuse a tight job
-     * that happens to touch fewer pages. */
+    /* Peak RSS from the four owner jobs: ~6 MiB encode, ~10 MiB
+     * decode, ~12 MiB high-rate transcode here; owner cgroup high-rate
+     * peak 31 MiB includes file cache. Check a whole-resident envelope
+     * independently of the requested-byte ledger. Charge only runtime,
+     * dirty cache and untracked worker/graph allocations, not that envelope. */
     const uint64_t mib=UINT64_C(1024)*1024;
-    uint64_t allowance=8*mib, buffers, workers=0;
+    uint64_t minimum=10*mib, allowance=4*mib, buffers, workers=0;
     unsigned max_channels=dsd_runtime_plan.output_channels;
     size_t j;
     for (j=0;j<input_count;++j) {
       if (files[j]->ft->signal.channels>max_channels)
         max_channels=files[j]->ft->signal.channels;
       if (files[j]->ft->encoding.encoding==SOX_ENCODING_DSD &&
-          files[j]->ft->signal.rate>=22579200)allowance=24*mib;
+          dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE)minimum=14*mib;
+      if (files[j]->ft->encoding.encoding==SOX_ENCODING_DSD &&
+          files[j]->ft->signal.rate>=22579200)minimum=24*mib;
     }
     if (dsd_runtime_plan.output_domain==LSX_DSD_NATIVE &&
-        dsd_runtime_plan.output_rate>=22579200)allowance=24*mib;
+        dsd_runtime_plan.output_rate>=22579200)minimum=24*mib;
 #ifdef HAVE_OPENMP
     if (sox_globals.use_threads)
       workers=(uint64_t)max(0,min((int)max_channels,min(omp_get_max_threads(),omp_get_num_procs()))-1);
@@ -6283,10 +6284,12 @@ static int process(void)
         (uint64_t)sox_globals.bufsiz>UINT64_MAX/((input_count+2)*sizeof(sox_sample_t))) {
       lsx_fail("DSD resident admission: buffer extent overflow");exit(2);
     }
-    buffers=(uint64_t)sox_globals.bufsiz*(input_count+2)*sizeof(sox_sample_t);
+    /* Native coordinator buffers are individually charged at allocation.
+     * Keep only the legacy graph allowance on other paths. */
+    buffers=dsd_native_pcm_active?0:(uint64_t)sox_globals.bufsiz*(input_count+2)*sizeof(sox_sample_t);
     if (workers>(UINT64_MAX-allowance)/(8*mib) ||
         buffers>UINT64_MAX-allowance-workers*8*mib ||
-        !lsx_dsd_resident_admit(allowance+workers*8*mib+buffers))exit(2);
+        !lsx_dsd_resident_admit(minimum,allowance+workers*8*mib+buffers))exit(2);
   }
   dsd_report_preflight_destination();
   if (dsd_native_pcm_active) {

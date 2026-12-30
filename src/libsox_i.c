@@ -439,29 +439,31 @@ static int dsd_output_hold_extent(uint64_t bytes)
   return ok?1:mem_refuse();
 }
 
-/* Retain the largest resident allowance across sequence segments. The
- * caller derives the graph/worker estimate after preflight, before opening
- * any output. This is separate from requested-byte allocation charges. */
-int lsx_dsd_resident_admit(uint64_t bytes)
+/* A whole-resident minimum is an independent admission check, not an
+ * allocation. Only the untracked component is charged: tracked graph
+ * buffers and codec allocations remain in their existing ledger entries. */
+int lsx_dsd_resident_admit(uint64_t minimum,uint64_t untracked)
 {
   static uint64_t held;
-  if(!lsx_dsd_memory_active() || bytes<=held)return 1;
-  if (!lsx_dsd_memory_claim(bytes-held)) {
+  uint64_t used=lsx_dsd_memory_used(), extra=untracked>held?untracked-held:0;
+  if(!lsx_dsd_memory_active())return 1;
+  if (!lsx_dsd_memory_check(minimum>used?minimum-used:0) ||
+      !lsx_dsd_memory_claim(extra)) {
     lsx_fail("DSD resident admission: graph, worker stacks and output cache cannot fit");
     return 0;
   }
-  held=bytes;
+  if(untracked>held)held=untracked;
   return 1;
 }
 
 /* Keep dirty regular-file cache bounded on tight budgets. The admitted
- * resident allowance includes 4 MiB of dirty cache plus one graph buffer.
+ * resident allowance includes 1 MiB of dirty cache.
  * Do not change ordinary jobs, and do not discard tmpfs pages (they were
  * charged separately at the allocation point). */
 int lsx_dsd_cache_checkpoint(sox_format_t *ft,size_t bytes)
 {
 #if defined(__linux__)
-  const uint64_t interval=UINT64_C(4)*1024*1024;
+  const uint64_t interval=UINT64_C(1)*1024*1024;
   struct stat st;
   struct statfs fs;
   uint64_t pos=ft->tell_off;
@@ -490,10 +492,8 @@ failed:
 #endif
 }
 
-/* External codec instances are separate from the format object. Reserve
- * a conservative 64 MiB working-set allowance per instance plus the input
- * extent for library-controlled metadata on finite inputs. Charges live
- * to CLI exit, like the format-object admission charges. */
+/* External codec instances are separate from format-object and stdio
+ * charges. Streaming PCM audio extent is not resident codec storage. */
 int lsx_dsd_codec_handler(const sox_format_handler_t *h)
 {
   static const char *const names[]={
@@ -506,13 +506,65 @@ int lsx_dsd_codec_handler(const sox_format_handler_t *h)
   for(i=0;names[i];++i)if(!strcmp(h->names[0],names[i]))return 1;
   return 0;
 }
-int lsx_dsd_codec_admit(const sox_format_handler_t *h,uint64_t input_bytes)
+int lsx_dsd_codec_admit(const sox_format_handler_t *h,
+    const sox_signalinfo_t *signal,int reading)
 {
-  const uint64_t working=UINT64_C(64)*1024*1024;
+  const uint64_t mib=UINT64_C(1024)*1024;
+  uint64_t working,ch,buf=sox_globals.bufsiz;
+  const char *name;
   if (!lsx_dsd_memory_active() || !lsx_dsd_codec_handler(h))return 1;
-  if (input_bytes>UINT64_MAX-working ||
-      !lsx_dsd_memory_claim(working+input_bytes)) {
-    lsx_fail("DSD codec instance admission: %s",h->names[0]);
+  name=h->names[0];
+  /* Input channel counts are not known until the library opens the header.
+   * Use the codec's maximum normal multichannel extent for its first claim.
+   * These are streaming working-set allowances; OI-W10-14 keeps arbitrary
+   * metadata, chained streams and library-internal maxima open. */
+  ch=signal && signal->channels?signal->channels:8;
+  if(!strcmp(name,"flac")) {
+    /* Encoder: 4608-sample maximum preset block, up to sixteen 32-bit
+     * arrays per channel (signal, residual, window, stereo and search),
+     * rounded to 512 KiB/channel, plus 2 MiB for bitwriter and metadata.
+     * Decoder: 65535-sample blocks, three 32-bit arrays/channel + 2 MiB. */
+    working=2*mib+min(ch,UINT64_C(8))*(reading?UINT64_C(65536)*12:mib/2);
+    if(!reading && signal && signal->rate>0 && signal->length!=SOX_UNKNOWN_LEN) {
+      /* The writer adds one seek point per ten seconds. Allow 64 bytes
+       * per point (on-disk point is 18 bytes plus allocator/search margin). */
+      double points=signal->length/(signal->rate*ch*10.)+1;
+      if(points>(double)(UINT64_MAX-working)/64)return 0;
+      working+=(uint64_t)points*64;
+    }
+  } else if(!strcmp(name,"vorbis")) {
+    /* 8192-sample transform, PCM/MDCT/window and floor/residue work arrays;
+     * 1 MiB/channel leaves room for 32 float arrays, plus 4 MiB for the
+     * standard encoder books and Ogg framing. */
+    working=4*mib+ch*mib;
+  } else if(!strcmp(name,"wv")) {
+    /* High-quality WavPack holds a block and channel decorrelation history:
+     * allow 2 MiB/channel (262144 int32 samples twice), 2 MiB framing. */
+    working=2*mib+ch*2*mib;
+  } else if(!strcmp(name,"opus")) {
+    /* 120 ms at 48 kHz, 32 float arrays/channel plus 2 MiB framing/state. */
+    working=2*mib+ch*mib;
+  } else if(!strcmp(name,"mp3") || !strcmp(name,"mp2") ||
+      !strcmp(name,"mp1") || !strcmp(name,"lame") || !strcmp(name,"mad") ||
+      !strcmp(name,"hip") || !strcmp(name,"twolame")) {
+    /* MPEG audio frames and psychoacoustic histories: 2 MiB/channel
+     * plus 1 MiB framing, more than 400 1152-sample float frames. */
+    working=mib+min(ch,UINT64_C(2))*2*mib;
+  } else if(!strcmp(name,"amr-nb") || !strcmp(name,"amr-wb")) {
+    /* Mono speech codec, 20 ms frame: 1 MiB includes state and margin. */
+    working=mib;
+  } else {
+    /* libsndfile PCM containers: fixed header/parser and conversion
+     * workspace (2 MiB), plus 2 MiB for uncommon container/codec state.
+     * MAT, CAF and other compressed or arbitrary metadata cases are not
+     * established as universally bounded; see OI-W10-14. */
+    working=(!strcmp(name,"w64")?2:4)*mib;
+  }
+  /* One additional handler conversion buffer, with realloc overlap.
+   * The format-object and its stdio buffer are already charged. */
+  if(buf>(UINT64_MAX-working)/8 ||
+      !lsx_dsd_memory_claim(working+buf*8)) {
+    lsx_fail("DSD codec instance admission: %s",name);
     return 0;
   }
   return 1;

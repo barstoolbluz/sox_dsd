@@ -107,10 +107,10 @@ int lsx_dsd_lane_reuse_sink(sox_effects_chain_t *,sox_effect_t **,sox_signalinfo
 int lsx_flanger_lane_pairable(sox_effect_t const *);
 int lsx_flanger_lane_reach(sox_effect_t const *,double *);
 void lsx_tremolo_lane_gain(sox_effect_t *,sox_effect_t *);
-int lsx_dsd_resident_admit(uint64_t);
+int lsx_dsd_resident_admit(uint64_t, uint64_t);
 int lsx_dsd_cache_checkpoint(sox_format_t *,size_t);
 int lsx_dsd_codec_handler(const sox_format_handler_t *);
-int lsx_dsd_codec_admit(const sox_format_handler_t *, uint64_t input_bytes);
+int lsx_dsd_codec_admit(const sox_format_handler_t *, const sox_signalinfo_t *, int reading);
 int lsx_dsd_codec_output_reserve(sox_format_t *,size_t);
 int    lsx_dsd_output_reserve(sox_format_t *, uint64_t bytes,uint64_t *charged);
 
