@@ -85,8 +85,13 @@ def main():
         r0=d/'plain.json';r1=d/'effect.json';ra=d/'analysis.json'
         def case(name,fn):
             try:
-                rec=dict(name=name,status='PASS',detail=fn())
-                print('PASS',name,flush=True)
+                detail=fn()
+                status='UNRUN' if isinstance(detail,dict) and detail.get('status')=='UNRUN' else 'PASS'
+                rec=dict(name=name,status=status,detail=detail)
+                print(status,name,detail.get('reason','') if status=='UNRUN' else '',flush=True)
+            except ModuleNotFoundError as e:
+                rec=dict(name=name,status='UNRUN',reason=str(e))
+                print('UNRUN',name,str(e),flush=True)
             except Exception as e:
                 rec=dict(name=name,status='FAIL',error=f'{type(e).__name__}: {e}')
                 print('FAIL',name,str(e),flush=True)
@@ -94,7 +99,8 @@ def main():
             (args.results/'integration-p14.json').write_text(json.dumps(dict(
                 schema='sox.dsd.P14.integration.v1',cases=records,
                 summary=dict(passed=sum(x['status']=='PASS' for x in records),
-                             failed=sum(x['status']=='FAIL' for x in records))),
+                             failed=sum(x['status']=='FAIL' for x in records),
+                             unrun=sum(x['status']=='UNRUN' for x in records))),
                 indent=2,sort_keys=True,allow_nan=False)+'\n')
         def unit_golden():
             expected=json.loads(GOLDEN.read_text())
@@ -424,7 +430,7 @@ def main():
 
         def candidate_complete():
             if not args.candidate.is_file():
-                return dict(status='UNRUN',reason='GNU link-time candidate test executable unavailable')
+                return dict(status='UNRUN',reason='required renamed candidate test executable unavailable')
             import wave,struct
             pcm=d/'encoder-input.wav';frames=2048
             with wave.open(str(pcm),'wb') as w:
@@ -462,13 +468,15 @@ def main():
         def candidate_overload():
             # 2.0.0: the forced scalar SDM at DSD256, and the certified
             # resonator at DSD64, must both fail closed and report it.
+            if not args.candidate.is_file():
+                return dict(status='UNRUN',reason='required candidate test executable unavailable')
             results={}
             for native,kernel in (('11289600','scalar'),('2822400','resonator')):
                 results[kernel]=overload_at(native,kernel)
             return results
         def overload_at(native,kernel):
             if not args.candidate.is_file():
-                return dict(status='UNRUN',reason='GNU link-time candidate test executable unavailable')
+                return dict(status='UNRUN',reason='required renamed candidate test executable unavailable')
             import wave,struct
             pcm=d/f'encoder-overload-{kernel}.wav';frames=32768
             with wave.open(str(pcm),'wb') as w:
@@ -479,7 +487,7 @@ def main():
             # The user-facing default now clips/warns. This report-contract
             # test explicitly requests the historical fatal overload behavior.
             p=run(args.candidate.resolve(),'--dsd-mode','auto','--dsd-clip','error',
-                  '--encode','encode.mastering.v1.dsd256','--report',report,'-D',pcm,'-r',native,dst,
+                  '--encode',('encode.mastering.v1.dsd256' if native=='11289600' else 'encode.mastering.v3.dsd64'),'--report',report,'-D',pcm,'-r',native,dst,
                   env={'SOX_DSD_KERNEL_SDM':'scalar'})
             require(p.returncode!=0,'interpolation overload silently accepted')
             require('overload' in p.stderr,'missing P10 overload diagnostic')
@@ -535,10 +543,11 @@ def main():
 
     result=dict(schema='sox.dsd.P14.integration.v1',cases=records,
                 summary=dict(passed=sum(x['status']=='PASS' for x in records),
-                             failed=sum(x['status']=='FAIL' for x in records)),
+                             failed=sum(x['status']=='FAIL' for x in records),
+                             unrun=sum(x['status']=='UNRUN' for x in records)),
                 note='Commands executed on temporary files; published data contains no absolute machine paths.')
     (args.results/'integration-p14.json').write_text(json.dumps(result,indent=2,sort_keys=True,allow_nan=False)+'\n')
-    return int(result['summary']['failed']!=0)
+    return int(result['summary']['failed']!=0 or result['summary']['unrun']!=0)
 
 
 if __name__=='__main__':

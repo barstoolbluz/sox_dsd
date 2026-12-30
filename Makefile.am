@@ -527,6 +527,7 @@ check-dsd: all
 	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p14.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --unit $(abs_builddir)/test/dsd_test_p14$(EXEEXT) \
+	    --candidate $(abs_builddir)/test/sox_p10_candidate$(EXEEXT) \
 	    --results $(DSD_RESULTS)/report; \
 	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p14_numeric.py \
 	    --sox $(abs_builddir)/src/sox \
