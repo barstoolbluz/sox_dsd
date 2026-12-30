@@ -372,16 +372,18 @@ def main() -> int:
         run('guard_after_decoder_for_pcm_effect',guard_pcm_effect)
 
         def guard_normalization():
-            normalized,proc=execute('guard_normalized',['--norm','-V4',str(files['a'])])
-            explicit,_=execute('guard_normalized_reference',[str(files['a'])],
+            # The balanced idle fixture a now decodes to exact zero;
+            # use a non-idle finite source to prove nonidentity gain.
+            normalized,proc=execute('guard_normalized',['--norm','-V4',str(files['b'])])
+            explicit,_=execute('guard_normalized_reference',[str(files['b'])],
                                extra=('dsdpcm','gain','-nh'))
             assert normalized.read_bytes()==explicit.read_bytes(), \
                 'actual normalization was dropped or ran on native pulses'
             samples=raw_samples(normalized)
-            assert samples!=direct['a'] and max(map(abs,samples))>max(map(abs,direct['a'])), \
+            assert samples!=direct['b'] and max(map(abs,samples))>max(map(abs,direct['b'])), \
                 'normalization did not apply its requested nonidentity gain'
             assert effects_trace(proc)==['input','dsdpcm','gain','output']
-            snap=plan('guard_normalization',['--norm',str(files['a']),'-t','raw',
+            snap=plan('guard_normalization',['--norm',str(files['b']),'-t','raw',
                 '-e','signed-integer','-b','32',str(tmp/'norm-plan.raw')])
             assert snap['policy']['normalizing']
             assert [step['name'] for step in snap['steps']]==['implicit_dsdpcm','auto_normalize']
