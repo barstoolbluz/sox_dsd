@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as td:
             w.setparams((1,2,88200,16,'NONE','not compressed'))
             w.writeframes(b'\0'*32)
         (t/'high').write_text('MemAvailable: 2097152 kB\n')
-        q=subprocess.run([sox,'-D','--precision','64','--sdm12-workers','0',
+        q=subprocess.run([sox,'-D','--precision','64','--encode','sdm12','--sdm12-workers','0',
                           str(pcm),'-r','dsd64',str(encoded)],
                          env=dict(env,TEST_MEMINFO=str(t/'high')),capture_output=True,text=True)
         assert q.returncode==0 and encoded.exists(),q.stderr
