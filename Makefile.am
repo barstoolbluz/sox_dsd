@@ -1206,3 +1206,15 @@ EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_9_2026-12-28.md \
   docs/dsd/amendments/P21_HIGH_RATE_ENABLEMENT_2026-10-23.md \
   docs/dsd/OUTSTANDING_ISSUES.md docs/dsd/ZERO_SPILL.md \
   docs/dsd/PHASE01_OWNER_LEVEL_POLICY_2026-11-09.md
+
+# Owner-supplied immutable P07 raw controls for the public rate comparator.
+EXTRA_DIST += tests/dsd/results/P07/numeric/public-rate-goldens.json \
+  tests/dsd/results/P07/numeric/control-raw/352to705.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/352to96.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/705to384.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/705to48.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/705to48_high.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/88to192.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/88to44.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/88to48.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw/88to48_high.s32le.raw
