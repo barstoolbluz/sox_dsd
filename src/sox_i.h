@@ -76,6 +76,7 @@ int    lsx_dsd_spool_close(FILE *,uint64_t *charged);
 int    lsx_dsd_effect_spool_reserve(FILE *,size_t,size_t,uint64_t *charged);
 FILE * lsx_dsd_effect_spool_open(sox_effect_t *,size_t,uint64_t *,uint64_t *);
 void lsx_dsd_memory_begin(void);
+void lsx_dsd_memory_end_detection(void);
 int lsx_dsd_memory_active(void);
 void lsx_dsd_job_memory_end(void);
 int lsx_dsd_memory_check(uint64_t);

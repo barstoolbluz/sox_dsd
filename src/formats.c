@@ -1048,6 +1048,9 @@ static sox_format_t * open_read(
   }
 
   if (!filetype) {
+    /* The stack probe is bounded; a nonseekable stream additionally keeps
+     * at most this many bytes to replay the header to the chosen handler. */
+    if (!ft->seekable && !format_claim(AUTO_DETECT_SIZE)) goto error;
     filetype = auto_detect_format(ft, lsx_find_file_extension(path));
 
     if (filetype) {

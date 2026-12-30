@@ -333,6 +333,17 @@ void lsx_dsd_memory_begin(void)
   mem_unlock();
 }
 
+/* End a CLI-only provisional input-detection budget when every acquired
+ * input and the selected output are ordinary PCM. Keep outstanding requested
+ * byte charges so checked allocations can still release their ownership. */
+void lsx_dsd_memory_end_detection(void)
+{
+  mem_lock();
+  assert(!dsd_job_admitted && !dsd_spool_hold && !dsd_output_hold);
+  dsd_mem_active=0;dsd_mem_limit=UINT64_MAX;
+  mem_unlock();
+}
+
 int lsx_dsd_memory_check(uint64_t bytes)
 {
   int ok;

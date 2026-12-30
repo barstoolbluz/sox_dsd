@@ -8132,6 +8132,7 @@ int main(int argc, char **argv)
 {
   size_t i;
   char mybase[8];
+  int provisional_input_budget=0;
 
   sox_globals.myname = argv[0];
   {
@@ -8234,6 +8235,18 @@ int main(int argc, char **argv)
     }
   }
 
+  /* An untyped input can contain DSD regardless of its suffix, including
+   * stdin. Use the same requested-byte admission budget before the first
+   * input is acquired; if detection proves this is a PCM-only job, retire
+   * the provisional budget before graph/effect/output processing. */
+  if (!dsd_plan_only && !lsx_dsd_memory_active())
+    for (i=0;i<input_count;++i)
+      if (!files[i]->filetype) {
+        lsx_dsd_memory_begin();
+        provisional_input_budget=1;
+        break;
+      }
+
   /* File-option failures are reported before input acquisition. The report
    * destination and parsed filenames are available after the input guard. */
   if (precision_requested==LSX_PRECISION_64 && dsd_report_path && !dsd_plan_only)
@@ -8313,8 +8326,10 @@ int main(int argc, char **argv)
     else
       files[j]->ft = sox_open_read(f->filename, &f->signal, &f->encoding, f->filetype);
     if (!dsd_plan_only && files[j]->ft &&
-        files[j]->ft->encoding.encoding==SOX_ENCODING_DSD)
+        files[j]->ft->encoding.encoding==SOX_ENCODING_DSD) {
       lsx_dsd_memory_begin();
+      provisional_input_budget=0;
+    }
     if (!files[j]->ft)
       /* sox_open_read() will call lsx_warn for most errors.
        * Rely on that printing something. */
@@ -8324,6 +8339,9 @@ int main(int argc, char **argv)
         (files[j]->ft->handler.flags & SOX_FILE_PHONY) == 0)
       show_progress = sox_option_yes;
   }
+
+  if (provisional_input_budget)
+    lsx_dsd_memory_end_detection();
 
   if (replay_gain_mode == RG_default)
     replay_gain_mode = is_player?
