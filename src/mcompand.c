@@ -485,6 +485,52 @@ static int kill_mcompand(sox_effect_t * effp)
   return SOX_SUCCESS;
 }
 
+/* A single band has no crossover IIR. It admits the same envelope
+ * contraction proof as compand. Multi-band direct-form fourth-order
+ * crossovers need an independent bound on their rounded coefficients. */
+int lsx_mcompand_lane_pairable(sox_effect_t const *e)
+{
+  priv_t const *p=e->priv;
+  size_t i;
+  if(p->nBands!=1 || p->bands[0].delay!=0.)return 0;
+  for(i=0;i<p->bands[0].expectedChannels;++i)
+    if(!isfinite(p->bands[0].attackRate[i]) || !isfinite(p->bands[0].decayRate[i]) ||
+       p->bands[0].attackRate[i]<0. || p->bands[0].decayRate[i]<0. ||
+       p->bands[0].attackRate[i]>86400. || p->bands[0].decayRate[i]>86400.)return 0;
+  return 1;
+}
+void lsx_mcompand_lane_clone(sox_effect_t *e)
+{
+  priv_t *p=e->priv;
+  comp_band_t *b;
+  p->bands=lsx_memdup(p->bands,sizeof(*p->bands));
+  b=p->bands;
+  b->attackRate=lsx_memdup(b->attackRate,b->expectedChannels*sizeof(double));
+  b->decayRate=lsx_memdup(b->decayRate,b->expectedChannels*sizeof(double));
+  b->volume=lsx_memdup(b->volume,b->expectedChannels*sizeof(double));
+  /* The transfer function is read-only and is destroyed only by inner. */
+}
+void lsx_mcompand_lane_release(sox_effect_t *e)
+{
+  priv_t *p=e->priv;
+  free(p->bands[0].attackRate);free(p->bands[0].decayRate);
+  free(p->bands[0].volume);free(p->bands);p->bands=NULL;
+}
+int lsx_mcompand_lane_settle(sox_effect_t const *e,double *behind)
+{
+  priv_t const *p=e->priv;
+  size_t i;
+  double q=0.;
+  if(strcmp(e->handler.name,"mcompand") || p->nBands!=1)return 0;
+  for(i=0;i<p->bands[0].expectedChannels;++i) {
+    q=max(q,1.-p->bands[0].attackRate[i]);
+    q=max(q,1.-p->bands[0].decayRate[i]);
+  }
+  if(!(q<1.))return 0;
+  *behind=(q>0.?ceil(64.*M_LN2/-log(q)):1.)+3.;
+  return 1;
+}
+
 const sox_effect_handler_t *lsx_mcompand_effect_fn(void)
 {
   static const char usage[] =

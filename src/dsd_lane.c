@@ -41,6 +41,10 @@
 #include <math.h>
 #include <string.h>
 
+int lsx_mcompand_lane_pairable(sox_effect_t const *);
+void lsx_mcompand_lane_clone(sox_effect_t *);
+void lsx_mcompand_lane_release(sox_effect_t *);
+int lsx_mcompand_lane_settle(sox_effect_t const *,double *);
 int lsx_centercut_lane_reach(sox_effect_t const *,double *);
 
 typedef enum {LANE_SOURCE, LANE_SINK, LANE_ENCODER, LANE_PASS, LANE_NATIVE,
@@ -112,6 +116,7 @@ static lane_class classify(sox_effect_t const *effp, int first)
   if (!strcmp(name, "pcmdsd")) return LANE_ENCODER; /* ends the lane */
   if (!strcmp(name, "rate")) return LANE_NATIVE;
   if (!strcmp(name, "dither")) return lsx_dither_lane_local(effp) ? LANE_DOUBLE : LANE_UNPAIRED;
+  if (!strcmp(name,"mcompand")) return lsx_mcompand_lane_pairable(effp)?LANE_SHADOW:LANE_UNPAIRED;
   if (!strcmp(name,"flanger")) return lsx_flanger_lane_pairable(effp)?LANE_SHADOW:LANE_UNPAIRED;
   if (in_list(name, doubled)) return LANE_DOUBLE;
   if (in_list(name, mixing)) return LANE_SHADOW;
@@ -434,6 +439,7 @@ static void lane_free(lane_priv *p)
      * do); its per-flow state was released by stop. compand's envelope
      * array was cloned for it. */
     if (!strcmp(p->shadow[0].handler.name, "compand")) lsx_compand_lane_release(&p->shadow[0]);
+    if (!strcmp(p->shadow[0].handler.name, "mcompand")) lsx_mcompand_lane_release(&p->shadow[0]);
     for (f = 0; f < p->flows; ++f) free(p->shadow[f].priv);
     free(p->shadow);
   }
@@ -459,6 +465,7 @@ static lane_splice derive_splice(sox_effect_t const *e, double *ahead, double *b
   int flanger=lsx_flanger_lane_reach(e,behind);
   if(flanger) {*ahead=0.;return flanger==1?SPLICE_REACH:SPLICE_SETTLE;}
   if (lsx_centercut_lane_reach(e,&s)) {*ahead=*behind=s;return SPLICE_REACH;}
+  if (lsx_mcompand_lane_settle(e,&s)) {*ahead=0.;*behind=s;return SPLICE_SETTLE;}
   if (lsx_compand_settle(e, ahead, behind)) return SPLICE_SETTLE;
   if (lsx_biquad_settle(e, &s) || lsx_phaser_settle(e, &s) || lsx_reverb_settle(e, &s)) {
     *ahead = 0.; *behind = s; return SPLICE_SETTLE;
@@ -528,6 +535,7 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
     *proto = *effp;
     proto->priv = lsx_memdup(effp->priv, effp->handler.priv_size);
     if (!strcmp(effp->handler.name, "compand")) lsx_compand_lane_clone(proto);
+    if (!strcmp(effp->handler.name, "mcompand")) lsx_mcompand_lane_clone(proto);
   }
   if (cls == LANE_DOUBLE) {
     /* one instance over 2N channels; the caller still sees N */
@@ -551,6 +559,7 @@ int lsx_dsd_lane_wrap(sox_effects_chain_t *chain, sox_effect_t *effp,
   if (ret == SOX_EFF_NULL || ret != SOX_SUCCESS) {
     if (proto) {
       if (!strcmp(proto->handler.name, "compand")) lsx_compand_lane_release(proto);
+      if (!strcmp(proto->handler.name, "mcompand")) lsx_mcompand_lane_release(proto);
       free(proto->priv); free(proto);
     }
     *result = ret == SOX_EFF_NULL ? SOX_SUCCESS : ret;
