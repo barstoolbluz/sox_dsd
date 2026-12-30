@@ -1,5 +1,5 @@
 /* P06 allocation-failure injection, compiled against the unchanged
- * production decoder source, with only calloc intercepted. The private code
+ * production decoder source, with its private tracked allocator intercepted. The private code
  * is included as in the inherited P01 writer fault-injection test. */
 #include <stddef.h>
 #include <stdint.h>
@@ -34,11 +34,12 @@ static void fault_free(void *p)
   }
   free(p);
 }
-#define calloc fault_calloc
-#define free fault_free
+#include "sox_i.h"
+#define lsx_dsd_calloc fault_calloc
+#define lsx_dsd_free fault_free
 #include "../../src/dsd_decode.c"
-#undef free
-#undef calloc
+#undef lsx_dsd_free
+#undef lsx_dsd_calloc
 /* Include the public adapter too for simulated clock-boundary testing. */
 #include "../../src/dsd_public.c"
 
