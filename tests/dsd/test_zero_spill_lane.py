@@ -79,7 +79,7 @@ UNPAIRED = [
     ('noisered', ['noisered', 'PROFILE', '0.2']),
     ('dolbyb', ['rate', '44100', 'dolbyb']),
     ('speexdsp', ['rate', '16000', 'speexdsp']),
-    ('ladspa', ['ladspa', 'PLUGIN']),
+    ('ladspa', ['ladspa', '-r', 'PLUGIN']),
     ('softvol', ['softvol', '0.8']),
     ('synth', ['synth', '0.1', 'sine', '1000']),
     ('flanger-unbounded', ['flanger', '1', '2', '100']),
