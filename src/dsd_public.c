@@ -311,12 +311,12 @@ static sox_dsd_status_t enqueue(sox_dsd_decoder_t *ctx, unsigned c,
 
 /* Push one intermediate value to channel c's private SRC. Each frame can
  * produce at most eight PCM frames at the admitted output clocks. */
-static sox_dsd_status_t push_one(sox_dsd_decoder_t *ctx, unsigned c, double x)
+static sox_dsd_status_t push_one(sox_dsd_decoder_t *ctx, unsigned c, double x, int real)
 {
   size_t consumed = 1, produced = ctx->qcap - ctx->qlen[c];
   sox_dsd_status_t st;
   if (ctx->paired) {
-    const lsx_rate_pair w = {ctx->intermediate_ref[c], x};
+    const lsx_rate_pair w = {ctx->ref_parked && real ? x : ctx->intermediate_ref[c], x};
     st = lsx_rate_f64_process_pair(ctx->src[c], &w, &consumed, ctx->ptmp, &produced);
   } else
     st = lsx_rate_f64_process(ctx->src[c], &x, &consumed, ctx->tmp, &produced);
@@ -330,7 +330,7 @@ static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, int real)
 {
   unsigned c;
   for (c = 0; c < ctx->cfg.channels; ++c)
-    if (push_one(ctx, c, ctx->intermediate[c]) != SOX_DSD_OK) return ctx->error;
+    if (push_one(ctx, c, ctx->intermediate[c], real) != SOX_DSD_OK) return ctx->error;
   if (real) ++ctx->intermediate_frames;
   return SOX_DSD_OK;
 }
@@ -369,19 +369,18 @@ static sox_dsd_status_t refill(sox_dsd_decoder_t *ctx, unsigned c)
   return enqueue(ctx, c, ctx->tmp, produced);
 }
 
-static int pop(sox_dsd_decoder_t *ctx, double *output, double *output_ref)
+/* Both callers have already admitted a complete frame. */
+static void pop(sox_dsd_decoder_t *ctx, double *output, double *output_ref)
 {
   unsigned c;
-  if (!qmin(ctx) || ctx->delivered >= ctx->target) return 0;
   for (c = 0; c < ctx->cfg.channels; ++c) {
     const size_t at = (size_t)c * ctx->qcap + ctx->qhead[c];
     output[c] = ctx->gain * (ctx->output_reference ? ctx->queue_ref : ctx->queue)[at];
     if (output_ref) output_ref[c] = ctx->gain * ctx->queue_ref[at];
-    ctx->qhead[c] = (unsigned)((ctx->qhead[c] + 1) % ctx->qcap);
+    if (++ctx->qhead[c] == ctx->qcap) ctx->qhead[c] = 0;
     --ctx->qlen[c];
   }
   ++ctx->delivered;
-  return 1;
 }
 
 /* Common finite SRC/count pipeline for expanded and packed first stages. */
@@ -409,7 +408,8 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       avail > UINT64_MAX - ctx->native_frames)
     return ctx->error = SOX_DSD_BAD_ARGUMENT;
   while (made < cap) {
-    if (qmin(ctx) && ctx->delivered < ctx->target) {
+    unsigned queued=qmin(ctx);
+    if (queued && ctx->delivered < ctx->target) {
       pop(ctx, output + made * ctx->cfg.channels,
           output_ref ? output_ref + made * ctx->cfg.channels : NULL);
       ++made;
@@ -426,7 +426,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
        * prefix at the tail-reserve boundary instead of rejecting the whole
        * offered input span early. At the limit, the one-frame call below
        * triggers the reconstruction's unchanged sticky overflow error. */
-      if (!qmin(ctx) && ctx->native_frames < ctx->native_limit) {
+      if (!queued && ctx->native_frames < ctx->native_limit) {
         uint64_t remaining = ctx->native_limit - ctx->native_frames;
         consumed = avail - used;
         if (consumed > remaining) consumed = (size_t)remaining;
@@ -436,10 +436,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
           lsx_dsd_reconstruction_process(ctx->front,
               input + used * ctx->cfg.channels, &consumed,
               ctx->intermediate, &produced);
-      if (ctx->paired && ctx->ref_parked) {
-        if (produced) memcpy(ctx->intermediate_ref, ctx->intermediate,
-            ctx->cfg.channels * sizeof(double));
-      } else if (ctx->paired && (st == SOX_DSD_NEED_INPUT || st == SOX_DSD_NEED_OUTPUT)) {
+      if (!ctx->ref_parked && ctx->paired && (st == SOX_DSD_NEED_INPUT || st == SOX_DSD_NEED_OUTPUT)) {
         /* Same native words, same scheduler: the reference must take
          * exactly the same count and reach the same output event. */
         size_t rc = consumed, rp = 1;
