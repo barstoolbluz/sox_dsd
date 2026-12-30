@@ -4,7 +4,7 @@ Base: fa8a07ac6b5cb476c98cbbf024e347ea45be3a02.
 
 The ledger records changes to pinned paths only. No guard or sealed reference edits are committed.
 
-Ledger SHA-256: `ab58446c384001ae3f94f84e932de6dc4852ceb82c6b8886b459d396bd9d1a44`
+Ledger SHA-256: `69c9a3c2f3f47717fb8a747850963363f8c8e410132f81915a55b847f01e3b55`
 
 | Path | Final SHA-256 |
 |---|---|
@@ -13,6 +13,10 @@ Ledger SHA-256: `ab58446c384001ae3f94f84e932de6dc4852ceb82c6b8886b459d396bd9d1a4
 | `src/dsd.h` | `93a05ef8d268477a8167b9d22dd5dd9bb246c915a0c83ec32c49c50789ff733b` |
 | `src/dsd_f64.c` | `b119748e74a9b4b8fb4c703ce00b3e1a7ce23e7396c4a6b515f62c85a8ba84eb` |
 | `src/pcmdsd.c` | `eb863a917784ad12cb867778034d3bb91519ea7eb7a81d9c8227f4df5d5cb0ac` |
-| `src/sox_ng.c` | `fcc6c98468f667dae7ab623a646afcf394962d71cbcbc267ae4213297cca6f7b` |
+| `src/sox_ng.c` | `eb6d2d6b9360dac956d0d756f6e34065125788e3dc6e1a1f4305ec9ec5ddf7f1` |
+| `src/effects.c` | `1b60a43429ca0274d56b8e8b30ed377296fa1f25da751781933e0100ff9f7201` |
+| `src/rate.c` | `602a850339e02731d80b3870c4b22953d5aeae31e2c851a0dce448c2e852b023` |
+
+The `src/rate.c` row applies to the certified encoder-front-end pin in `reference_cascade.py`; other rows apply to the immutable source guard.
 
 Owner approval required before updating any qualification pin.
