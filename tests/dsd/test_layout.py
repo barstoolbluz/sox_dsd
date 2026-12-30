@@ -71,6 +71,31 @@ def wav_fields(blob: bytes):
                 bits=bps,mask=mask,data=data)
 
 
+def w64_fields(blob: bytes):
+    """Parse W64 GUID chunks and the extensible PCM speaker mask."""
+    assert blob[:16] == bytes.fromhex('726966662e91cf11a5d628db04c10000')
+    assert struct.unpack_from('<Q',blob,16)[0] == len(blob)
+    assert blob[24:40] == bytes.fromhex('77617665f3acd3118cd100c04f8edb8a')
+    off=40; fmt=None; data=None
+    while off+24<=len(blob):
+        name=blob[off:off+4]
+        assert blob[off+4:off+16] == bytes.fromhex('f3acd3118cd100c04f8edb8a')
+        n=struct.unpack_from('<Q',blob,off+16)[0]
+        assert n>=24 and off+n<=len(blob), (off,n,len(blob))
+        part=blob[off+24:off+n]
+        if name==b'fmt ':fmt=part
+        if name==b'data':data=part
+        off += (n+7)&~7
+    assert fmt is not None and data is not None
+    tag,nch,rate,_,_,bps=struct.unpack_from('<HHIIHH',fmt)
+    mask=None
+    if tag==0xfffe:
+        cb,valid,mask,subtype=struct.unpack_from('<HHII',fmt,16)
+        assert cb==22 and valid==bps and subtype==1
+        assert fmt[28:40]==bytes.fromhex('00001000800000aa00389b71')
+    return dict(tag=tag,channels=nch,rate=rate,bits=bps,mask=mask,data=data)
+
+
 def wave_channel_samples(wav: dict) -> list[bytes]:
     """Extract PCM sample bytes per channel, without mistaking them for DSD bits."""
     assert wav['native_tag'] in (1, 3) and wav['bits'] in (16, 32)
@@ -292,6 +317,34 @@ class Runner:
             'five_lsco3',['FL','FR','FC','BL','BR'],0x37))
         self.check('OI-IO-09_six_report_WAV_mask',lambda:surround_report_mask(
             'six_lsco4',['FL','FR','FC','LFE','BL','BR'],0x3f))
+        def surround_w64(name, expected_roles, expected_mask):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp=pathlib.Path(tmp)
+                original,ids,lsco=dff_fields(self.inputs[name].read_bytes())
+                source=tmp/'input.dff'
+                source.write_bytes(dff(ids,tuple(bits*512 for bits in
+                    original['timeline']),lsco))
+                dest=tmp/'out.w64'
+                report=tmp/'report.json'
+                # Warn mode also exercised on the unfixed parent: it produced
+                # a classic W64 header with no channel mask.
+                self.must([self.args.sox,'-D','--dsd-layout-loss','warn','--report',report,
+                    source,'-e','signed-integer','-b','32',dest])
+                actual=w64_fields(dest.read_bytes())
+                doc=json.loads(report.read_text())
+                assert doc['source'][0]['channel_roles']==expected_roles
+                assert actual['channels']==len(expected_roles)
+                assert actual['mask']==expected_mask, ('W64 mask',actual['mask'],expected_mask)
+                strict=tmp/'strict.w64'
+                self.must([self.args.sox,'-D',source,'-e','signed-integer','-b','32',strict])
+                assert strict.read_bytes()==dest.read_bytes()
+                return dict(mask=actual['mask'], samples_sha256=hashlib.sha256(actual['data']).hexdigest())
+        help_w64=self.call(self.args.sox,'--help-format','w64')
+        if help_w64['exit']==0 and 'Cannot find' not in help_w64['stdout']+help_w64['stderr']:
+            self.check('OI-IO-09_five_report_W64_mask',lambda:surround_w64(
+                'five_lsco3',['FL','FR','FC','BL','BR'],0x37))
+            self.check('OI-IO-09_six_report_W64_mask',lambda:surround_w64(
+                'six_lsco4',['FL','FR','FC','LFE','BL','BR'],0x3f))
         self.check('dff_context_to_dsf_unrepresentable_rejected',lambda:into_dsf('context'))
         self.check('dff_context_explicit_assignment_native_dsf5',lambda:into_dsf('context',True))
 
