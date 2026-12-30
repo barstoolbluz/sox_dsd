@@ -6,6 +6,7 @@
 /* Internal reader entry points. The handlers own buffers and access mode. */
 sox_dsd_status_t lsx_dsf_read_packed(sox_format_t *, size_t,
     sox_dsd_packed_block_t *);
+int lsx_dff_dst_failed(const sox_format_t *);
 sox_dsd_status_t lsx_dff_read_packed(sox_format_t *, size_t,
     sox_dsd_packed_block_t *);
 

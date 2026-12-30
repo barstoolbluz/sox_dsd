@@ -6380,6 +6380,11 @@ static int process(void)
     lsx_debug("start-up time = %g", d);
   }
   flow_status = sox_flow_effects(effects_chain, update_status, NULL);
+  {
+    size_t j;
+    for(j=0;j<input_count;++j)
+      if(lsx_dff_dst_failed(files[j]->ft))return LSX_EFF_FATAL;
+  }
 
   /* Don't return SOX_EOF if
    * 1) input reach EOF and there are more input files to process or
@@ -8491,7 +8496,8 @@ int main(int argc, char **argv)
   {
     int input_failed = 0;
     for (i = 0; i < input_count; ++i)
-      if (files[i]->ft && lsx_finalize_child_read(files[i]->ft) != SOX_SUCCESS)
+      if (files[i]->ft && (lsx_dff_dst_failed(files[i]->ft) ||
+          lsx_finalize_child_read(files[i]->ft) != SOX_SUCCESS))
         input_failed = 1;
     if (input_failed) {
       cleanup(); /* The still-open regular output is removed on failure. */

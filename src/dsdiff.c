@@ -26,15 +26,16 @@
 #include "dsd_layout_i.h"
 #include "dsd_packed.h"
 
-/* The DST arithmetic decoder below follows the common same-segmentation
- * profile of ISO/IEC 14496-3 Part 3 Subpart 10, with the mapping, coefficient
+/* The DST arithmetic decoder below follows ISO/IEC 14496-3 Part 3
+ * Subpart 10, with the original common-profile mapping, coefficient
  * predictor and interval algorithm adapted from FFmpeg n7.1 dstdec.c,
  * Copyright (c) 2014 Peter Ross <pross@xvid.org>, LGPL-2.1-or-later.
  * Unlike FFmpeg, the output is the original interleaved one-bit data, not
- * PCM. Unsupported segmentation is refused; no guessed decoded words.
+ * PCM. Segment boundaries are represented as cumulative bit offsets.
  */
 #define DST_CHANNELS 6
 #define DST_ELEMENTS (2*DST_CHANNELS)
+#define DST_SEGMENTS 8
 struct dst_table {
   unsigned elements, length[DST_ELEMENTS];
   int coeff[DST_ELEMENTS][128];
@@ -44,22 +45,28 @@ struct dst_state {
   int16_t lookup[DST_ELEMENTS][16][256];
   uint8_t history[DST_CHANNELS][16];
   uint8_t *frame, *packet;
-  size_t bytes, pos;
+  size_t bytes, pos, packet_capacity;
+  uint64_t next_size;
+  uint32_t next_id;
+  int pending, failed;
   uint64_t remaining, initial_remaining;
   uint32_t count, initial_count;
 };
 struct dst_bits {
   const uint8_t *data;
   size_t bits, pos;
-  int bad;
+  int bad, arithmetic;
 };
 static unsigned dst_get(struct dst_bits *b, unsigned n)
 {
   unsigned v=0;
-  if (n>b->bits-b->pos) {b->bad=1;return 0;}
+  if (!b->arithmetic && n>b->bits-b->pos) {b->bad=1;return 0;}
   while(n--) {
-    v=(v<<1)|((b->data[b->pos/8]>>(7-b->pos%8))&1);
-    ++b->pos;
+    v<<=1;
+    if (b->pos<b->bits) {
+      v|=(b->data[b->pos/8]>>(7-b->pos%8))&1;
+      ++b->pos;
+    }
   }
   return v;
 }
@@ -69,17 +76,61 @@ static unsigned dst_log2(unsigned n)
   while(n>1) {n>>=1;++k;}
   return k;
 }
-static int dst_map(struct dst_bits *b,struct dst_table *t,
-    unsigned *map,unsigned channels)
+struct dst_segments {
+  unsigned count[DST_CHANNELS];
+  unsigned end[DST_CHANNELS][DST_SEGMENTS];
+  unsigned table[DST_CHANNELS][DST_SEGMENTS];
+};
+
+/* Segmentation lengths are encoded in byte units of a channel's resolution;
+ * the terminal segment has no explicit length and fills the frame. */
+static int dst_segments_read(struct dst_bits *b,struct dst_segments *seg,
+    unsigned channels,unsigned bytes,unsigned maximum,unsigned minimum)
 {
-  unsigned ch;
-  t->elements=1;map[0]=0;
-  if(dst_get(b,1)) {
-    for(ch=1;ch<channels;++ch)map[ch]=0;
-  } else for(ch=1;ch<channels;++ch) {
-    map[ch]=dst_get(b,dst_log2(t->elements)+1);
-    if(map[ch]>t->elements)return -1;
-    if(map[ch]==t->elements && ++t->elements>=DST_ELEMENTS)return -1;
+  unsigned shared=dst_get(b,1),ch;
+  for(ch=0;ch<(shared?1:channels);++ch) {
+    unsigned available=bytes-minimum, resolution=0, n=0, offset=0;
+    while(!dst_get(b,1)) {
+      unsigned units,length;
+      if(b->bad || n+1>=maximum)return -1;
+      if(!resolution) {
+        resolution=dst_get(b,dst_log2(bytes-minimum)+1);
+        if(!resolution || resolution>bytes-minimum)return -1;
+      }
+      units=dst_get(b,dst_log2(available/resolution)+1);
+      if(!units || units>available/resolution)return -1;
+      length=units*resolution;
+      if(length<minimum)return -1;
+      offset+=length;available-=length;
+      seg->end[ch][n++]=offset*8;
+    }
+    seg->end[ch][n++]=bytes*8;
+    seg->count[ch]=n;
+  }
+  if(shared)for(ch=1;ch<channels;++ch) {
+    seg->count[ch]=seg->count[0];
+    memcpy(seg->end[ch],seg->end[0],sizeof(seg->end[ch]));
+  }
+  return b->bad?-1:0;
+}
+
+/* Tables are introduced in order; each value either names a previously
+ * defined table or introduces exactly the next one. First entry is zero. */
+static int dst_map(struct dst_bits *b,struct dst_table *t,
+    struct dst_segments *seg,unsigned channels)
+{
+  unsigned shared=dst_get(b,1),ch,j;
+  t->elements=1;seg->table[0][0]=0;
+  for(ch=0;ch<(shared?1:channels);++ch)
+    for(j=(ch==0);j<seg->count[ch];++j) {
+      unsigned v=dst_get(b,dst_log2(t->elements)+1);
+      if(v>t->elements)return -1;
+      if(v==t->elements && ++t->elements>2*channels)return -1;
+      seg->table[ch][j]=v;
+    }
+  if(shared)for(ch=1;ch<channels;++ch) {
+    if(seg->count[ch]!=seg->count[0])return -1;
+    memcpy(seg->table[ch],seg->table[0],sizeof(seg->table[ch]));
   }
   return b->bad?-1:0;
 }
@@ -103,9 +154,10 @@ static int dst_table_read(struct dst_bits *b,struct dst_table *t,int filter)
       for(j=0;j<t->length[i];++j)t->coeff[i][j]=dst_coeff(b,bits,filter,offset);
     } else {
       method=dst_get(b,2);
-      if(method>=3 || method>=t->length[i])return -1;
+      if(method>=3 || method+1>=t->length[i])return -1;
       for(j=0;j<=method;++j)t->coeff[i][j]=dst_coeff(b,bits,filter,offset);
       lsb=dst_get(b,3);
+      if(lsb>(filter?6u:4u))return -1;
       for(;j<t->length[i];++j) {
         int64_t x=0,c;unsigned unary=0;
         for(k=0;k<=method;++k)x+=(int64_t)pred[filter][method][k]*t->coeff[i][j-k-1];
@@ -138,26 +190,38 @@ static int dst_symbol(struct dst_bits *b,unsigned *a,unsigned *c,unsigned p)
 }
 static int dst_decode(struct dst_state *d,size_t size,unsigned channels)
 {
-  struct dst_bits b={d->packet,size*8,0,0};
-  unsigned i,j,k,l,ch,a,c,v,half[DST_CHANNELS],fm[DST_CHANNELS],pm[DST_CHANNELS];
-  unsigned same,first_prob=1, rev=0,frames=(unsigned)(d->bytes/channels*8);
+  struct dst_bits b={d->packet,size*8,0,0,0};
+  struct dst_segments fm={0},pm={0};
+  unsigned fcursor[DST_CHANNELS]={0},pcursor[DST_CHANNELS]={0};
+  unsigned i,j,k,l,ch,a,c,v,half[DST_CHANNELS];
+  unsigned same,first_prob=1, rev=0,bytes=(unsigned)(d->bytes/channels),frames=bytes*8;
   if(!size)return -1;
   if(!dst_get(&b,1)) {
-    (void)dst_get(&b,1); /* reserved DST X bit */
-    if(dst_get(&b,6) || size!=d->bytes+1)return -1;
+    if(dst_get(&b,7) || size!=d->bytes+1)return -1;
     memcpy(d->frame,d->packet+1,d->bytes);
     return 0;
   }
-  if(!dst_get(&b,1) || !dst_get(&b,1) || !dst_get(&b,1))return -2;
   same=dst_get(&b,1);
-  if(dst_map(&b,&d->filter,fm,channels))return -1;
-  if(same) {d->prob.elements=d->filter.elements;memcpy(pm,fm,channels*sizeof(*fm));}
-  else if(dst_map(&b,&d->prob,pm,channels))return -1;
+  if(dst_segments_read(&b,&fm,channels,bytes,4,128))return -1;
+  if(same)pm=fm;
+  else if(dst_segments_read(&b,&pm,channels,bytes,8,4))return -1;
+  same=dst_get(&b,1);
+  if(dst_map(&b,&d->filter,&fm,channels))return -1;
+  if(same) {
+    d->prob.elements=d->filter.elements;
+    for(ch=0;ch<channels;++ch) {
+      if(pm.count[ch]!=fm.count[ch])return -1;
+      memcpy(pm.table[ch],fm.table[ch],sizeof(pm.table[ch]));
+    }
+  } else if(dst_map(&b,&d->prob,&pm,channels))return -1;
   for(ch=0;ch<channels;++ch)half[ch]=dst_get(&b,1);
-  if(dst_table_read(&b,&d->filter,1) || dst_table_read(&b,&d->prob,0) ||
-     dst_get(&b,1))return -1;
+  if(dst_table_read(&b,&d->filter,1) || dst_table_read(&b,&d->prob,0))return -1;
+  /* Only the arithmetic tail is zero-extended. All preceding metadata
+   * must physically exist. The optional first arithmetic bit is zero. */
+  if(b.bad || (b.pos<b.bits && dst_get(&b,1)))return -1;
+  b.arithmetic=1;
   a=4095;c=dst_get(&b,12);
-  if(b.bad || c>=a)return -1;
+  if(c>=a)return -1;
   for(i=0;i<d->filter.elements;++i)for(j=0;j<16;++j)for(k=0;k<256;++k) {
     int sum=0;
     for(l=0;l<8 && j*8+l<d->filter.length[i];++l)
@@ -170,17 +234,20 @@ static int dst_decode(struct dst_state *d,size_t size,unsigned channels)
   first_prob+=rev;
   (void)dst_symbol(&b,&a,&c,first_prob);
   for(i=0;i<frames;++i)for(ch=0;ch<channels;++ch) {
-    unsigned p=128,idx;
+    unsigned p=128,idx,f,pmap;
     int sum=0,predict;
     uint8_t *history=d->history[ch];
-    for(j=0;j<16;++j)sum+=d->lookup[fm[ch]][j][history[j]];
+    if(i==fm.end[ch][fcursor[ch]])++fcursor[ch];
+    if(i==pm.end[ch][pcursor[ch]])++pcursor[ch];
+    f=fm.table[ch][fcursor[ch]];pmap=pm.table[ch][pcursor[ch]];
+    for(j=0;j<16;++j)sum+=d->lookup[f][j][history[j]];
     /* Explicit two's-complement 16-bit prediction, no signed overflow. */
     predict=(int)((unsigned)sum&65535);
     if(predict>=32768)predict-=65536;
-    if(!half[ch] || i>=d->filter.length[fm[ch]]) {
+    if(!half[ch] || i>=d->filter.length[fm.table[ch][0]]) {
       idx=(unsigned)abs(predict)>>3;
-      if(idx>=d->prob.length[pm[ch]])idx=d->prob.length[pm[ch]]-1;
-      p=(unsigned)d->prob.coeff[pm[ch]][idx];
+      if(idx>=d->prob.length[pmap])idx=d->prob.length[pmap]-1;
+      p=(unsigned)d->prob.coeff[pmap][idx];
     }
     v=(unsigned)((predict<0)^dst_symbol(&b,&a,&c,p));
     if(b.bad)return -1;
@@ -246,29 +313,72 @@ static void dst_free(struct dst_state *d)
 {
   if(d) {lsx_dsd_free(d->frame);lsx_dsd_free(d->packet);lsx_dsd_free(d);}
 }
+/* DSDIFF 1.5 section 3.4.3: MSB-first polynomial division,
+ * G(x)=x^32+x^31+x^4+1, initial remainder zero. */
+static uint32_t dst_crc(const uint8_t *data,size_t bytes)
+{
+  uint32_t c=0;
+  size_t i;unsigned bit;
+  for(i=0;i<bytes;++i) {
+    c^=(uint32_t)data[i]<<24;
+    for(bit=0;bit<8;++bit)c=(c<<1)^((c>>31)?UINT32_C(0x80000011):0);
+  }
+  return c;
+}
+static int dst_header(sox_format_t *ft,struct dst_state *d,uint32_t *id,uint64_t *size)
+{
+  uint64_t span;
+  if(d->pending) {
+    *id=d->next_id;*size=d->next_size;d->pending=0;return 0;
+  }
+  if(d->remaining<12 || lsx_readdw(ft,id) || lsx_readqw(ft,size) ||
+     dff_span(*size,&span) || span>d->remaining)return -1;
+  d->remaining-=span;
+  return 0;
+}
 static int dst_next(sox_format_t *ft,struct dst_state *d)
 {
-  while(d->remaining) {
-    uint32_t id;uint64_t size,span;
-    if(d->remaining<12 || lsx_readdw(ft,&id) || lsx_readqw(ft,&size) ||
-       dff_span(size,&span) || span>d->remaining)break;
-    d->remaining-=span;
+  if(d->failed)return -1;
+  while(d->pending || d->remaining) {
+    uint32_t id;uint64_t size;
+    if(dst_header(ft,d,&id,&size))break;
     if(id==ID('D','S','T','F')) {
-      int rc;
-      if(!d->count || !size || size>d->bytes+1 ||
-         lsx_read_b_buf(ft,d->packet,(size_t)size)!=(size_t)size ||
-         dff_skip(ft,size&1))break;
-      rc=dst_decode(d,(size_t)size,ft->signal.channels);
-      if(rc) {
-        lsx_fail_errno(ft,SOX_EFMT,rc==-2?"unsupported DST segmentation":"invalid DST frame");
-        return -1;
+      /* In the worst arithmetic interval a decision consumes at most eight
+       * bits. The extra MiB bounds the finite 2*channels filter/probability
+       * tables, Rice coefficient deltas, segmentation, and tail overhead.
+       * Coded frames can be larger than their uncompressed data. */
+      uint64_t maximum=(uint64_t)d->bytes*8+UINT64_C(1048576);
+      if(!d->count || !size || size>maximum)break;
+      if(size>d->packet_capacity) {
+        uint8_t *packet=lsx_dsd_malloc((size_t)size);
+        if(!packet)break;
+        lsx_dsd_free(d->packet);d->packet=packet;d->packet_capacity=(size_t)size;
+      }
+      if(lsx_read_b_buf(ft,d->packet,(size_t)size)!=(size_t)size ||
+         dff_skip(ft,size&1) || dst_decode(d,(size_t)size,ft->signal.channels))
+        break;
+      /* Read the immediately following header before publishing decoded
+       * bits. Cache a non-CRC header for the next call (no seek required). */
+      if(d->remaining) {
+        uint32_t expected;
+        if(dst_header(ft,d,&id,&size))break;
+        if(id==ID('D','S','T','C')) {
+          if(size!=4 || lsx_readdw(ft,&expected) ||
+             expected!=dst_crc(d->frame,d->bytes)) {
+            lsx_fail_errno(ft,SOX_EFMT,"DST frame CRC mismatch");
+            d->failed=1;return -1;
+          }
+        } else {
+          d->pending=1;d->next_id=id;d->next_size=size;
+        }
       }
       --d->count;d->pos=0;
+      if(!d->count && (d->pending || d->remaining))break;
       return 0;
     }
-    /* DSTC is optional frame CRC metadata; other bounded children skip. */
-    if(dff_skip(ft,size+(size&1)))break;
+    if(id==ID('D','S','T','C') || dff_skip(ft,size+(size&1)))break;
   }
+  d->failed=1;
   lsx_fail_errno(ft,SOX_EHDR,"truncated or invalid DST frame stream");
   return -1;
 }
@@ -279,6 +389,7 @@ static size_t dff_bytes(sox_format_t *ft,void *buffer,size_t count)
   size_t done=0;
   uint8_t *out=buffer;
   if(!d)return lsx_read_b_buf(ft,buffer,count);
+  if(d->failed)return 0;
   while(done<count) {
     size_t n;
     if(d->pos==d->bytes) {
@@ -488,9 +599,8 @@ static int dff_startread(sox_format_t *ft)
         if(!d)return SOX_ENOMEM;
         d->bytes=(size_t)bytes;
         d->frame=lsx_dsd_malloc(d->bytes);
-        d->packet=lsx_dsd_malloc(d->bytes+1);
         dff->buf=lsx_dsd_malloc(channels);
-        if(!d->frame || !d->packet || !dff->buf) {
+        if(!d->frame || !dff->buf) {
           dst_free(d);lsx_dsd_free(dff->buf);dff->buf=NULL;return SOX_ENOMEM;
         }
         d->pos=d->bytes;d->count=d->initial_count=frame_count;
@@ -513,6 +623,14 @@ static int dff_startread(sox_format_t *ft)
 invalid:
 	lsx_fail_errno(ft, SOX_EHDR, "invalid DSDIFF chunk layout");
 	return SOX_EHDR;
+}
+
+int lsx_dff_dst_failed(const sox_format_t *ft)
+{
+  const struct dsdiff *dff;
+  if(!ft || ft->handler.startread!=dff_startread || !ft->priv)return 0;
+  dff=ft->priv;
+  return dff->dst && dff->dst->failed;
 }
 
 /* The six-channel small-buffer reader is sensitive to link-time placement:
@@ -702,7 +820,8 @@ static int dff_seek(sox_format_t * ft, sox_uint64_t offset)
     struct dst_state *d=dff->dst;
     uint64_t block=data_offset/d->bytes;
     if(lsx_seeki(ft,ft->data_start,SEEK_SET)!=SOX_SUCCESS)return SOX_EOF;
-    d->remaining=d->initial_remaining;d->count=d->initial_count;d->pos=d->bytes;
+    if(d->failed)return SOX_EOF;
+    d->pending=0;d->remaining=d->initial_remaining;d->count=d->initial_count;d->pos=d->bytes;
     while(block--)if(dst_next(ft,d))return SOX_EOF;
     d->pos=d->bytes;
     if(data_offset%d->bytes) {
