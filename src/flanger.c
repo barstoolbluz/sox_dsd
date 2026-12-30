@@ -131,6 +131,32 @@ static int getopts_flanger(sox_effect_t * effp, int argc, char *argv[])
 
 
 
+/* Linear/nearest delay interpolation has norm 1. Quadratic interpolation
+ * has absolute coefficient sum at most 5/4 on [0,1]. Admit only a
+ * contractive feedback graph, and use the longest possible causal path
+ * per feedback step. Zero regeneration has literal finite reach. */
+int lsx_flanger_lane_pairable(sox_effect_t const *e)
+{
+  priv_t const *p=e->priv;
+  double rho=fabs(p->regen)*(p->interpolation==INTERP_QUADRATIC?1.25:1.);
+  return rho<1.;
+}
+int lsx_flanger_lane_reach(sox_effect_t const *e,double *behind)
+{
+  priv_t const *p=e->priv;
+  double rho;
+  if(strcmp(e->handler.name,"flanger"))return 0;
+  rho=fabs(p->regen)*(p->interpolation==INTERP_QUADRATIC?1.25:1.);
+  if(rho>=1.)return 0;
+  *behind=(double)p->delay_buf_length+1.;
+  if(rho>0.) {
+    /* The geometric tail, not merely its last term, must be <= 2^-64. */
+    *behind *= 1.+ceil((64.*M_LN2-log1p(-rho))/-log(rho));
+    return 2;
+  }
+  return 1;
+}
+
 static int start_flanger(sox_effect_t * effp)
 {
   priv_t * f = (priv_t *) effp->priv;

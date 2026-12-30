@@ -822,6 +822,13 @@ static int flow_synth(sox_effect_t * effp, const sox_sample_t * ibuf,
 
 
 
+/* Tremolo shares the continued lane's externally negotiated headroom
+ * multiplier; oscillator state remains independent in the shadow. */
+void lsx_tremolo_lane_gain(sox_effect_t *continued,sox_effect_t *reference)
+{
+  ((priv_t *)reference->priv)->gain=((priv_t *)continued->priv)->gain;
+}
+
 static int stop_synth(sox_effect_t * effp)
 {
   priv_t * p = (priv_t *) effp->priv;
