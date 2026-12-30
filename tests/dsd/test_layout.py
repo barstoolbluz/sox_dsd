@@ -38,6 +38,37 @@ def dff(ids: list[bytes], bits: tuple[bytes, ...], lsco: int | None = None,
         fixtures.chunk(b'DSD ',payload))
 
 
+def dst_dff(ids, packets):
+    """Independent FRTE/DSTF framing at the standard 75 frames/s."""
+    rate=fixtures.DSD64
+    prop = fixtures.chunk(b'FS  ',struct.pack('>I',rate))
+    prop += fixtures.chunk(b'CHNL',struct.pack('>H',len(ids))+b''.join(ids))
+    prop += fixtures.chunk(b'LSCO',struct.pack('>H',4))
+    prop += fixtures.chunk(b'CMPR',b'DST '+bytes([3])+b'DST')
+    body=fixtures.chunk(b'FRTE',struct.pack('>IH',len(packets),75))
+    body+=b''.join(fixtures.chunk(b'DSTF',packet) for packet in packets)
+    return fixtures.chunk(b'FRM8',b'DSD '+
+        fixtures.chunk(b'FVER',bytes.fromhex('01050000'))+
+        fixtures.chunk(b'PROP',b'SND '+prop)+fixtures.chunk(b'DST ',body))
+
+
+def dst_constant_one_packet(channels, frames):
+    """A coded synthetic frame: zero predictor, p=1 and arithmetic c=0.
+    Every residual is one. Determine the emitted zero bits from the
+    renormalization of the arithmetic interval, not the decoder under test.
+    """
+    prefix='111111'+'0'*channels+'0'*8+'0'*9+'0'*7+'0'*7+'0'
+    # The first DST X bit and all residuals take the c < a-q branch.
+    a=4095; bits=12
+    for _ in range(1+frames*channels):
+        a-=((a>>8)|((a>>7)&1))
+        while a<2048:
+            a*=2;bits+=1
+    data=prefix+'0'*bits
+    data+='0'*(-len(data)%8)
+    return int(data,2).to_bytes(len(data)//8,'big')
+
+
 def dff_fields(blob: bytes):
     r = verify.decode_dff(blob)
     prop = next(c for c in r['top'] if c['tag'] == 'PROP')
@@ -345,6 +376,30 @@ class Runner:
                 'five_lsco3',['FL','FR','FC','BL','BR'],0x37))
             self.check('OI-IO-09_six_report_W64_mask',lambda:surround_w64(
                 'six_lsco4',['FL','FR','FC','LFE','BL','BR'],0x3f))
+        def dst_six():
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp=pathlib.Path(tmp)
+                ids=[b'MLFT',b'MRGT',b'C   ',b'LFE ',b'LS  ',b'RS  ']
+                n=fixtures.DSD64//75
+                raw=bytes((i*17+3)&255 for i in range(n//8*6))
+                source=tmp/'six.dst.dff'
+                source.write_bytes(dst_dff(ids,[bytes([0])+raw,dst_constant_one_packet(6,n)]))
+                dest=tmp/'out.dsf'; report=tmp/'report.json'
+                self.must([self.args.sox,'-D','--report',report,source,dest])
+                actual=verify.decode_dsf(dest.read_bytes())
+                assert actual['channel_type']==7
+                expected=tuple(bytes((raw[i*6+ch]>>(7-b))&1
+                    for i in range(n//8) for b in range(8))+bytes([1])*n
+                    for ch in range(6))
+                assert tuple(actual['timeline'])==expected
+                doc=json.loads(report.read_text())
+                assert doc['source'][0]['channel_roles']==['FL','FR','FC','LFE','BL','BR']
+                copy=tmp/'roundtrip.dff'
+                self.must([self.args.sox,'-D',source,copy])
+                unpacked,got_ids,_=dff_fields(copy.read_bytes())
+                assert got_ids==ids and tuple(unpacked['timeline'])==expected
+                return {'type':7,'frames':2*n,'roles':doc['source'][0]['channel_roles']}
+        self.check('OI-IO-09_six_DST_coded_and_raw_frames',dst_six)
         self.check('dff_context_to_dsf_unrepresentable_rejected',lambda:into_dsf('context'))
         self.check('dff_context_explicit_assignment_native_dsf5',lambda:into_dsf('context',True))
 
