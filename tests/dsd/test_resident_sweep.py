@@ -10,8 +10,26 @@ PRELOAD=r'''
 #include <dlfcn.h>
 static FILE *redirect(const char *p,const char *m,int wide) {
   if (!strcmp(p,"/proc/meminfo")) p=getenv("TEST_MEMINFO");
-  else if (!strcmp(p,"/proc/self/cgroup")) p="/dev/null";
   FILE *(*f)(const char*,const char*)=dlsym(RTLD_NEXT,wide?"fopen64":"fopen");
+  if (!strcmp(p,"/proc/self/cgroup")) p=getenv("TEST_CGROUP");
+  else if (!strcmp(p,"/sys/fs/cgroup/sox-resident-test/memory.max")) p=getenv("TEST_MAX");
+  else if (!strcmp(p,"/sys/fs/cgroup/sox-resident-test/memory.stat")) p=getenv("TEST_STAT");
+  else if (!strcmp(p,"/sys/fs/cgroup/sox-resident-test/memory.current")) {
+    /* Measure the same process, at the instant admission reads the unit.
+     * Anonymous resident bytes are distinct from the file cache. */
+    FILE *status=f("/proc/self/status","r");
+    char line[256]; unsigned long long anon=0;
+    if (!status) abort();
+    while (fgets(line,sizeof(line),status))
+      if (sscanf(line,"RssAnon: %llu kB",&anon)==1) break;
+    fclose(status);
+    p=getenv("TEST_CURRENT");
+    FILE *current=f(p,"w");
+    if (!current) abort();
+    fprintf(current,"%llu\n",anon*1024+2ULL*1024*1024);
+    fclose(current);
+  }
+  else if (!strncmp(p,"/sys/fs/cgroup/",15)) p="/dev/null";
   return f(p,m);
 }
 FILE *fopen(const char *p,const char *m){return redirect(p,m,0);}
@@ -46,7 +64,7 @@ def main():
     p.add_argument('--budgets',default=','.join(map(str,range(8,129))))
     p.add_argument('--systemd',action='store_true')
     p.add_argument('--scratch',type=pathlib.Path,help='disk-backed temporary directory (not tmpfs)')
-    p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode')
+    p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode,vorbis-decode,wavpack-decode,w64-decode')
     a=p.parse_args()
     inp=a.inputs.resolve()
     dsd=str(inp/'dsd/stereo-sines.dsd64.dsf')
@@ -76,8 +94,13 @@ def main():
                     c=['systemd-run','--user','--wait','--pipe','--quiet','--collect',
                        '-p',f'MemoryMax={m}M','-p','MemorySwapMax=0',str(t/'one.sh'),*cmd]
                 else:
-                    (t/'mem').write_text(f'MemAvailable: {(m or 32768)*1024} kB\n')
-                    e.update(LD_PRELOAD=str(t/'p.so'),TEST_MEMINFO=str(t/'mem'))
+                    (t/'mem').write_text('MemAvailable: 33554432 kB\n')
+                    (t/'cg').write_text('0::/sox-resident-test\n')
+                    (t/'max').write_text(f'{(m or 32768)*1048576}\n')
+                    (t/'stat').write_text('inactive_file 0\n')
+                    e.update(LD_PRELOAD=str(t/'p.so'),TEST_MEMINFO=str(t/'mem'),
+                             TEST_CGROUP=str(t/'cg'),TEST_MAX=str(t/'max'),
+                             TEST_STAT=str(t/'stat'),TEST_CURRENT=str(t/'current'))
                 # Detect even a transient creation followed by cleanup.
                 libc=ctypes.CDLL(None,use_errno=True)
                 fd=libc.inotify_init1(os.O_NONBLOCK|os.O_CLOEXEC)
