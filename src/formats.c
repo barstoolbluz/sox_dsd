@@ -1647,8 +1647,15 @@ static sox_format_t * open_write(
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
     if (!state || !(state->layout=sox_dsd_layout_copy(layout))) goto error;
   }
-  /* Read and write starters can change their formats. */
-  lsx_dsd_output_target_capture(&target,ft);
+  /* Read and write starters can change their formats. Codec startup
+   * cleanup owns only a path actually created exclusively by this call.
+   * Existing paths (including link targets) must not be removed. */
+  if (!lsx_dsd_codec_handler(&ft->handler)
+#if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
+      || created_empty_candidate
+#endif
+      )
+    lsx_dsd_output_target_capture(&target,ft);
   if (ft->handler.startwrite && (ft->handler.startwrite)(ft) != SOX_SUCCESS){
     lsx_fail("can't open output file `%s': %s", ft->filename, ft->sox_errstr);
     lsx_dsd_output_target_release(&target,1);
