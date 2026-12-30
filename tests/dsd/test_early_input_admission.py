@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Admission must precede header autodetection, even for an unexpected suffix."""
-import argparse, os, pathlib, subprocess, tempfile
+import argparse, os, pathlib, subprocess, tempfile, wave
 from test_layout import dff
 from reference import fixtures
 p=argparse.ArgumentParser()
@@ -44,4 +44,14 @@ with tempfile.TemporaryDirectory() as td:
     if q.returncode or not (t/'valid.wav').is_file():
         print('FAIL admitted conversion',q.returncode,q.stderr.decode());errors+=1
     else: print('PASS admitted conversion')
+    # PCM-only graph must retire provisional admission after the format opens.
+    pcm=t/'ordinary.wav'
+    with wave.open(str(pcm),'wb') as w:
+        w.setparams((1,4,44100,0,'NONE','not compressed'))
+        for _ in range(40):w.writeframesraw(bytes(1024*1024))
+    q=subprocess.run([str(a.sox.resolve()),'-D','-V0','--temp','/dev/shm',
+        str(pcm),'-n','reverse'],env=env,capture_output=True)
+    if q.returncode:
+        print('FAIL ordinary PCM graph',q.returncode,q.stderr.decode());errors+=1
+    else:print('PASS PCM-only graph retires provisional admission')
     raise SystemExit(bool(errors))
