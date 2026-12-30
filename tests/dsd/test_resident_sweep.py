@@ -75,7 +75,10 @@ def main():
           ('wide-transcode',['--precision','64',dsd,'-r','dsd1024'],'dsf',32),
           ('vorbis-decode',['-R',dsd,'-r','88200'],'ogg',32),
           ('wavpack-decode',[dsd,'-b','24','-r','88200'],'wv',32),
-          ('w64-decode',[dsd,'-b','24','-r','88200'],'w64',32)]
+          ('w64-decode',[dsd,'-b','24','-r','88200'],'w64',32),
+          # Optional boundary reproducer: nonidentity paired SRC also makes
+          # substantial allocations after the FLAC writer starts.
+          ('flac-rate-decode',[dsd,'-b','24','-r','48000'],'flac',32)]
     bad=0
     with tempfile.TemporaryDirectory(dir=a.scratch) as tmp:
         t=pathlib.Path(tmp)
