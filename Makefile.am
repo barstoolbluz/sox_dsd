@@ -320,122 +320,125 @@ DSD_PHASE ?= P18
 # evidence directory; callers may still choose a different location with
 # DSD_RESULTS=... for comparison or archival qualification.
 DSD_RESULTS ?= $(abs_builddir)/.dsd-check-results/$(DSD_PHASE)
+DSD_STEP_INIT = python3 $(srcdir)/tests/dsd/check_dsd_step.py init "$(DSD_RESULTS)/steps"
+DSD_STEP = python3 $(srcdir)/tests/dsd/check_dsd_step.py run "$(DSD_RESULTS)/steps"
+DSD_STEP_SUMMARY = python3 $(srcdir)/tests/dsd/check_dsd_step.py summary "$(DSD_RESULTS)/steps"
 check-dsd: all
-	$(MAKE) check-dsd-destinations
-	$(MAKE) check-dsd-sdm12
-	$(MAKE) check-dsd-optimization
-	$(MAKE) check-sdm-guard-policy
+	$(DSD_STEP_INIT)
+	$(DSD_STEP) $(MAKE) check-dsd-destinations
+	$(DSD_STEP) $(MAKE) check-dsd-sdm12
+	$(DSD_STEP) $(MAKE) check-dsd-optimization
+	$(DSD_STEP) $(MAKE) check-sdm-guard-policy
 	@if ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ); then \
-	  $(MAKE) -C test dsd_test_p14$(EXEEXT); \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p14$(EXEEXT); \
 	fi
 	@if ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_p10$(EXEEXT) sox_p10_candidate$(EXEEXT); \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p10$(EXEEXT) sox_p10_candidate$(EXEEXT); \
 	fi
 	@if test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  python3 -c 'import mpmath, numpy, scipy' || { \
-	    echo "UNRUN: required P06/P07 numerical gate (mpmath/numpy/scipy not installed)" >&2; exit 2; }; \
+	  $(DSD_STEP) python3 -c 'import mpmath, numpy, scipy'; \
 	fi
-	$(MAKE) -C test dsd_test_io$(EXEEXT)
-	$(MAKE) -C test dsd_test_dff_writer$(EXEEXT)
+	$(DSD_STEP) $(MAKE) -C test dsd_test_io$(EXEEXT)
+	$(DSD_STEP) $(MAKE) -C test dsd_test_dff_writer$(EXEEXT)
 	@if test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18"; then \
-	  $(MAKE) -C test dsd_test_p16$(EXEEXT) || exit $$?; \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p16$(EXEEXT); \
 	fi
 	@if test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18"; then \
-	  $(MAKE) -C test dsd_test_p17$(EXEEXT) || exit $$?; \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p17$(EXEEXT); \
 	fi
 	@if test "$(DSD_PHASE)" = "P18"; then \
-	  $(MAKE) -C test dsd_test_p18$(EXEEXT) || exit $$?; \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p18$(EXEEXT); \
 	fi
-	python3 $(srcdir)/tests/dsd/run.py --phase $(DSD_PHASE) --results $(DSD_RESULTS) --sox $(abs_builddir)/src/sox --probe $(abs_builddir)/test/dsd_test_io$(EXEEXT) --writer-unit $(abs_builddir)/test/dsd_test_dff_writer$(EXEEXT) --p10-unit $(abs_builddir)/test/dsd_test_p10$(EXEEXT) --p16-unit $(abs_builddir)/test/dsd_test_p16$(EXEEXT) --p17-unit $(abs_builddir)/test/dsd_test_p17$(EXEEXT) --p18-unit $(abs_builddir)/test/dsd_test_p18$(EXEEXT)
+	$(DSD_STEP) python3 $(srcdir)/tests/dsd/run.py --phase $(DSD_PHASE) --results $(DSD_RESULTS) --sox $(abs_builddir)/src/sox --probe $(abs_builddir)/test/dsd_test_io$(EXEEXT) --writer-unit $(abs_builddir)/test/dsd_test_dff_writer$(EXEEXT) --p10-unit $(abs_builddir)/test/dsd_test_p10$(EXEEXT) --p16-unit $(abs_builddir)/test/dsd_test_p16$(EXEEXT) --p17-unit $(abs_builddir)/test/dsd_test_p17$(EXEEXT) --p18-unit $(abs_builddir)/test/dsd_test_p18$(EXEEXT)
 	@if test "$(DSD_PHASE)" = "P02" || test "$(DSD_PHASE)" = "P03" || test "$(DSD_PHASE)" = "P04" || test "$(DSD_PHASE)" = "P05" || test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_dop_capacity$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_dop_capacity$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_streaming.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_dop_capacity$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_dop_capacity$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_streaming.py \
 	    --probe $(abs_builddir)/test/dsd_test_io$(EXEEXT) \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/streaming; \
 	fi
 	@if test "$(DSD_PHASE)" = "P03" || test "$(DSD_PHASE)" = "P04" || test "$(DSD_PHASE)" = "P05" || test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_seek_contract$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_seek.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_seek_contract$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_seek.py \
 	    --probe $(abs_builddir)/test/dsd_test_seek_contract$(EXEEXT) \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/seek; \
 	fi
 	@if test "$(DSD_PHASE)" = "P04" || test "$(DSD_PHASE)" = "P05" || test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_layout$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_layout.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_layout$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_layout.py \
 	    --unit $(abs_builddir)/test/dsd_test_layout$(EXEEXT) \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/layout; \
 	fi
 	@if test "$(DSD_PHASE)" = "P05" || test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_plan$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_plan$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_plan.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_plan$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_plan$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_plan.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/plan; \
 	fi
 	@if test "$(DSD_PHASE)" = "P06" || test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_decode$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_decode$(EXEEXT) && \
-	  $(MAKE) -C test dsd_test_decode_faults$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_decode_faults$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_decode.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_decode$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_decode$(EXEEXT); \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_decode_faults$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_decode_faults$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_decode.py \
 	    --unit $(abs_builddir)/test/dsd_test_decode$(EXEEXT) \
 	    --results $(DSD_RESULTS)/scalar; \
 	fi
 
 	@if test "$(DSD_PHASE)" = "P07" || test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_p07$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_p07$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p07.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p07$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_p07$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07.py \
 	    --sox $(abs_builddir)/src/sox \
-	    --results $(DSD_RESULTS)/integration && \
-	  python3 $(srcdir)/tests/dsd/test_p07_output_failures.py \
+	    --results $(DSD_RESULTS)/integration; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07_output_failures.py \
 	    --sox $(abs_builddir)/src/sox \
-	    --results $(DSD_RESULTS)/output-errors && \
-	  $(MAKE) -C test dsd_test_p07_reference$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p07_reference.py \
+	    --results $(DSD_RESULTS)/output-errors; \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p07_reference$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07_reference.py \
 	    --unit $(abs_builddir)/test/dsd_test_p07_reference$(EXEEXT) \
-	    --results $(DSD_RESULTS)/numeric && \
-	  python3 $(srcdir)/tests/dsd/test_p07_composite.py \
+	    --results $(DSD_RESULTS)/numeric; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07_composite.py \
 	    --unit $(abs_builddir)/test/dsd_test_p07_reference$(EXEEXT) \
-	    --results $(DSD_RESULTS)/numeric && \
-	  python3 $(srcdir)/tests/dsd/test_p07_impulse.py \
+	    --results $(DSD_RESULTS)/numeric; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07_impulse.py \
 	    --unit $(abs_builddir)/test/dsd_test_p07_reference$(EXEEXT) \
-	    --results $(DSD_RESULTS)/numeric && \
-	  python3 $(srcdir)/tests/dsd/test_p07_public_rate.py \
+	    --results $(DSD_RESULTS)/numeric; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p07_public_rate.py \
 	    --sox $(abs_builddir)/src/sox; \
 	fi
 
 	@if test "$(DSD_PHASE)" = "P08" || test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  python3 $(srcdir)/tests/dsd/test_p08.py \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p08.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/integration; \
 	fi
 
 # P00 distributable design/test inputs (generated raw runs live in the continuation archive).
 	@if test "$(DSD_PHASE)" = "P09" || ( test "$(DSD_PHASE)" = "P10" || ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_p09$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p09.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p09$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p09.py \
 	    --unit $(abs_builddir)/test/dsd_test_p09$(EXEEXT) \
-	    --results $(DSD_RESULTS)/unit && \
-	  python3 $(srcdir)/tests/dsd/reference/analysis-v1/verify.py \
+	    --results $(DSD_RESULTS)/unit; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/reference/analysis-v1/verify.py \
 	    --results $(DSD_RESULTS)/numeric; \
 	fi
 
 	@if ( test "$(DSD_PHASE)" = "P11" || test "$(DSD_PHASE)" = "P12" || ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ) ); then \
-	  $(MAKE) -C test dsd_test_host_isa$(EXEEXT) dsd_test_p11$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --self-test && \
-	  $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers >/dev/null && \
-	  $(abs_builddir)/test/dsd_test_p11$(EXEEXT) && \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_host_isa$(EXEEXT) dsd_test_p11$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --self-test; \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers >/dev/null; \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_p11$(EXEEXT); \
 	  if test "$(DSD_PHASE)" = "P11"; then \
-	    tiers=$$($(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers) || exit $$?; \
+	    tiers=$$($(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers); \
 	    p11_tiers=scalar; \
 	    case " $$tiers " in *" sse2 "*) p11_tiers="$$p11_tiers sse2";; esac; \
 	    case " $$tiers " in *" avx1 "*) p11_tiers="$$p11_tiers avx1";; esac; \
-	    python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
 	      --phase P11 --tiers $$p11_tiers \
 	      --unit $(abs_builddir)/test/dsd_test_p11$(EXEEXT) \
 	      --results $(DSD_RESULTS)/numeric; \
@@ -445,32 +448,32 @@ check-dsd: all
 # P12: execute only host-supported tiers. Always build and audit ISA objects;
 # the host probe fails when the CPU can run a tier but the build cannot.
 	@if test "$(DSD_PHASE)" = "P12"; then \
-	  tiers=$$($(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers) || exit $$?; \
+	  tiers=$$($(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers); \
 	  p12_tiers=$${tiers% avx512}; \
 	  channels="scalar"; \
 	  case " $$tiers " in *" avx2 "*) channels="scalar avx2";; esac; \
-	  $(MAKE) -C test dsd_test_p12_bounds$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_p12_bounds$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p11_integration.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p12_bounds$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_p12_bounds$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p11_integration.py \
 	    --phase P12 --tiers $$p12_tiers \
 	    --sox $(abs_builddir)/src/sox \
 	    --candidate $(abs_builddir)/test/sox_p10_candidate \
-	    --results $(DSD_RESULTS)/forced-cli && \
-	  python3 $(srcdir)/tests/dsd/test_p12_channels.py \
+	    --results $(DSD_RESULTS)/forced-cli; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p12_channels.py \
 	    --tiers $$channels \
 	    --sox $(abs_builddir)/src/sox \
 	    --candidate $(abs_builddir)/test/sox_p10_candidate \
-	    --results $(DSD_RESULTS)/channels && \
-	  python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
+	    --results $(DSD_RESULTS)/channels; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
 	    --phase P12 --tiers $$p12_tiers \
 	    --unit $(abs_builddir)/test/dsd_test_p11$(EXEEXT) \
-	    --results $(DSD_RESULTS)/cross-isa && \
+	    --results $(DSD_RESULTS)/cross-isa; \
 	  if grep -q '^#define HAVE_DSD_AVX2 1' $(abs_builddir)/src/soxconfig.h; then \
-	    python3 $(srcdir)/tests/dsd/check_p12_isa.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/check_p12_isa.py \
 	      --build-root $(abs_builddir) --results $(DSD_RESULTS)/isa; \
 	  elif grep -q '^#define HAVE_DSD_AVX1 1' $(abs_builddir)/src/soxconfig.h; then \
 	    echo 'SKIP P12 AVX2 object ISA audit: compiler did not build tier'; \
-	    python3 $(srcdir)/tests/dsd/check_p11_isa.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/check_p11_isa.py \
 	      --build-root $(abs_builddir) --results $(DSD_RESULTS)/isa; \
 	  else \
 	    echo 'SKIP P12 x86 SIMD object ISA audit: compiler did not build tiers'; \
@@ -481,37 +484,37 @@ check-dsd: all
 # The P12/P13 test binaries report SKIP only for unavailable executable tiers.
 # A test failure on an executable tier is never treated as a skip.
 	@if ( test "$(DSD_PHASE)" = "P13" || ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ) ); then \
-	  tiers=$$($(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers) || exit $$?; \
+	  tiers=$$($(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers); \
 	  channels="scalar"; \
 	  case " $$tiers " in *" avx2 "*) channels="$$channels avx2";; esac; \
 	  case " $$tiers " in *" avx512 "*) channels="$$channels avx512";; esac; \
-	  $(MAKE) -C test dsd_test_p12_bounds$(EXEEXT) dsd_test_p13$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_p12_bounds$(EXEEXT) && \
-	  $(abs_builddir)/test/dsd_test_p13$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p11_integration.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p12_bounds$(EXEEXT) dsd_test_p13$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_p12_bounds$(EXEEXT); \
+	  $(DSD_STEP) $(abs_builddir)/test/dsd_test_p13$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p11_integration.py \
 	    --phase P13 --tiers $$tiers \
 	    --sox $(abs_builddir)/src/sox \
 	    --candidate $(abs_builddir)/test/sox_p10_candidate \
-	    --results $(DSD_RESULTS)/forced-cli && \
-	  python3 $(srcdir)/tests/dsd/test_p12_channels.py \
+	    --results $(DSD_RESULTS)/forced-cli; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p12_channels.py \
 	    --phase P13 --tiers $$channels \
 	    --sox $(abs_builddir)/src/sox \
 	    --candidate $(abs_builddir)/test/sox_p10_candidate \
-	    --results $(DSD_RESULTS)/channels && \
-	  python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
+	    --results $(DSD_RESULTS)/channels; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p11_numeric.py \
 	    --phase P13 --tiers $$tiers \
 	    --unit $(abs_builddir)/test/dsd_test_p11$(EXEEXT) \
-	    --results $(DSD_RESULTS)/cross-isa && \
+	    --results $(DSD_RESULTS)/cross-isa; \
 	  if grep -q '^#define HAVE_DSD_AVX512 1' $(abs_builddir)/src/soxconfig.h; then \
-	    python3 $(srcdir)/tests/dsd/check_p13_isa.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/check_p13_isa.py \
 	      --build-root $(abs_builddir) --results $(DSD_RESULTS)/isa; \
 	  elif grep -q '^#define HAVE_DSD_AVX2 1' $(abs_builddir)/src/soxconfig.h; then \
 	    echo 'SKIP P13 AVX-512F object ISA audit: compiler did not build tier'; \
-	    python3 $(srcdir)/tests/dsd/check_p12_isa.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/check_p12_isa.py \
 	      --build-root $(abs_builddir) --results $(DSD_RESULTS)/isa; \
 	  elif grep -q '^#define HAVE_DSD_AVX1 1' $(abs_builddir)/src/soxconfig.h; then \
 	    echo 'SKIP P13 AVX2/AVX-512F object ISA audits: compiler did not build tiers'; \
-	    python3 $(srcdir)/tests/dsd/check_p11_isa.py \
+	    $(DSD_STEP) python3 $(srcdir)/tests/dsd/check_p11_isa.py \
 	      --build-root $(abs_builddir) --results $(DSD_RESULTS)/isa; \
 	  else \
 	    echo 'SKIP P13 x86 SIMD object ISA audit: compiler did not build tiers'; \
@@ -520,12 +523,12 @@ check-dsd: all
 
 # P14's independent native-bit, final-report, and digital-filter tests.
 	@if ( test "$(DSD_PHASE)" = "P14" || ( test "$(DSD_PHASE)" = "P15" || ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ) ) ); then \
-	  $(MAKE) -C test dsd_test_p14$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p14.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p14$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p14.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --unit $(abs_builddir)/test/dsd_test_p14$(EXEEXT) \
-	    --results $(DSD_RESULTS)/report && \
-	  python3 $(srcdir)/tests/dsd/test_p14_numeric.py \
+	    --results $(DSD_RESULTS)/report; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p14_numeric.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --unit $(abs_builddir)/test/dsd_test_p14$(EXEEXT) \
 	    --results $(DSD_RESULTS)/numeric-p14; \
@@ -534,7 +537,7 @@ check-dsd: all
 # P15 is not a pass-through phase. Inherit all P00-P14 executable gates and
 # add the release/default/alias compatibility smoke suite.
 	@if test "$(DSD_PHASE)" = "P15"; then \
-	  python3 $(srcdir)/tests/dsd/test_p15.py \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p15.py \
 	    --sox $(abs_builddir)/src/sox \
 	    --results $(DSD_RESULTS)/release; \
 	fi
@@ -543,11 +546,11 @@ check-dsd: all
 # P16: real native packed input gate. P15 is operator-authorized and stays
 # source-bound; P16 may inherit P00-P14 tests but cannot rewrite its receipts.
 	@if ( test "$(DSD_PHASE)" = "P16" || test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18" ); then \
-	  tiers=$$($(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers) || exit $$?; \
+	  tiers=$$($(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers); \
 	  p16_tiers=scalar; \
 	  case " $$tiers " in *" avx2 "*) p16_tiers="scalar avx2";; esac; \
-	  $(MAKE) -C test dsd_test_p16$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/test_p16.py \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p16$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p16.py \
 	    --tiers $$p16_tiers \
 	    --sox $(abs_builddir)/src/sox \
 	    --unit $(abs_builddir)/test/dsd_test_p16$(EXEEXT) \
@@ -558,16 +561,17 @@ check-dsd: all
 # P17: experimental high-rate DSP only. The P16 gate above remains inherited;
 # this tests strict descriptor/SDM qualification and finite packed parity.
 	@if test "$(DSD_PHASE)" = "P17" || test "$(DSD_PHASE)" = "P18"; then \
-	  tiers=$$($(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers) || exit $$?; \
-	  $(MAKE) -C test dsd_test_p17$(EXEEXT) && \
-	  python3 $(srcdir)/tests/dsd/generate_p17_profiles.py --check && \
-	  python3 $(srcdir)/tests/dsd/test_p17_numeric.py \
+	  tiers=$$($(DSD_STEP) $(abs_builddir)/test/dsd_test_host_isa$(EXEEXT) --tiers); \
+	  $(DSD_STEP) $(MAKE) -C test dsd_test_p17$(EXEEXT); \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/generate_p17_profiles.py --check; \
+	  $(DSD_STEP) python3 $(srcdir)/tests/dsd/test_p17_numeric.py \
 	    --host-tiers $$tiers \
 	    --unit $(abs_builddir)/test/dsd_test_p17$(EXEEXT) \
 	    --results $(DSD_RESULTS)/numeric-p17; \
 	fi
+	$(DSD_STEP_SUMMARY)
 
-
+EXTRA_DIST += tests/dsd/check_dsd_step.py tests/dsd/test_check_dsd_all.py
 EXTRA_DIST += \
   docs/dsd/BASELINE.md docs/dsd/DSD_DESIGN.md docs/dsd/DSD_HANDOFF.md \
   docs/dsd/IMPLEMENTATION_PLAN.md docs/dsd/README.md docs/dsd/evidence/README.md \
