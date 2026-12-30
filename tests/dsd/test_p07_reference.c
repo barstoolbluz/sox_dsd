@@ -2,6 +2,7 @@
  * Carries no application graph/clipping or reference-model implementations. */
 #include "rate_internal.h"
 #include "dsd.h"
+#include "dsd_decode.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,8 @@ static int export_dsd(uint32_t native,uint32_t output,int profile,size_t length)
   opts.profile=(sox_dsd_decode_profile_t)profile;
   opts.channels=1;
   if (sox_dsd_decoder_create(&opts,&ctx)!=SOX_DSD_OK) return 3;
+  /* The independent finite composite oracle assumes numeric-zero edges. */
+  if (lsx_dsd_decoder_reference_boundary(ctx)!=SOX_DSD_OK) return 3;
   input=malloc((length+1)*sizeof(*input));
   if (!input) return 4;
   for (size_t i=0;i<length;i++)

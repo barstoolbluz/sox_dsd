@@ -55,7 +55,7 @@ static void check_bank(const double *h, unsigned n, int half)
 }
 
 static double *exercise(const struct profile *p, unsigned channels, size_t n,
-                       int pattern, int uneven, size_t *n_output)
+                       int pattern, int uneven, int reference, size_t *n_output)
 {
   lsx_dsd_reconstruction *ctx = NULL;
   lsx_dsd_reconstruction_info meta;
@@ -65,6 +65,9 @@ static double *exercise(const struct profile *p, unsigned channels, size_t n,
   unsigned D, j;
   CHECK(lsx_dsd_reconstruction_create(p->rate,p->profile,channels,&ctx)==SOX_DSD_OK);
   CHECK(ctx!=NULL);
+  /* The numerical exporter models finite numeric-zero boundaries. Keep
+   * the ordinary unit path on production continued boundaries. */
+  if (reference) CHECK(lsx_dsd_reconstruction_reference_boundary(ctx)==SOX_DSD_OK);
   CHECK(lsx_dsd_reconstruction_info_get(ctx,&meta)==SOX_DSD_OK);
   D=meta.factor;
   CHECK(meta.stages == ((D==64)?6u:5u));
@@ -184,21 +187,21 @@ static void unit(void)
       unsigned channels=channel_counts[c];
       for (size_t n=0;n<=33;n++) {
         size_t a,b;
-        double *ordinary=exercise(&profiles[p],channels,n,0,0,&a);
-        double *irregular=exercise(&profiles[p],channels,n,0,1,&b);
+        double *ordinary=exercise(&profiles[p],channels,n,0,0,0,&a);
+        double *irregular=exercise(&profiles[p],channels,n,0,1,0,&b);
         CHECK(a==b && memcmp(ordinary,irregular,a*channels*sizeof(double))==0);
         free(ordinary);free(irregular);
       }
       for (size_t n=79;n<=79+2;n++) {
         size_t a,b;
-        double *ordinary=exercise(&profiles[p],channels,n,0,0,&a);
-        double *irregular=exercise(&profiles[p],channels,n,0,1,&b);
+        double *ordinary=exercise(&profiles[p],channels,n,0,0,0,&a);
+        double *irregular=exercise(&profiles[p],channels,n,0,1,0,&b);
         CHECK(a==b && memcmp(ordinary,irregular,a*channels*sizeof(double))==0);
         free(ordinary);free(irregular);
       }
       {size_t a,b; /* Multiple ring wraps and final stage latency. */
-       double *ordinary=exercise(&profiles[p],channels,5099,0,0,&a);
-       double *irregular=exercise(&profiles[p],channels,5099,0,1,&b);
+       double *ordinary=exercise(&profiles[p],channels,5099,0,0,0,&a);
+       double *irregular=exercise(&profiles[p],channels,5099,0,1,0,&b);
        CHECK(a==b && memcmp(ordinary,irregular,a*channels*sizeof(double))==0);
        free(ordinary);free(irregular);
       }
@@ -216,7 +219,7 @@ static void vectors(void)
         for (int pattern=0;pattern<4;pattern++) {
           size_t output;
           unsigned channels=channel_counts[c];
-          double *values=exercise(&profiles[p],channels,lengths[k],pattern,1,&output);
+          double *values=exercise(&profiles[p],channels,lengths[k],pattern,1,1,&output);
           printf("{\"profile\":\"%s\",\"channels\":%u,\"length\":%zu,\"pattern\":%d,\"values\":[",
                  profiles[p].name,channels,lengths[k],pattern);
           for (size_t i=0;i<output*channels;i++)
