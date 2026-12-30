@@ -680,53 +680,41 @@ static int flow_centercut(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sam
   size_t samples_read = 0;    /* What shall we set *isamp to? */
   int i;
 
-  /* While there's stuff to send to the output or to take from the input */
-
-  while ((mOutputCount > 0 && samples_written < *osamp) ||
-         (*isamp > 0 && mInputSamplesNeeded > 0)) {
-
-    /* If there's stuff to output, output it */
-    if (mOutputCount > 0 && samples_written < *osamp) {
+  /* Consume input only after all pending output from the previous
+   * transform is published. Capacities remain immutable: the previous
+   * loop decremented *osamp by 3 regardless of frames written and could
+   * consume new input without advancing the input window. */
+  while (1) {
+    if (mOutputCount > 0) {
       int frames_to_output = min((int)((*osamp - samples_written) / 3),
                                  mOutputCount);
       SOX_SAMPLE_LOCALS;
-
-      for (i=0; i<frames_to_output; i++) {
-        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputLeft[mOutputPos + i],
-                                            effp->clips);
-        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputRight[mOutputPos + i],
-                                            effp->clips);
-        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputCenter[mOutputPos + i],
-                                            effp->clips);
+      if (!frames_to_output) break;
+      for (i=0; i<frames_to_output; ++i) {
+        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputLeft[mOutputPos+i],effp->clips);
+        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputRight[mOutputPos+i],effp->clips);
+        *obuf++ = SOX_FLOAT_64BIT_TO_SAMPLE(mOutputCenter[mOutputPos+i],effp->clips);
       }
-      *osamp -= 3;
       samples_written += frames_to_output * 3;
       mOutputPos += frames_to_output;
       mOutputCount -= frames_to_output;
+      if (mOutputCount) break;
     }
-
-    /* If there's stuff to input, feed it to CenterCut */
-    if (*isamp > 0 && mInputSamplesNeeded > 0) {
-      int frames_to_input = min((int)(*isamp / 2), mInputSamplesNeeded);
-
-      for (i=0; i < frames_to_input; i++) {
-        mInput[((mInputPos + i) % kWindowSize) * 2 + 0] =
-          SOX_SAMPLE_TO_FLOAT_64BIT(*ibuf, effp->clips);
-        ibuf++;
-        mInput[((mInputPos + i) % kWindowSize) * 2 + 1] =
-          SOX_SAMPLE_TO_FLOAT_64BIT(*ibuf, effp->clips);
-        ibuf++;
+    if (*isamp - samples_read < 2 || mInputSamplesNeeded <= 0) break;
+    {
+      int frames_to_input = min((int)((*isamp - samples_read)/2),mInputSamplesNeeded);
+      for (i=0;i<frames_to_input;++i) {
+        mInput[((mInputPos+i)%kWindowSize)*2] =
+          SOX_SAMPLE_TO_FLOAT_64BIT(*ibuf,effp->clips);
+        ++ibuf;
+        mInput[((mInputPos+i)%kWindowSize)*2+1] =
+          SOX_SAMPLE_TO_FLOAT_64BIT(*ibuf,effp->clips);
+        ++ibuf;
       }
-      *isamp -= frames_to_input * 2;
       samples_read += frames_to_input * 2;
-
-      /* Only Run if the output buffer has been exhausted */
-      if (mOutputCount == 0) {
-        if (CenterCut_ProcessSamples(effp, frames_to_input)) {
-          /* It returned a block of data */
-          mOutputPos = 0;
-          mOutputCount = kOverlapSize;
-        }
+      if (CenterCut_ProcessSamples(effp,frames_to_input)) {
+        mOutputPos=0;
+        mOutputCount=kOverlapSize;
       }
     }
   }
@@ -796,6 +784,18 @@ static int stop_centercut(sox_effect_t * effp)
   CenterCut_Quit(effp);
 
   return SOX_SUCCESS;
+}
+
+/* Each output block sums four window transforms. The window advances
+ * by W/4 and only three overlap blocks survive to the next transform.
+ * After leading-block discard, their union lies within two full windows
+ * of the aligned output sample (both directions). No recursive state. */
+int lsx_centercut_lane_reach(sox_effect_t const *e,double *reach)
+{
+  priv_t const *p=e->priv;
+  if(strcmp(e->handler.name,"centercut"))return 0;
+  *reach=2.*kWindowSize;
+  return 1;
 }
 
 const sox_effect_handler_t *lsx_centercut_effect_fn(void)

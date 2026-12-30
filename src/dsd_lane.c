@@ -41,6 +41,8 @@
 #include <math.h>
 #include <string.h>
 
+int lsx_centercut_lane_reach(sox_effect_t const *,double *);
+
 typedef enum {LANE_SOURCE, LANE_SINK, LANE_ENCODER, LANE_PASS, LANE_NATIVE,
     LANE_DOUBLE, LANE_SHADOW, LANE_UNPAIRED} lane_class;
 static char const * const lane_class_name[] =
@@ -101,7 +103,7 @@ static lane_class classify(sox_effect_t const *effp, int first)
    * length (compand's envelope, reverb's stereo filter bank). */
   /* delay: its arguments are per channel, indexed by flow. */
   static char const * const mixing[] = {
-    "remix", "channels", "swap", "oops", "earwax", "compand", "reverb", "delay", "tremolo", NULL};
+    "remix", "channels", "swap", "oops", "earwax", "compand", "reverb", "delay", "tremolo", "centercut", NULL};
   /* Analysis only: output words are the input words. */
   static char const * const pass[] = {
     "stat", "stats", "noiseprof", "dsdstat", "spectrogram", NULL};
@@ -456,6 +458,7 @@ static lane_splice derive_splice(sox_effect_t const *e, double *ahead, double *b
   double s;
   int flanger=lsx_flanger_lane_reach(e,behind);
   if(flanger) {*ahead=0.;return flanger==1?SPLICE_REACH:SPLICE_SETTLE;}
+  if (lsx_centercut_lane_reach(e,&s)) {*ahead=*behind=s;return SPLICE_REACH;}
   if (lsx_compand_settle(e, ahead, behind)) return SPLICE_SETTLE;
   if (lsx_biquad_settle(e, &s) || lsx_phaser_settle(e, &s) || lsx_reverb_settle(e, &s)) {
     *ahead = 0.; *behind = s; return SPLICE_SETTLE;
