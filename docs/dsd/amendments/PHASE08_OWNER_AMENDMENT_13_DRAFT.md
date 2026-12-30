@@ -4,7 +4,7 @@ Base: fa8a07ac6b5cb476c98cbbf024e347ea45be3a02.
 
 The ledger records changes to pinned paths only. No guard or sealed reference edits are committed.
 
-Ledger SHA-256: `cfcd091b692f274053d79af9bd52d63f4f7474790ed3813349dbd0b54d44cbf8`
+Ledger SHA-256: `0375c95d208ff83e9d351b32e304c19d5a4498532bce6b5a90354f02b557d293`
 
 | Path | Final SHA-256 |
 |---|---|
@@ -13,6 +13,6 @@ Ledger SHA-256: `cfcd091b692f274053d79af9bd52d63f4f7474790ed3813349dbd0b54d44cbf
 | `src/dsd.h` | `93a05ef8d268477a8167b9d22dd5dd9bb246c915a0c83ec32c49c50789ff733b` |
 | `src/dsd_f64.c` | `b119748e74a9b4b8fb4c703ce00b3e1a7ce23e7396c4a6b515f62c85a8ba84eb` |
 | `src/pcmdsd.c` | `eb863a917784ad12cb867778034d3bb91519ea7eb7a81d9c8227f4df5d5cb0ac` |
-| `src/sox_ng.c` | `93a27558f5c211c1d9e534219c1610b6198db17af5443ac8ad026b8defa74ad3` |
+| `src/sox_ng.c` | `7a415c2a0dc5fadeda4c61d910f8714ac35b96edac5ad8e87f61ddca1f5e30ea` |
 
 Owner approval required before updating any qualification pin.
