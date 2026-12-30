@@ -26,9 +26,176 @@
 #include "dsd_layout_i.h"
 #include "dsd_packed.h"
 
+/* The DST arithmetic decoder below follows the common same-segmentation
+ * profile of ISO/IEC 14496-3 Part 3 Subpart 10, with the mapping, coefficient
+ * predictor and interval algorithm adapted from FFmpeg n7.1 dstdec.c,
+ * Copyright (c) 2014 Peter Ross <pross@xvid.org>, LGPL-2.1-or-later.
+ * Unlike FFmpeg, the output is the original interleaved one-bit data, not
+ * PCM. Unsupported segmentation is refused; no guessed decoded words.
+ */
+#define DST_CHANNELS 6
+#define DST_ELEMENTS (2*DST_CHANNELS)
+struct dst_table {
+  unsigned elements, length[DST_ELEMENTS];
+  int coeff[DST_ELEMENTS][128];
+};
+struct dst_state {
+  struct dst_table filter, prob;
+  int16_t lookup[DST_ELEMENTS][16][256];
+  uint8_t history[DST_CHANNELS][16];
+  uint8_t *frame, *packet;
+  size_t bytes, pos;
+  uint64_t remaining, initial_remaining;
+  uint32_t count, initial_count;
+};
+struct dst_bits {
+  const uint8_t *data;
+  size_t bits, pos;
+  int bad;
+};
+static unsigned dst_get(struct dst_bits *b, unsigned n)
+{
+  unsigned v=0;
+  if (n>b->bits-b->pos) {b->bad=1;return 0;}
+  while(n--) {
+    v=(v<<1)|((b->data[b->pos/8]>>(7-b->pos%8))&1);
+    ++b->pos;
+  }
+  return v;
+}
+static unsigned dst_log2(unsigned n)
+{
+  unsigned k=0;
+  while(n>1) {n>>=1;++k;}
+  return k;
+}
+static int dst_map(struct dst_bits *b,struct dst_table *t,
+    unsigned *map,unsigned channels)
+{
+  unsigned ch;
+  t->elements=1;map[0]=0;
+  if(dst_get(b,1)) {
+    for(ch=1;ch<channels;++ch)map[ch]=0;
+  } else for(ch=1;ch<channels;++ch) {
+    map[ch]=dst_get(b,dst_log2(t->elements)+1);
+    if(map[ch]>t->elements)return -1;
+    if(map[ch]==t->elements && ++t->elements>=DST_ELEMENTS)return -1;
+  }
+  return b->bad?-1:0;
+}
+static int dst_coeff(struct dst_bits *b,unsigned bits,int signed_c,int offset)
+{
+  unsigned v=dst_get(b,bits);
+  return (signed_c && (v&(1u<<(bits-1)))?(int)v-(1<<bits):(int)v)+offset;
+}
+static int dst_table_read(struct dst_bits *b,struct dst_table *t,int filter)
+{
+  static const int pred[2][3][3]={
+    {{-8,0,0},{-16,8,0},{-24,24,-8}},
+    {{-8,0,0},{-16,8,0},{-9,-5,6}}
+  };
+  unsigned i,j,k,method,lsb;
+  const unsigned bits=filter?9:7;
+  const int offset=filter?0:1;
+  for(i=0;i<t->elements;++i) {
+    t->length[i]=dst_get(b,filter?7:6)+1;
+    if(!dst_get(b,1)) {
+      for(j=0;j<t->length[i];++j)t->coeff[i][j]=dst_coeff(b,bits,filter,offset);
+    } else {
+      method=dst_get(b,2);
+      if(method>=3 || method>=t->length[i])return -1;
+      for(j=0;j<=method;++j)t->coeff[i][j]=dst_coeff(b,bits,filter,offset);
+      lsb=dst_get(b,3);
+      for(;j<t->length[i];++j) {
+        int64_t x=0,c;unsigned unary=0;
+        for(k=0;k<=method;++k)x+=(int64_t)pred[filter][method][k]*t->coeff[i][j-k-1];
+        while(!dst_get(b,1)) {
+          if(b->bad || ++unary>65536)return -1;
+        }
+        c=(int64_t)unary*(1u<<lsb)+dst_get(b,lsb);
+        if(c && dst_get(b,1))c=-c;
+        c+=x>=0?-(x+4)/8:(-x+3)/8;
+        if(c<(filter?-256:1) || c>(filter?255:128))return -1;
+        t->coeff[i][j]=(int)c;
+      }
+    }
+    if(b->bad)return -1;
+  }
+  return 0;
+}
+static int dst_symbol(struct dst_bits *b,unsigned *a,unsigned *c,unsigned p)
+{
+  unsigned q=((*a>>8)|((*a>>7)&1))*p,aq=*a-q;
+  int v=*c<aq;
+  if(v)*a=aq;
+  else {*a=q;*c-=aq;}
+  if(!*a || *c>=*a) {b->bad=1;return 0;}
+  if(*a<2048) {
+    unsigned n=11-dst_log2(*a);
+    *a<<=n; *c=(*c<<n)|dst_get(b,n);
+  }
+  return v;
+}
+static int dst_decode(struct dst_state *d,size_t size,unsigned channels)
+{
+  struct dst_bits b={d->packet,size*8,0,0};
+  unsigned i,j,k,l,ch,a,c,v,half[DST_CHANNELS],fm[DST_CHANNELS],pm[DST_CHANNELS];
+  unsigned same,first_prob=1, rev=0,frames=(unsigned)(d->bytes/channels*8);
+  if(!size)return -1;
+  if(!dst_get(&b,1)) {
+    (void)dst_get(&b,1); /* reserved DST X bit */
+    if(dst_get(&b,6) || size!=d->bytes+1)return -1;
+    memcpy(d->frame,d->packet+1,d->bytes);
+    return 0;
+  }
+  if(!dst_get(&b,1) || !dst_get(&b,1) || !dst_get(&b,1))return -2;
+  same=dst_get(&b,1);
+  if(dst_map(&b,&d->filter,fm,channels))return -1;
+  if(same) {d->prob.elements=d->filter.elements;memcpy(pm,fm,channels*sizeof(*fm));}
+  else if(dst_map(&b,&d->prob,pm,channels))return -1;
+  for(ch=0;ch<channels;++ch)half[ch]=dst_get(&b,1);
+  if(dst_table_read(&b,&d->filter,1) || dst_table_read(&b,&d->prob,0) ||
+     dst_get(&b,1))return -1;
+  a=4095;c=dst_get(&b,12);
+  if(b.bad || c>=a)return -1;
+  for(i=0;i<d->filter.elements;++i)for(j=0;j<16;++j)for(k=0;k<256;++k) {
+    int sum=0;
+    for(l=0;l<8 && j*8+l<d->filter.length[i];++l)
+      sum+=((k>>l)&1?1:-1)*d->filter.coeff[i][j*8+l];
+    d->lookup[i][j][k]=(int16_t)sum;
+  }
+  memset(d->history,0xaa,sizeof(d->history));memset(d->frame,0,d->bytes);
+  v=(unsigned)d->filter.coeff[0][0]&127;
+  for(i=0;i<7;++i)rev=(rev<<1)|((v>>i)&1);
+  first_prob+=rev;
+  (void)dst_symbol(&b,&a,&c,first_prob);
+  for(i=0;i<frames;++i)for(ch=0;ch<channels;++ch) {
+    unsigned p=128,idx;
+    int sum=0,predict;
+    uint8_t *history=d->history[ch];
+    for(j=0;j<16;++j)sum+=d->lookup[fm[ch]][j][history[j]];
+    /* Explicit two's-complement 16-bit prediction, no signed overflow. */
+    predict=(int)((unsigned)sum&65535);
+    if(predict>=32768)predict-=65536;
+    if(!half[ch] || i>=d->filter.length[fm[ch]]) {
+      idx=(unsigned)abs(predict)>>3;
+      if(idx>=d->prob.length[pm[ch]])idx=d->prob.length[pm[ch]]-1;
+      p=(unsigned)d->prob.coeff[pm[ch]][idx];
+    }
+    v=(unsigned)((predict<0)^dst_symbol(&b,&a,&c,p));
+    if(b.bad)return -1;
+    d->frame[(size_t)(i/8)*channels+ch]|=(uint8_t)(v<<(7-i%8));
+    for(j=16;j-->1;)history[j]=(uint8_t)((history[j]<<1)|(history[j-1]>>7));
+    history[0]=(uint8_t)((history[0]<<1)|v);
+  }
+  return 0;
+}
+
 struct dsdiff {
 	lsx_dsd_layout_state_t metadata;
 	uint64_t data_size;
+	sox_bool compression_dst;
+	struct dst_state *dst;
 	uint8_t *buf;
 	uint32_t bit_pos;
 	sox_bool cluster_valid;
@@ -73,6 +240,55 @@ static int dff_skip(sox_format_t *ft, uint64_t bytes)
 		bytes -= count;
 	}
 	return SOX_SUCCESS;
+}
+
+static void dst_free(struct dst_state *d)
+{
+  if(d) {lsx_dsd_free(d->frame);lsx_dsd_free(d->packet);lsx_dsd_free(d);}
+}
+static int dst_next(sox_format_t *ft,struct dst_state *d)
+{
+  while(d->remaining) {
+    uint32_t id;uint64_t size,span;
+    if(d->remaining<12 || lsx_readdw(ft,&id) || lsx_readqw(ft,&size) ||
+       dff_span(size,&span) || span>d->remaining)break;
+    d->remaining-=span;
+    if(id==ID('D','S','T','F')) {
+      int rc;
+      if(!d->count || !size || size>d->bytes+1 ||
+         lsx_read_b_buf(ft,d->packet,(size_t)size)!=(size_t)size ||
+         dff_skip(ft,size&1))break;
+      rc=dst_decode(d,(size_t)size,ft->signal.channels);
+      if(rc) {
+        lsx_fail_errno(ft,SOX_EFMT,rc==-2?"unsupported DST segmentation":"invalid DST frame");
+        return -1;
+      }
+      --d->count;d->pos=0;
+      return 0;
+    }
+    /* DSTC is optional frame CRC metadata; other bounded children skip. */
+    if(dff_skip(ft,size+(size&1)))break;
+  }
+  lsx_fail_errno(ft,SOX_EHDR,"truncated or invalid DST frame stream");
+  return -1;
+}
+static size_t dff_bytes(sox_format_t *ft,void *buffer,size_t count)
+{
+  struct dsdiff *dff=ft->priv;
+  struct dst_state *d=dff->dst;
+  size_t done=0;
+  uint8_t *out=buffer;
+  if(!d)return lsx_read_b_buf(ft,buffer,count);
+  while(done<count) {
+    size_t n;
+    if(d->pos==d->bytes) {
+      if(!d->count || dst_next(ft,d))break;
+    }
+    n=min(count-done,d->bytes-d->pos);
+    memcpy(out+done,d->frame+d->pos,n);
+    done+=n;d->pos+=n;
+  }
+  return done;
 }
 
 /* Parse exactly the PROP/SND payload. Never interpret children as FRM8
@@ -148,8 +364,9 @@ static int dff_read_prop(sox_format_t *ft, uint64_t bytes,
 			break;
 		case ID('C', 'M', 'P', 'R'):
 			if (seen_cmpr || size < 5 || lsx_readdw(ft, &type) ||
-			    type != ID('D', 'S', 'D', ' '))
+			    (type != ID('D', 'S', 'D', ' ') && type != ID('D','S','T',' ')))
 				return SOX_EHDR;
+			dff->compression_dst = type == ID('D','S','T',' ');
 			{
 				uint8_t name_len;
 				if (lsx_readb(ft, &name_len) || name_len > size - 5)
@@ -209,7 +426,7 @@ static int dff_startread(sox_format_t *ft)
 			consumed = chunk_size;
 			break;
 		case ID('D', 'S', 'D', ' '):
-			if (!seen_version || !seen_prop || !channels ||
+			if (dff->compression_dst || !seen_version || !seen_prop || !channels ||
 			    chunk_size % channels || chunk_size > UINT64_MAX / 8)
 				goto invalid;
 			{
@@ -248,6 +465,44 @@ static int dff_startread(sox_format_t *ft)
 			ft->encoding.encoding = SOX_ENCODING_DSD;
 			ft->encoding.bits_per_sample = 1;
 			return SOX_SUCCESS;
+    case ID('D','S','T',' '):
+      {
+        uint32_t frame_id,frame_count;
+        uint64_t frame_size_field,physical=lsx_filelength(ft);
+        uint16_t frame_rate;
+        uint64_t bytes;
+        off_t start=lsx_tell(ft);
+        struct dst_state *d;
+        if(!seen_version || !seen_prop || !dff->compression_dst ||
+           !channels || channels>DST_CHANNELS || chunk_size<18 ||
+           (rate!=2822400 && rate!=5644800 && rate!=11289600) ||
+           start<0 || (physical && ((uint64_t)start>physical ||
+              chunk_size>physical-(uint64_t)start)) ||
+           lsx_readdw(ft,&frame_id) || frame_id!=ID('F','R','T','E') ||
+           lsx_readqw(ft,&frame_size_field) || frame_size_field!=6 ||
+           lsx_readdw(ft,&frame_count) || !frame_count ||
+           lsx_readw(ft,&frame_rate) || frame_rate!=75)goto invalid;
+        bytes=(uint64_t)rate/(75*8)*channels;
+        if(!bytes || frame_count>UINT64_MAX/8/bytes)goto invalid;
+        d=lsx_dsd_calloc(1,sizeof(*d));
+        if(!d)return SOX_ENOMEM;
+        d->bytes=(size_t)bytes;
+        d->frame=lsx_dsd_malloc(d->bytes);
+        d->packet=lsx_dsd_malloc(d->bytes+1);
+        dff->buf=lsx_dsd_malloc(channels);
+        if(!d->frame || !d->packet || !dff->buf) {
+          dst_free(d);lsx_dsd_free(dff->buf);dff->buf=NULL;return SOX_ENOMEM;
+        }
+        d->pos=d->bytes;d->count=d->initial_count=frame_count;
+        d->remaining=d->initial_remaining=chunk_size-18;
+        dff->dst=d;dff->data_size=bytes*frame_count;
+        ft->data_start=lsx_tell(ft);ft->signal.rate=rate;
+        ft->signal.channels=channels;ft->signal.precision=1;
+        ft->signal.length=dff->data_size*8;
+        ft->encoding.encoding=SOX_ENCODING_DSD;ft->encoding.bits_per_sample=1;
+        return SOX_SUCCESS;
+      }
+
 		default:
 			/* Unknown top-level chunks are legal if their span fits. */
 			break;
@@ -282,7 +537,7 @@ static unsigned LSX_DFF_READ_ALIGN dff_read_fragment(sox_format_t *ft, sox_sampl
     unsigned i, j, bits = min(frames, 8 - dff->bit_pos);
 
     if (!dff->cluster_valid) {
-        if (lsx_read_b_buf(ft, dff->buf, nc) != nc)
+        if (dff_bytes(ft, dff->buf, nc) != nc)
             return 0;
         dff->cluster_valid = sox_true;
     }
@@ -345,7 +600,7 @@ static size_t LSX_DFF_READ_ALIGN dff_read(sox_format_t *ft, sox_sample_t *buf, s
      * The expansion order is the same as P01's eight-frame reader. */
     while (frames >= 8) {
         unsigned i, j;
-        if (lsx_read_b_buf(ft, dff->buf, nc) != nc)
+        if (dff_bytes(ft, dff->buf, nc) != nc)
             return done * nc;
         for (i = 0; i < nc; ++i) {
             unsigned d = dff->buf[i];
@@ -381,7 +636,7 @@ sox_dsd_status_t lsx_dff_read_packed(sox_format_t *ft, size_t requested,
   if (dff->cluster_valid || dff->bit_pos || requested < 8) {
     unsigned first = dff->bit_pos;
     if (!dff->cluster_valid) {
-      if (lsx_read_b_buf(ft, dff->buf, nc) != nc) {
+      if (dff_bytes(ft, dff->buf, nc) != nc) {
         ft->sox_errno = SOX_EOF;
         return SOX_DSD_IO_ERROR;
       }
@@ -408,7 +663,7 @@ sox_dsd_status_t lsx_dff_read_packed(sox_format_t *ft, size_t requested,
       dff->packed_buf = lsx_dsd_malloc(LSX_DFF_PACKED_CLUSTERS * (size_t)nc);
       if (!dff->packed_buf) return SOX_DSD_NUMERIC_ERROR;
     }
-    if (lsx_read_b_buf(ft, dff->packed_buf, bytes) != bytes) {
+    if (dff_bytes(ft, dff->packed_buf, bytes) != bytes) {
       ft->sox_errno = SOX_EOF;
       return SOX_DSD_IO_ERROR;
     }
@@ -443,6 +698,21 @@ static int dff_seek(sox_format_t * ft, sox_uint64_t offset)
   if (data_offset > dff->data_size ||
       data_offset > UINT64_MAX - (uint64_t)ft->data_start)
     return SOX_EOF;
+  if(dff->dst) {
+    struct dst_state *d=dff->dst;
+    uint64_t block=data_offset/d->bytes;
+    if(lsx_seeki(ft,ft->data_start,SEEK_SET)!=SOX_SUCCESS)return SOX_EOF;
+    d->remaining=d->initial_remaining;d->count=d->initial_count;d->pos=d->bytes;
+    while(block--)if(dst_next(ft,d))return SOX_EOF;
+    d->pos=d->bytes;
+    if(data_offset%d->bytes) {
+      if(dst_next(ft,d))return SOX_EOF;
+      d->pos=(size_t)(data_offset%d->bytes);
+    }
+    dff->bit_pos=frame%8;dff->cluster_valid=sox_false;
+    dff->access_mode=0;ft->sox_errno=SOX_SUCCESS;
+    return SOX_SUCCESS;
+  }
   physical = (uint64_t)ft->data_start + data_offset;
   target = (off_t)physical;
   if (target < 0 || (uint64_t)target != physical ||
@@ -462,6 +732,7 @@ static int dff_stopread(sox_format_t *ft)
 
 	lsx_dsd_free(dff->buf);
 	lsx_dsd_free(dff->packed_buf);
+	dst_free(dff->dst);
 
 	return SOX_SUCCESS;
 }
