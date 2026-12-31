@@ -888,7 +888,7 @@ int lsx_dsd_reconstruction_ahead_shape(const lsx_dsd_reconstruction *ctx,
   return *factor == (size_t)1 << ctx->plan.stages && *before + 64 <= ctx->hist_bits;
 }
 
-/* Outputs of n decisions, MSB-first bytes, that start a multiple of the
+/* Outputs of n decisions, LSB-first bytes, that start a multiple of the
  * factor after the stream's start; before + 8 bytes come before them. Reads
  * only constant members, so any number of threads may run this. */
 void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *ctx,
@@ -908,14 +908,9 @@ void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *ctx,
     memset(hist[j], 0, SPAN_HISTORY * sizeof(double));
   }
   for (; left; left -= m, bytes += m / 8) {
-    size_t i;
     m = left < span ? left : span;
     if (before && m > before) m = before;
-    for (i = 0; i <= m / 64; ++i) {
-      uint64_t v;
-      memcpy(&v, bytes + 8 * i, 8);
-      words[i] = lsx_dsd_reverse_bytes(v);
-    }
+    memcpy(words, bytes, m / 8 + 8); /* little-endian host, as the tiers are */
     lsx_dsd_cascade_run(&plan, hist, words + 1, m, before ? drop : out, scratch + SPAN_EXTRA);
     if (before) before -= m;
     else out += m / D;

@@ -74,7 +74,7 @@ typedef struct {
 } decode_lane;
 typedef struct {
   struct lsx_dsd_f64_decode_team *owner;
-  uint8_t *in;                        /* planar, MSB first; pad bytes before each channel */
+  uint8_t *in;                        /* planar, LSB first; pad bytes before each channel */
   double *mid,*out,*ref;              /* planar per channel */
   size_t n,at;                        /* decisions; those taken by the decoders */
   size_t ahead;                       /* decisions that the front job covers */
@@ -161,7 +161,7 @@ static void back_task(void *opaque,unsigned c)
     b.data=r->in+c*t->stride+t->pad;b.bytes=t->native/8;
     b.frames=r->n;b.channels=1;
     b.channel_stride=t->native/8;b.byte_stride=1;
-    b.bit_order=SOX_DSD_PACKED_MSB;b.last_valid_bits=(unsigned)((b.frames-1)%8+1);
+    b.bit_order=SOX_DSD_PACKED_LSB;b.last_valid_bits=(unsigned)((b.frames-1)%8+1);
     used=offered;made=t->capacity;
     if (r->ahead) lsx_dsd_decoder_ahead(l->api,r->mid+c*t->native/t->factor,
         r->begin,r->ahead);
@@ -308,7 +308,7 @@ static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
       const int msb=packed->bit_order==SOX_DSD_PACKED_MSB;
       size_t k=0;
       if (packed->byte_stride==1) {
-        if (msb) {memcpy(to,from,bytes);k=bytes;}
+        if (!msb) {memcpy(to,from,bytes);k=bytes;}
         else for (;k+8<=bytes;k+=8) {
           uint64_t v;
           memcpy(&v,from+k,8);v=lsx_dsd_reverse_bytes(v);memcpy(to+k,&v,8);
@@ -316,7 +316,7 @@ static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
       }
       for (;k<bytes;++k) {
         const uint8_t v=from[k*packed->byte_stride];
-        to[k]=msb?v:lsx_dsd_reverse_byte(v);
+        to[k]=msb?lsx_dsd_reverse_byte(v):v;
       }
       i=8*bytes;
     }
@@ -326,14 +326,14 @@ static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
       const unsigned bit=(unsigned)((at+i)&7u);
       const unsigned take=(unsigned)min(n-i,(size_t)(8-bit));
       unsigned v=0,k;
-      if (packed) v=lsx_dsd_packed_slice(packed,start+i,c,take);
+      if (packed) v=lsx_dsd_reverse_byte(lsx_dsd_packed_slice(packed,start+i,c,take));
       else for (k=0;k<take;++k) {
         const sox_sample_t x=in[(i+k)*t->channels+c];
         if (x!=SOX_SAMPLE_MAX && x!=-SOX_SAMPLE_MAX) return 0;
-        v|=(unsigned)(x==SOX_SAMPLE_MAX)<<(7-k);
+        v|=(unsigned)(x==SOX_SAMPLE_MAX)<<k;
       }
       if (!bit) to[(at+i)/8]=(uint8_t)v;
-      else to[(at+i)/8]|=(uint8_t)(v>>bit);
+      else to[(at+i)/8]|=(uint8_t)(v<<bit);
       i+=take;
     }
   }
