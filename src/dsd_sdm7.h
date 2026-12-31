@@ -15,13 +15,6 @@ void lsx_sdm7_stream_destroy(lsx_sdm7_stream *);
 /* Transfer a quiescent pool between consecutive serial lanes. No stream
  * state, worker request or numerical/report state is transferred. */
 void lsx_sdm7_stream_handoff(lsx_sdm7_stream *next,lsx_sdm7_stream *previous);
-/* Transaction scratch for a permanently workerless stream. Preserve the
- * original requested count. Save is nonmutating; restore is allocation-free. */
-size_t lsx_sdm7_stream_checkpoint_bytes(void);
-int lsx_sdm7_stream_checkpoint_safe(const lsx_sdm7_stream *);
-int lsx_sdm7_stream_save(const lsx_sdm7_stream *, lsx_sdm7_stream **);
-void lsx_sdm7_stream_restore(lsx_sdm7_stream *, const lsx_sdm7_stream *);
-size_t lsx_sdm7_stream_pending(const lsx_sdm7_stream *);
 size_t lsx_sdm7_stream_space(const lsx_sdm7_stream *);
 int lsx_sdm7_stream_push(lsx_sdm7_stream *,const double *,size_t *);
 int lsx_sdm7_stream_end(lsx_sdm7_stream *);

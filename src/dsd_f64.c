@@ -11,14 +11,10 @@
 #include "pcmdsd.h"
 #include "dsd_decode.h"
 #include "sox_i.h" /* owned temporary file lifecycle */
+#include "dsd_team.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-#include <stdatomic.h>
-#include <sched.h>
-#include <pthread.h>
-#endif
 
 static pcm_f64_progress failure(lsx_dsd_f64_stream *s, pcm_f64_status code)
 {
@@ -341,146 +337,6 @@ static void publish_packed(const lsx_dsd_f64_encoder *e,
   b->bit_order=SOX_DSD_PACKED_MSB;b->last_valid_bits=(unsigned)((frames-1)%8+1);
 }
 
-/* W6A: experimental complete-channel predictive step. The caller owns
- * all encoder counters and publication. Snapshot only at quiescence. */
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-#define PREDICTIVE_CHECKPOINT_BUDGET (16u*1024u*1024u)
-struct lsx_dsd_f64_predictive {
-  cpu_set_t allowed;
-  lsx_pcmdsd_predictive_checkpoint *before;
-  int pair;
-};
-static void predictive_destroy(struct lsx_dsd_f64_predictive *p)
-{if (p) {lsx_pcmdsd_predictive_checkpoint_destroy(p->before);lsx_dsd_free(p);}}
-/* One startup/resource authority for the two qualification arrangements.
- * Actual team and worker admission still happens before each DSP step. */
-static int frontend_mask(cpu_set_t *allowed,unsigned minimum,unsigned maximum)
-{
-  cpu_set_t seen;int c,core,n,count;char path[128];FILE *f;
-  if (sched_getaffinity(0,sizeof(*allowed),allowed)) return 0;
-  count=CPU_COUNT(allowed);
-  if (count<(int)minimum || count>(int)maximum || (count!=2 && count!=4)) return 0;
-  CPU_ZERO(&seen);
-  for (c=0;c<CPU_SETSIZE;++c) if (CPU_ISSET(c,allowed)) {
-    snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list",c);
-    f=fopen(path,"r");if (!f) return 0;
-    n=fscanf(f,"%d",&core);fclose(f);
-    if (n!=1 || core<0 || core>=CPU_SETSIZE || CPU_ISSET(core,&seen)) return 0;
-    CPU_SET(core,&seen);
-  }
-  return 1;
-}
-static int frontend_start_ready(const lsx_dsd_f64_encoder *e)
-{
-  return e && !e->frontend_selected && !e->predictive && !e->fast_batch &&
-      e->channels==2 && !e->peak_only && !e->source_frames && !e->encoded_frames &&
-      !e->finishing && !e->done && !e->error && !e->owned_frames &&
-      sox_globals.use_threads && omp_get_level()==0 && omp_get_max_threads()>=2 &&
-      omp_get_thread_limit()>=2;
-}
-static int predictive_thread_ready(const lsx_dsd_f64_encoder *e,unsigned lane,cpu_set_t *mask)
-{
-  cpu_set_t subset;
-  if (sched_getaffinity(0,sizeof(*mask),mask) || !CPU_COUNT(mask) ||
-      pcm_f64_check_dsp_env()!=PCM_F64_OK) return 0;
-  CPU_AND(&subset,mask,&e->predictive->allowed);
-  return CPU_EQUAL(mask,&subset) && (!e->predictive->pair ||
-      lsx_pcmdsd_sdm12_pair_ready(e->channel[lane]));
-}
-typedef struct {size_t used,made;sox_dsd_status_t status;} predictive_step;
-/* Returns zero only before either lane executes. After execution every
- * status, including a failure, is authoritative; never retry it. */
-static int predictive_parallel(lsx_dsd_f64_encoder *e,size_t at,size_t available,
-    size_t capacity,int finish,int packed,size_t *used,size_t *made,sox_dsd_status_t *rc)
-{
-  struct lsx_dsd_f64_predictive *p=e->predictive;
-  predictive_step result[2];cpu_set_t mask[2];int ok[2]={0,0},run=0;
-  size_t bytes;
-  if (!p || e->channels!=2 || e->peak_only || !sox_globals.use_threads ||
-      omp_get_level()!=0 || omp_get_max_threads()<2 || omp_get_thread_limit()<2 ||
-      !lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1]) ||
-      (lsx_pcmdsd_predictive_pending(e->channel[0])>=capacity &&
-       lsx_pcmdsd_predictive_pending(e->channel[1])>=capacity) ||
-      (!finish && !lsx_pcmdsd_predictive_may_plan(e->channel[0],available) &&
-       !lsx_pcmdsd_predictive_may_plan(e->channel[1],available))) return 0;
-  /* All source admission and caller FP checks preceded the team. */
-  #pragma omp parallel num_threads(2) shared(ok,run,mask,result)
-  {
-    unsigned lane=(unsigned)omp_get_thread_num();
-    if (omp_get_num_threads()==2) ok[lane]=predictive_thread_ready(e,lane,&mask[lane]);
-    #pragma omp barrier
-    #pragma omp single
-    {
-      if (ok[0] && ok[1]) {
-        cpu_set_t overlap;CPU_AND(&overlap,&mask[0],&mask[1]);
-        /* A union of two CPUs does not exclude both lanes sharing one.
-         * The startup mask has one logical CPU per physical core. */
-        if (!CPU_COUNT(&overlap))
-          run=lsx_pcmdsd_predictive_save(e->channel[1],&p->before,PREDICTIVE_CHECKPOINT_BUDGET);
-      }
-    }
-    if (run) {
-      predictive_step *r=&result[lane];
-      const double *in=finish || !e->planar?NULL:e->planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
-      const lsx_rate_pair *edges=finish || !e->edge_planar?NULL:e->edge_planar+lane*LSX_DSD_F64_ENCODE_INPUT+at;
-      r->used=available;r->made=capacity;
-      if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],1);
-      if (packed) r->status=e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[lane],edges,&r->used,
-          (uint8_t *)e->bits+lane*ENCODE_PACKED_STRIDE,&r->made,finish):
-          lsx_pcmdsd_pump_packed(e->channel[lane],in,&r->used,
-          (uint8_t *)e->bits+lane*ENCODE_PACKED_STRIDE,&r->made,finish);
-      else if (finish) r->status=lsx_pcmdsd_finish(e->channel[lane],
-          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
-      else r->status=e->edge_planar?lsx_pcmdsd_process_pair(e->channel[lane],edges,&r->used,
-          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made):
-          lsx_pcmdsd_process(e->channel[lane],in,&r->used,
-          e->bits+lane*LSX_DSD_F64_ENCODE_OUTPUT,&r->made);
-      if (p->pair) lsx_pcmdsd_sdm12_pair_active(e->channel[lane],0);
-    }
-  }
-  bytes=lsx_pcmdsd_predictive_checkpoint_bytes(p->before);
-  if (bytes>e->predictive_peak_checkpoint_bytes) e->predictive_peak_checkpoint_bytes=bytes;
-  if (!run) {
-    if (e->predictive_refusals<UINT64_MAX) ++e->predictive_refusals;
-    predictive_destroy(p);e->predictive=NULL;
-    if (pcm_f64_check_dsp_env()!=PCM_F64_OK) {
-      *rc=encoder_failure(e,SOX_DSD_UNSUPPORTED);return 1;
-    }
-    return 0;
-  }
-  if (e->predictive_steps<UINT64_MAX) ++e->predictive_steps;
-  for (unsigned lane=0;lane<2;++lane) {
-    predictive_step *r=&result[lane];
-    sox_dsd_status_t error=SOX_DSD_OK;
-    if (r->status!=SOX_DSD_NEED_OUTPUT && r->status!=(finish?SOX_DSD_DONE:SOX_DSD_NEED_INPUT)) error=r->status;
-    else if (lane && (r->made!=*made || (finish?r->status!=*rc:r->used!=*used))) error=SOX_DSD_NUMERIC_ERROR;
-    if (error!=SOX_DSD_OK) {
-      if (!lane) {
-        if (!lsx_pcmdsd_predictive_restore(e->channel[1],p->before)) error=SOX_DSD_NUMERIC_ERROR;
-        else if (e->predictive_restores<UINT64_MAX) ++e->predictive_restores;
-      }
-      *rc=encoder_failure(e,error);return 1;
-    }
-    *used=r->used;*made=r->made;*rc=r->status;
-  }
-  return 1;
-}
-#endif
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-static int start_predictive(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
-{
-  struct lsx_dsd_f64_predictive *p;
-  const lsx_pcmdsd_profile *a,*b;
-  a=lsx_pcmdsd_profile_of(e->channel[0]);b=lsx_pcmdsd_profile_of(e->channel[1]);
-  if (!a || a!=b || a->native_hz!=2822400u || (!a->sdm7 && !a->sdm12)) return 0;
-  p=lsx_dsd_calloc(1,sizeof(*p));if (!p) return 0;
-  p->allowed=*allowed;
-  if (a->sdm12) p->pair=lsx_pcmdsd_prepare_sdm12_pair(e->channel[0],e->channel[1]);
-  if (!lsx_pcmdsd_predictive_safe(e->channel[0]) || !lsx_pcmdsd_predictive_safe(e->channel[1])) {lsx_dsd_free(p);return 0;}
-  e->predictive=p;return 1;
-}
-#endif
-
 /* The immutable source-block contract is shared by serial and batched
  * execution. Called only by the coordinator, before either lane advances. */
 /* Only called after the block's IEEE storage check. Classify the
@@ -537,6 +393,296 @@ static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input
   return SOX_DSD_OK;
 }
 
+/* Threaded encoder. The coordinator copies admitted source frames into a
+ * planar batch and publishes finished decisions; the team runs two tasks per
+ * channel, one batch apart: the front end (SRC, FIR, interpolation, gain and
+ * clip) of the newest batch, and the modulator of the batch before it. The
+ * DSD1024 stereo controller modulates two channels in one task. Every task
+ * is the serial code on the serial stream, cut at other positions, so the
+ * thread count cannot reach a decision. Two buffers per connection let the
+ * coordinator fill and drain while a round runs. */
+#define TEAM_DECISIONS 65536u         /* target decisions per channel and round */
+#define TEAM_NATIVE (3u*TEAM_DECISIONS/2u) /* room for one late SRC block */
+enum { TEAM_BACK, TEAM_FRONT, TEAM_SCAN };
+typedef struct {
+  size_t used,made,out;
+  sox_dsd_status_t front,back;
+  char apart[64];                     /* lanes finish in different threads */
+} encode_lane;
+struct lsx_dsd_f64_encode_team {
+  lsx_dsd_team *team;
+  lsx_dsd_team_job job;
+  size_t batch,width,stride;          /* frames, doubles per word, bytes */
+  double *in[2],*mid[2];              /* planar per channel */
+  uint8_t *out[2];                    /* planar MSB-first decisions */
+  size_t in_n[2],in_at,mid_n[2],out_n,out_at;
+  unsigned stage,mid_w,out_w;         /* buffer being filled */
+  int running,ran_front,ran_back,eof,final,front_done,back_done,scan;
+  struct {unsigned char kind,channel;} task[128];
+  encode_lane lane[64];
+};
+
+static void encode_task(void *opaque,unsigned index)
+{
+  lsx_dsd_f64_encoder *e=opaque;
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  const unsigned c=t->task[index].channel;
+  encode_lane *l=&t->lane[c];
+  lsx_pcmdsd *p=e->channel[c];
+  if (t->task[index].kind==TEAM_BACK) {
+    const double *in=t->mid[!t->mid_w]+(size_t)c*TEAM_NATIVE;
+    const size_t n=t->mid_n[!t->mid_w];
+    uint8_t *out=t->out[t->out_w]+c*t->stride;
+    if (c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(p,e->channel[c+1])) {
+      l->back=l[1].back=lsx_pcmdsd_back_pair(p,e->channel[c+1],in,in+TEAM_NATIVE,n,out,t->stride);
+      l->out=l[1].out=n;
+    } else {
+      memset(out,0,t->stride);
+      l->back=lsx_pcmdsd_back(p,in,n,t->front_done,out,&l->out);
+    }
+  } else {
+    const double *in=t->in[!t->stage]+(c*t->batch+t->in_at)*t->width;
+    const size_t offered=t->in_n[!t->stage]-t->in_at;
+    const int scan=t->task[index].kind==TEAM_SCAN;
+    double *out=scan?NULL:t->mid[t->mid_w]+(size_t)c*TEAM_NATIVE;
+    size_t used=0,made=0;
+    sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
+    sox_sample_t discard[LSX_DSD_F64_ENCODE_OUTPUT];
+    for (;;) {
+      const int finish=used==offered && t->final;
+      size_t ni=offered-used,no=scan?LSX_DSD_F64_ENCODE_OUTPUT:TEAM_NATIVE-made;
+      if (used==offered && !finish) break;
+      if (!no) {rc=SOX_DSD_NEED_OUTPUT;break;}
+      if (!scan) rc=lsx_pcmdsd_front(p,finish?NULL:in+used*t->width,&ni,out+made,&no,finish);
+      else if (finish) {ni=0;rc=lsx_pcmdsd_finish(p,discard,&no);}
+      else if (t->width==2) rc=lsx_pcmdsd_process_pair(p,(const lsx_rate_pair *)(const void *)(in+2*used),&ni,discard,&no);
+      else rc=lsx_pcmdsd_process(p,in+used,&ni,discard,&no);
+      if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) break;
+      used+=ni;made+=no;
+      if (rc==SOX_DSD_DONE) break;
+      if (!ni && !no) {rc=SOX_DSD_NUMERIC_ERROR;break;}
+    }
+    l->used=used;l->made=made;l->front=rc;
+  }
+}
+
+/* Wait for the running round and take its results. A failure in an earlier
+ * stage of the stream (the modulator) is reported before a later one. */
+static sox_dsd_status_t team_settle(lsx_dsd_f64_encoder *e)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  const encode_lane *l=t->lane;
+  unsigned c;
+  if (!t->running) return e->error;
+  lsx_dsd_team_wait(t->team,&t->job);
+  t->running=0;
+  if (t->ran_back) {
+    for (c=0;c<e->channels;++c) if (l[c].back!=SOX_DSD_OK) return encoder_failure(e,l[c].back);
+    for (c=1;c<e->channels;++c) if (l[c].out!=l->out) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    t->out_n=l->out;t->out_at=0;t->out_w^=1u;
+    t->mid_n[!t->mid_w]=0;
+    if (t->front_done) t->back_done=1;
+  }
+  if (t->ran_front) {
+    for (c=0;c<e->channels;++c)
+      if (l[c].front!=SOX_DSD_NEED_INPUT && l[c].front!=SOX_DSD_NEED_OUTPUT &&
+          l[c].front!=SOX_DSD_DONE) {
+        sox_dsd_status_t why=t->scan?l[c].front:lsx_pcmdsd_front_settle(e->channel[c]);
+        return encoder_failure(e,why!=SOX_DSD_OK?why:SOX_DSD_NUMERIC_ERROR);
+      }
+    for (c=1;c<e->channels;++c)
+      if (l[c].used!=l->used || l[c].made!=l->made ||
+          (l[c].front==SOX_DSD_DONE)!=(l->front==SOX_DSD_DONE))
+        return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    t->in_at+=l->used;
+    t->front_done=l->front==SOX_DSD_DONE;
+    if (t->scan) {
+      t->out_n=l->made;t->out_at=0;t->back_done=t->front_done;
+    } else {
+      t->mid_n[t->mid_w]=l->made;t->mid_w^=1u;
+    }
+  }
+  return SOX_DSD_OK;
+}
+
+/* Finish the running round and start the next. The caller has drained the
+ * previous decisions. */
+static sox_dsd_status_t team_advance(lsx_dsd_f64_encoder *e)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  unsigned c,active,n=0;
+  sox_dsd_status_t rc=team_settle(e);
+  if (rc!=SOX_DSD_OK) return rc;
+  if (t->in_at==t->in_n[!t->stage] && (t->in_n[t->stage]==t->batch || t->eof)) {
+    t->in_n[!t->stage]=t->in_at=0;
+    t->stage^=1u;
+  }
+  active=!t->stage;
+  t->final=t->eof && !t->in_n[t->stage];
+  t->ran_front=!t->front_done && (t->in_at<t->in_n[active] || t->final);
+  t->ran_back=!t->scan && !t->back_done && (t->mid_n[!t->mid_w] || t->front_done);
+  if (t->ran_back) for (c=0;c<e->channels;++c) {
+    t->task[n].kind=TEAM_BACK;t->task[n++].channel=(unsigned char)c;
+    if (c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1])) ++c;
+  }
+  if (t->ran_front) for (c=0;c<e->channels;++c) {
+    t->task[n].kind=t->scan?TEAM_SCAN:TEAM_FRONT;t->task[n++].channel=(unsigned char)c;
+  }
+  if (!n) return SOX_DSD_OK;
+  t->job.tasks=n;t->running=1;
+  lsx_dsd_team_submit(t->team,&t->job);
+  return SOX_DSD_OK;
+}
+
+/* Publish up to capacity finished decisions. */
+static size_t team_drain(lsx_dsd_f64_encoder *e,sox_sample_t *output,
+    sox_dsd_packed_block_t *packed,size_t capacity)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  const size_t n=min(capacity,t->out_n-t->out_at);
+  const uint8_t *bits=t->scan?NULL:t->out[!t->out_w];
+  size_t i;unsigned c;
+  if (!n) return 0;
+  if (packed) {
+    const unsigned offset=(unsigned)(t->out_at%8);
+    packed->data=bits+t->out_at/8;
+    packed->bytes=e->channels*t->stride-t->out_at/8;
+    packed->frames=n;packed->channels=e->channels;
+    packed->channel_stride=t->stride;packed->byte_stride=1;
+    packed->bit_offset=offset;packed->bit_order=SOX_DSD_PACKED_MSB;
+    packed->last_valid_bits=(unsigned)((offset+n-1)%8+1);
+  } else if (!t->scan) for (c=0;c<e->channels;++c) {
+    const uint8_t *b=bits+c*t->stride;
+    for (i=0;i<n;++i) {
+      const size_t at=t->out_at+i;
+      output[i*e->channels+c]=(b[at/8]>>(7-at%8))&1u?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    }
+  }
+  t->out_at+=n;
+  if (t->out_at==t->out_n) t->out_at=t->out_n=0;
+  return n;
+}
+
+/* Copy one offered block into the staging batch, all channels or none. */
+static int team_stage(lsx_dsd_f64_encoder *e,const double *input,size_t n)
+{
+  const uint64_t exponent=UINT64_C(0x7ff0000000000000);
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  const size_t w=t->width,step=e->channels*w;
+  unsigned bad=0,c;
+  size_t i,k;
+  for (c=0;c<e->channels;++c) {
+    double *to=t->in[t->stage]+(c*t->batch+t->in_n[t->stage])*w;
+    const double *from=input+c*w;
+    for (i=0;i<n;++i) for (k=0;k<w;++k) {
+      uint64_t word;
+      memcpy(&word,&from[i*step+k],sizeof(word));
+      bad|=(word&exponent)==exponent;
+      memcpy(&to[i*w+k],&word,sizeof(word));
+    }
+  }
+  if (bad) return 0;
+  t->in_n[t->stage]+=n;
+  return 1;
+}
+
+static sox_dsd_status_t team_process(lsx_dsd_f64_encoder *e,const double *input,
+    size_t *input_frames,size_t available,sox_sample_t *output,
+    sox_dsd_packed_block_t *packed,size_t *output_frames,size_t capacity)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  size_t used=0,made=0;
+  if (available && pcm_f64_check_ieee_storage()!=PCM_F64_OK)
+    return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+  do {
+    if (t->in_n[t->stage]==t->batch && !t->out_n && team_advance(e)!=SOX_DSD_OK) return e->error;
+    if (!made) made=team_drain(e,output,packed,capacity);
+    used=min(available,t->batch-t->in_n[t->stage]);
+    if (used && !team_stage(e,input,used)) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+  } while (available && !used && !made);
+  if ((uint64_t)made>UINT64_MAX-e->encoded_frames) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+  e->source_frames+=used;e->encoded_frames+=made;
+  *input_frames=used;*output_frames=made;
+  return used<available || t->out_n?SOX_DSD_NEED_OUTPUT:SOX_DSD_NEED_INPUT;
+}
+
+/* EOF: produces at least one decision unless the stream is done. */
+static sox_dsd_status_t team_finish(lsx_dsd_f64_encoder *e,sox_sample_t *output,
+    sox_dsd_packed_block_t *packed,size_t capacity,size_t *produced)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  t->eof=1;
+  while (!t->out_n) {
+    if (t->back_done && !t->running) return SOX_DSD_DONE;
+    if (team_advance(e)!=SOX_DSD_OK) return e->error;
+  }
+  *produced=team_drain(e,output,packed,capacity);
+  return !t->out_n && t->back_done && !t->running?SOX_DSD_DONE:SOX_DSD_NEED_OUTPUT;
+}
+
+static void encode_team_destroy(lsx_dsd_f64_encoder *e)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  unsigned i;
+  if (!t) return;
+  if (t->running) lsx_dsd_team_wait(t->team,&t->job);
+  for (i=0;i<2;++i) {lsx_dsd_free(t->in[i]);lsx_dsd_free(t->mid[i]);lsx_dsd_free(t->out[i]);}
+  lsx_dsd_free(t);
+  e->team=NULL;
+}
+
+/* Hand a pristine encoder to a worker team that outlives it. Returns 0 and
+ * leaves the encoder serial if the team, a diagnostic observer or the memory
+ * budget does not allow it; that is never an error. */
+int lsx_dsd_f64_encode_threads(lsx_dsd_f64_encoder *e,lsx_dsd_team *team)
+{
+  struct lsx_dsd_f64_encode_team *t;
+  size_t pending=0,in_bytes,mid_bytes,out_bytes;
+  uint64_t batch;
+  unsigned c,i;
+  if (!e || !team || lsx_dsd_team_size(team)<2 || e->team || !e->channels || e->error ||
+      e->source_frames || e->encoded_frames || e->finishing || e->done || e->owned_frames) return 0;
+  if (!e->peak_only) for (c=0;c<e->channels;++c) {
+    const size_t n=lsx_pcmdsd_back_pending(e->channel[c]);
+    if (!lsx_pcmdsd_split(e->channel[c],0)) return 0;
+    if (n>pending) pending=n;
+  }
+  batch=((uint64_t)TEAM_DECISIONS*e->source_hz+e->native_hz-1)/e->native_hz;
+  if (batch<1) batch=1;
+  if (batch>TEAM_DECISIONS) batch=TEAM_DECISIONS;
+  in_bytes=(size_t)batch*e->channels*(e->edge_planar?2u:1u)*sizeof(double);
+  mid_bytes=e->peak_only?0:(size_t)TEAM_NATIVE*e->channels*sizeof(double);
+  out_bytes=e->peak_only?0:((TEAM_NATIVE+pending)/8+8)*e->channels;
+  if (!lsx_dsd_memory_fits(2*(uint64_t)(in_bytes+mid_bytes+out_bytes)+sizeof(*t))) return 0;
+  t=lsx_dsd_calloc(1,sizeof(*t));
+  if (!t) return 0;
+  e->team=t;
+  t->team=team;t->job.task=encode_task;t->job.context=e;
+  t->batch=(size_t)batch;t->width=e->edge_planar?2u:1u;t->scan=e->peak_only;
+  t->stride=out_bytes/e->channels;
+  for (i=0;i<2;++i) {
+    t->in[i]=lsx_dsd_malloc(in_bytes);
+    t->mid[i]=mid_bytes?lsx_dsd_malloc(mid_bytes):NULL;
+    t->out[i]=out_bytes?lsx_dsd_malloc(out_bytes):NULL;
+    if (!t->in[i] || (mid_bytes && (!t->mid[i] || !t->out[i]))) {encode_team_destroy(e);return 0;}
+  }
+  if (!e->peak_only) for (c=0;c<e->channels;++c) lsx_pcmdsd_split(e->channel[c],1);
+  return 1;
+}
+
+/* Stop the team's use of the channels, for reports after an early exit. */
+void lsx_dsd_f64_encode_quiesce(lsx_dsd_f64_encoder *e)
+{
+  if (e && e->team && e->team->running) {
+    lsx_dsd_team_wait(e->team->team,&e->team->job);e->team->running=0;
+    if (!e->error) e->error=SOX_DSD_IO_ERROR; /* the round's results are dropped */
+  }
+}
+
+/* Decisions per call worth offering to a packed writer. */
+size_t lsx_dsd_f64_encode_capacity(const lsx_dsd_f64_encoder *e,int packed)
+{return e && e->team && packed?e->team->stride*8:LSX_DSD_F64_ENCODE_OUTPUT;}
+
 static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     const double *input, size_t *input_frames, bool owned,
     uint64_t generation, size_t offset,
@@ -558,17 +704,18 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (owned && (!available || available>LSX_DSD_F64_ENCODE_INPUT))
     return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+  if (e->team) {
+    if ((uint64_t)available>UINT64_MAX-e->source_frames ||
+        (owned && (generation>e->source_frames || e->source_frames-generation!=offset)))
+      return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+    return team_process(e,input,input_frames,available,output,packed,output_frames,capacity);
+  }
   if (available>LSX_DSD_F64_ENCODE_INPUT) available=LSX_DSD_F64_ENCODE_INPUT;
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
   if ((uint64_t)available>UINT64_MAX-e->source_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   rc=encoder_admit(e,input,available,owned,generation,offset,&at);
   if (rc!=SOX_DSD_OK) return rc;
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  if (predictive_parallel(e,at,available,capacity,0,packed!=NULL,&used,&produced,&rc)) {
-    if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) return rc;
-  } else
-#endif
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
@@ -639,297 +786,6 @@ sox_dsd_status_t lsx_dsd_f64_encode_process_owned_packed(lsx_dsd_f64_encoder *e,
   return encode_process(e,input,input_frames,true,generation,offset,NULL,packed,output_frames);
 }
 
-/* W6A R11 bounded complete-channel donor, adapted to W3 retained input
- * and W4 packed publication. Only the caller's ordered logical result is
- * authoritative; channel one's unaccepted suffix is restored after join. */
-#define FAST_BATCH_STEPS 64u
-#define FAST_BATCH_CHECKPOINT_BUDGET (16u*1024u*1024u)
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-#define FAST_BATCH_DONE 0x80000000u
-typedef struct {
-  size_t used,made;
-  sox_dsd_status_t status;
-  uint8_t bits[ENCODE_PACKED_STRIDE];
-} fast_step;
-struct lsx_dsd_f64_fast_batch {
-  lsx_pcmdsd_fast_checkpoint *before[FAST_BATCH_STEPS];
-  fast_step step[FAST_BATCH_STEPS];
-  unsigned executed;
-  size_t held;
-  cpu_set_t allowed;
-  pthread_mutex_t mutex;
-  pthread_cond_t cond;
-  atomic_uint progress;
-  atomic_bool stop,waiting;
-};
-static void fast_batch_destroy(struct lsx_dsd_f64_fast_batch *b)
-{
-  unsigned i;
-  if (!b) return;
-  for (i=0;i<FAST_BATCH_STEPS;++i) lsx_pcmdsd_fast_checkpoint_destroy(b->before[i]);
-  pthread_cond_destroy(&b->cond);pthread_mutex_destroy(&b->mutex);lsx_dsd_free(b);
-}
-static int fast_thread_mask(const struct lsx_dsd_f64_fast_batch *b,cpu_set_t *mask)
-{
-  cpu_set_t intersection;
-  if (sched_getaffinity(0,sizeof(*mask),mask)) return 0;
-  CPU_AND(&intersection,mask,&b->allowed);
-  return CPU_COUNT(mask)>0 && CPU_EQUAL(&intersection,mask);
-}
-static int fast_save(lsx_dsd_f64_encoder *e,unsigned i)
-{
-  struct lsx_dsd_f64_fast_batch *b=e->fast_batch;
-  size_t old=lsx_pcmdsd_fast_checkpoint_bytes(b->before[i]);
-  int ok;
-  if (old>b->held || b->held>FAST_BATCH_CHECKPOINT_BUDGET) return 0;
-  ok=lsx_pcmdsd_fast_save(e->channel[1],&b->before[i],i?b->before[i-1]:NULL,
-      FAST_BATCH_CHECKPOINT_BUDGET-(b->held-old));
-  b->held=b->held-old+lsx_pcmdsd_fast_checkpoint_bytes(b->before[i]);
-  return ok && b->held<=FAST_BATCH_CHECKPOINT_BUDGET;
-}
-/* Store the ready watermark before waking a parked consumer. Seq-cst for
- * the two waiter/watermark checks prevents a lost wake between the consumer's
- * last check and condition wait. Ordinary ready-path loads remain acquire. */
-static void fast_ready(struct lsx_dsd_f64_fast_batch *b,unsigned v)
-{
-  atomic_store_explicit(&b->progress,v,memory_order_seq_cst);
-  if (atomic_load_explicit(&b->waiting,memory_order_seq_cst)) {
-    pthread_mutex_lock(&b->mutex);pthread_cond_signal(&b->cond);pthread_mutex_unlock(&b->mutex);
-  }
-}
-static int fast_ready_for(unsigned v,unsigned i)
-{return (v&~FAST_BATCH_DONE)>i || (v&FAST_BATCH_DONE);}
-static unsigned fast_wait(struct lsx_dsd_f64_fast_batch *b,unsigned i)
-{
-  unsigned v,spin;
-  for (spin=0;spin<128;++spin) {
-    v=atomic_load_explicit(&b->progress,memory_order_acquire);
-    if (fast_ready_for(v,i)) return v;
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#endif
-  }
-  pthread_mutex_lock(&b->mutex);
-  atomic_store_explicit(&b->waiting,true,memory_order_seq_cst);
-  while (!fast_ready_for(v=atomic_load_explicit(&b->progress,memory_order_seq_cst),i))
-    pthread_cond_wait(&b->cond,&b->mutex);
-  atomic_store_explicit(&b->waiting,false,memory_order_seq_cst);
-  pthread_mutex_unlock(&b->mutex);
-  return v;
-}
-static void fast_run_channel(lsx_dsd_f64_encoder *e,unsigned ch,size_t offset,
-    size_t available,fast_step *r)
-{
-  r->used=available;r->made=LSX_DSD_F64_ENCODE_OUTPUT;
-  r->status=e->edge_planar?lsx_pcmdsd_pump_packed_pair(e->channel[ch],
-      e->edge_planar+ch*LSX_DSD_F64_ENCODE_INPUT+offset,&r->used,r->bits,&r->made,0):
-      lsx_pcmdsd_pump_packed(e->channel[ch],
-      e->planar+ch*LSX_DSD_F64_ENCODE_INPUT+offset,&r->used,r->bits,&r->made,0);
-}
-static int fast_ok(sox_dsd_status_t status)
-{return status==SOX_DSD_NEED_INPUT || status==SOX_DSD_NEED_OUTPUT;}
-static void fast_worker(lsx_dsd_f64_encoder *e,size_t frames,size_t start)
-{
-  struct lsx_dsd_f64_fast_batch *b=e->fast_batch;
-  size_t at=0;unsigned i;
-  for (i=0;i<FAST_BATCH_STEPS && at<frames &&
-      !atomic_load_explicit(&b->stop,memory_order_acquire);++i) {
-    fast_step *r=&b->step[i];
-    /* Slot zero was independently reserved before launching the team. */
-    if (pcm_f64_check_dsp_env()!=PCM_F64_OK || (i && !fast_save(e,i))) break;
-    fast_run_channel(e,1,start+at,frames-at,r);
-    ++b->executed;fast_ready(b,b->executed);
-    if (!fast_ok(r->status) || r->used>frames-at ||
-        r->made>LSX_DSD_F64_ENCODE_OUTPUT || (!r->used && !r->made)) break;
-    at+=r->used;
-  }
-  fast_ready(b,b->executed|FAST_BATCH_DONE);
-}
-static lsx_dsd_f64_batch_result fast_primary(lsx_dsd_f64_encoder *e,
-    size_t frames,size_t start,size_t *at,lsx_dsd_f64_batch_publish publish,
-    void *opaque,sox_dsd_status_t *error,unsigned *keep)
-{
-  struct lsx_dsd_f64_fast_batch *b=e->fast_batch;
-  unsigned i;
-  for (i=0;i<FAST_BATCH_STEPS && *at<frames;++i) {
-    fast_step x,y,*r;sox_dsd_packed_block_t packed;
-    size_t available=frames-*at;
-    unsigned ready;bool handback=false;
-    /* The original caller FP check remains authoritative for every call. */
-    if (pcm_f64_check_dsp_env()!=PCM_F64_OK) {
-      *error=encoder_failure(e,SOX_DSD_UNSUPPORTED);return LSX_DSD_BATCH_DSP_ERROR;
-    }
-    fast_run_channel(e,0,start+*at,available,&x);
-    if (!fast_ok(x.status)) {
-      *error=encoder_failure(e,x.status);return LSX_DSD_BATCH_DSP_ERROR;
-    }
-    ready=fast_wait(b,i);
-    if ((ready&~FAST_BATCH_DONE)<=i) {
-      /* Worker released all access before DONE. Reexecute no committed
-       * call; the original serial next channel is still at its boundary. */
-      if (!(ready&FAST_BATCH_DONE) || b->executed!=i) {
-        /* No confirmed handback: do not touch lane 1 or publish this step.
-         * The caller requests stop and joins the team before settlement. */
-        *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-        return LSX_DSD_BATCH_DSP_ERROR;
-      }
-      fast_run_channel(e,1,start+*at,available,&y);r=&y;handback=true;
-      ++e->batch_handbacks;
-    } else {r=&b->step[i];*keep=i+1;}
-    if (!fast_ok(r->status)) {
-      *error=encoder_failure(e,r->status);return LSX_DSD_BATCH_DSP_ERROR;
-    }
-    if (r->used!=x.used || r->made!=x.made || x.used>available ||
-        x.made>LSX_DSD_F64_ENCODE_OUTPUT ||
-        x.made>UINT64_MAX-e->encoded_frames) {
-      *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);return LSX_DSD_BATCH_DSP_ERROR;
-    }
-    memcpy((uint8_t *)e->bits,x.bits,ENCODE_PACKED_STRIDE);
-    memcpy((uint8_t *)e->bits+ENCODE_PACKED_STRIDE,r->bits,ENCODE_PACKED_STRIDE);
-    *at+=x.used;e->source_frames+=x.used;e->encoded_frames+=x.made;
-    e->owned_at+=x.used;
-    if (e->owned_at==e->owned_frames) e->owned_frames=e->owned_at=0;
-    ++e->batch_accepted_steps;
-    sox_dsd_packed_block_init(&packed);publish_packed(e,&packed,x.made);
-    if (!publish(opaque,&packed,x.made,x.used) || (!x.used && !x.made))
-      return LSX_DSD_BATCH_STOP;
-    if (handback) break;
-  }
-  return LSX_DSD_BATCH_PROGRESS;
-}
-/* Only call after the team has joined. Isolated for fault qualification;
- * no production entrypoint or additional runtime control. */
-static lsx_dsd_f64_batch_result fast_settle(lsx_dsd_f64_encoder *e,
-    struct lsx_dsd_f64_fast_batch *b,unsigned keep,size_t at,
-    uint64_t handbacks_before,size_t *frames,sox_dsd_status_t *error,
-    lsx_dsd_f64_batch_result result)
-{
-  e->batch_worker_steps+=b->executed;
-  if (keep>b->executed) {
-    /* Team has joined. No verified checkpoint can repair this history. */
-    *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-    fast_batch_destroy(b);e->fast_batch=NULL;
-    *frames=at;return LSX_DSD_BATCH_DSP_ERROR;
-  }
-  if (keep<b->executed) {
-    if (!lsx_pcmdsd_fast_restore(e->channel[1],b->before[keep])) {
-      *error=encoder_failure(e,SOX_DSD_NUMERIC_ERROR);result=LSX_DSD_BATCH_DSP_ERROR;
-    }
-    /* Restoring exchanges live FIFO storage. Drop scratch now rather than
-     * retaining a potentially enlarged allocation past the explicit cap. */
-    fast_batch_destroy(b);e->fast_batch=NULL;
-  } else if (e->batch_handbacks!=handbacks_before) {
-    /* A resource/worker-environment shortfall is a one-way fallback for
-     * the experimental job, not an adaptive mode tuner. */
-    fast_batch_destroy(b);e->fast_batch=NULL;
-  }
-  *frames=at;return result;
-}
-#endif
-
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-static int start_fast_batch(lsx_dsd_f64_encoder *e,const cpu_set_t *allowed)
-{
-  struct lsx_dsd_f64_fast_batch *b;
-  if (!lsx_pcmdsd_fast_batch_supported(e->channel[0]) ||
-      !lsx_pcmdsd_fast_batch_supported(e->channel[1])) return 0;
-  b=lsx_dsd_calloc(1,sizeof(*b));if (!b) return 0;
-  if (pthread_mutex_init(&b->mutex,NULL)) {lsx_dsd_free(b);return 0;}
-  if (pthread_cond_init(&b->cond,NULL)) {pthread_mutex_destroy(&b->mutex);lsx_dsd_free(b);return 0;}
-  b->allowed=*allowed;e->fast_batch=b;return 1;
-}
-#endif
-
-/* W7 qualification only: no production default is authorized. Both private
- * test entrypoints and the CLI use this same selector. Once a mode begins,
- * abandonment is one-way for the job, even before the first accepted word. */
-static int frontend_enable(lsx_dsd_f64_encoder *e,int requested)
-{
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  cpu_set_t allowed;
-  const lsx_pcmdsd_profile *a,*b;
-  int mode=0;
-  if (!frontend_start_ready(e)) return 0;
-  a=lsx_pcmdsd_profile_of(e->channel[0]);b=lsx_pcmdsd_profile_of(e->channel[1]);
-  if (!a || a!=b) return 0;
-  if ((!requested || requested==1) && lsx_pcmdsd_fast_batch_supported(e->channel[0]) &&
-      lsx_pcmdsd_fast_batch_supported(e->channel[1])) {
-    if (frontend_mask(&allowed,2,2) && start_fast_batch(e,&allowed)) mode=1;
-  } else if ((!requested || requested==2) && a->native_hz==2822400u && (a->sdm7 || a->sdm12)) {
-    if (frontend_mask(&allowed,2,4) && start_predictive(e,&allowed)) mode=2;
-  }
-  if (mode) e->frontend_selected=mode;
-  return mode;
-#else
-  (void)e;(void)requested;return 0;
-#endif
-}
-int lsx_dsd_f64_enable_frontend(lsx_dsd_f64_encoder *e)
-{return frontend_enable(e,0);}
-int lsx_dsd_f64_enable_fast_batch(lsx_dsd_f64_encoder *e)
-{return frontend_enable(e,1)==1;}
-int lsx_dsd_f64_enable_predictive(lsx_dsd_f64_encoder *e)
-{return frontend_enable(e,2)==2;}
-
-lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *e,
-    const double *input,size_t *frames,uint64_t generation,size_t offset,
-    lsx_dsd_f64_batch_publish publish,void *opaque,sox_dsd_status_t *error)
-{
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  struct lsx_dsd_f64_fast_batch *b;
-  size_t n,at=0,start=0;unsigned keep=0;
-  uint64_t handbacks_before;
-  int rejected=0;cpu_set_t masks[2],both,overlap;
-  sox_dsd_status_t admission=SOX_DSD_OK;
-  lsx_dsd_f64_batch_result result=LSX_DSD_BATCH_DECLINED;
-  if (!e || !(b=e->fast_batch) || !input || !frames || !publish || !error ||
-      e->channels!=2 || e->peak_only || e->error || e->finishing || e->done ||
-      !sox_globals.use_threads || omp_get_level()!=0 || pcm_f64_check_dsp_env()!=PCM_F64_OK ||
-      !lsx_pcmdsd_fast_batch_supported(e->channel[0]) ||
-      !lsx_pcmdsd_fast_batch_supported(e->channel[1])) return result;
-  n=*frames;
-  if (!n || n>LSX_DSD_F64_ENCODE_INPUT || n>UINT64_MAX-e->source_frames ||
-      FAST_BATCH_STEPS*LSX_DSD_F64_ENCODE_OUTPUT>UINT64_MAX-e->encoded_frames)
-    return result;
-  if (!fast_save(e,0)) {
-    fast_batch_destroy(b);e->fast_batch=NULL;return result;
-  }
-  handbacks_before=e->batch_handbacks;
-  b->executed=0;atomic_init(&b->progress,0);atomic_init(&b->stop,false);atomic_init(&b->waiting,false);
-  #pragma omp parallel num_threads(2) shared(rejected,masks,both,admission,start,result,at,keep)
-  {
-    int lane=omp_get_thread_num();
-    if (omp_get_num_threads()!=2 || pcm_f64_check_dsp_env()!=PCM_F64_OK ||
-        !fast_thread_mask(b,&masks[lane])) {
-      #pragma omp atomic write
-      rejected=1;
-    }
-    #pragma omp barrier
-    if (!lane && !rejected) {
-      CPU_OR(&both,&masks[0],&masks[1]);
-      CPU_AND(&overlap,&masks[0],&masks[1]);
-      if (!CPU_EQUAL(&both,&b->allowed) || CPU_COUNT(&overlap)) rejected=1;
-      else admission=encoder_admit(e,input,n,true,generation,offset,&start);
-    }
-    #pragma omp barrier
-    if (!rejected && admission==SOX_DSD_OK) {
-      if (!lane) {
-        ++e->batch_calls;
-        result=fast_primary(e,n,start,&at,publish,opaque,error,&keep);
-        atomic_store_explicit(&b->stop,true,memory_order_release);
-      } else fast_worker(e,n,start);
-    }
-  }
-  if (b->held>e->batch_peak_checkpoint_bytes) e->batch_peak_checkpoint_bytes=b->held;
-  if (rejected) {fast_batch_destroy(b);e->fast_batch=NULL;return result;}
-  if (admission!=SOX_DSD_OK) {*error=admission;*frames=0;return LSX_DSD_BATCH_DSP_ERROR;}
-  return fast_settle(e,b,keep,at,handbacks_before,frames,error,result);
-#else
-  (void)e;(void)input;(void)frames;(void)generation;(void)offset;(void)publish;(void)opaque;(void)error;
-  return LSX_DSD_BATCH_DECLINED;
-#endif
-}
-
 static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     sox_sample_t *output,sox_dsd_packed_block_t *packed,size_t *output_frames)
 {
@@ -948,15 +804,12 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
   if (pcm_f64_check_dsp_env()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
+  if (e->team) {
+    rc=team_finish(e,output,packed,capacity,&produced);
+    if (rc!=SOX_DSD_DONE && rc!=SOX_DSD_NEED_OUTPUT) return rc;
+  }
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  {
-    size_t ignored=0;
-    if (predictive_parallel(e,0,0,capacity,1,packed!=NULL,&ignored,&produced,&rc)) {
-      if (rc!=SOX_DSD_DONE && rc!=SOX_DSD_NEED_OUTPUT) return rc;
-    } else
-#endif
-  for (c=0;c<e->channels;c++) {
+  if (!e->team) for (c=0;c<e->channels;c++) {
     size_t n=capacity, ni=0;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
     sox_dsd_status_t status;
@@ -982,12 +835,9 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     produced=n;rc=status;
     if (pair) ++c;
   }
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  }
-#endif
   if ((uint64_t)produced>UINT64_MAX-e->encoded_frames)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
-  if (!packed && !e->peak_only)
+  if (!e->team && !packed && !e->peak_only)
     for (frame=0;frame<produced;frame++) for (c=0;c<e->channels;c++)
       output[frame*e->channels+c]=e->bits[c*LSX_DSD_F64_ENCODE_OUTPUT+frame];
   e->encoded_frames+=produced;
@@ -998,7 +848,7 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
       return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     e->done=true;
   }
-  publish_packed(e,packed,produced);
+  if (!e->team) publish_packed(e,packed,produced);
   return rc;
 }
 
@@ -1093,10 +943,7 @@ void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *e)
 {
   unsigned channel;
   if (!e) return;
-#if defined(LSX_W7_EXPERIMENTAL_FRONTEND) && defined(HAVE_OPENMP) && defined(__linux__)
-  fast_batch_destroy(e->fast_batch);
-  predictive_destroy(e->predictive);
-#endif
+  encode_team_destroy(e);
   for (channel=0;channel<64;channel++)
     lsx_pcmdsd_destroy(e->channel[channel]);
   lsx_dsd_free(e->edge_planar);lsx_dsd_free(e->planar);lsx_dsd_free(e->bits);

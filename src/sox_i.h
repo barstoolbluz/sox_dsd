@@ -83,6 +83,7 @@ void lsx_dsd_job_memory_end(void);
 int lsx_dsd_memory_check(uint64_t);
 int lsx_dsd_memory_refuse(void);
 int lsx_dsd_memory_claim(uint64_t);
+int lsx_dsd_memory_fits(uint64_t);
 void lsx_dsd_memory_release(uint64_t);
 uint64_t lsx_dsd_memory_used(void);
 size_t lsx_dsd_alloc_charge(size_t);

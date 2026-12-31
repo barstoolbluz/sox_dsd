@@ -162,6 +162,16 @@ struct lsx_pcmdsd {
   unsigned sdm1024_pair_peak_avx2; /* immutable, VL dispatch only */
 #endif
   uint64_t native_received;
+  /* Split operation (dsd_f64.c worker team): the front end up to the scaled
+   * native words and the modulator run in different threads. The front end
+   * owns every field above except the modulator states, sdm.frames and
+   * modulated, which the modulator owns together with the report. Of the
+   * report, the front end writes only input_frames and the clip count. */
+  int split;
+  uint64_t modulated;
+  sox_dsd_status_t front_error;
+  lsx_pcmdsd_failure front_failure;
+  double front_value;
   lsx_pcmdsd_report report;
   sox_dsd_status_t error;
   lsx_pcmdsd_stage_observer observer;
@@ -273,9 +283,6 @@ static sox_dsd_status_t fail_stream(lsx_pcmdsd *p, lsx_pcmdsd_failure why,
 
 enum { PCMDSD_UNPACED, PCMDSD_PACED, PCMDSD_LEGACY_EFFECT,
   PCMDSD_PAIR_PACED, PCMDSD_PAIR_LEGACY };
-
-static size_t edge_pair_bytes(const lsx_pcmdsd *p)
-{return p->edge_pair?sizeof(*p->edge_pair)+2*p->profile->taps*sizeof(double):0;}
 
 static sox_dsd_status_t create_selected(uint32_t source_hz,
     uint32_t native_hz, double scale, unsigned channel,
@@ -786,15 +793,16 @@ static sox_dsd_status_t predictive_failure(lsx_pcmdsd *p,int status)
 static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t n)
 {
   size_t j,take=n;
+  uint64_t *received=p->split?&p->modulated:&p->native_received;
   for (j=0;j<n;++j) {
     if (!isfinite(in[j])) {
       fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,in[j],UINT_MAX);
-      p->report.first_bad_frame=p->native_received+j;return p->error;
+      p->report.first_bad_frame=*received+j;return p->error;
     }
     if (fabs(in[j])>p->report.peak) p->report.peak=fabs(in[j]);
     if (fabs(in[j])>.5) {
       fail_stream(p,LSX_PCMDSD_INTERPOLATION_OVERLOAD,in[j],UINT_MAX);
-      p->report.first_bad_frame=p->native_received+j;return p->error;
+      p->report.first_bad_frame=*received+j;return p->error;
     }
   }
   if (p->profile->sdm512_r15) {
@@ -804,7 +812,16 @@ static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t 
     int status=p->sdm7?lsx_sdm7_stream_push(p->sdm7,in,&take):lsx_sdm12_stream_push(p->sdm12,in,&take);
     if (status || take!=n) return predictive_failure(p,status?status:(p->sdm7?LSX_SDM7_ARGUMENT:BEAM_INVARIANT));
   }
-  p->native_received+=n;return SOX_DSD_OK;
+  *received+=n;return SOX_DSD_OK;
+}
+
+/* The front end of a split channel must not write the shared report. */
+static void pump_failure(lsx_pcmdsd *p,int front,lsx_pcmdsd_failure why,double value)
+{
+  if (!front) fail_stream(p,why,value,UINT_MAX);
+  else if (!p->front_error) {
+    p->front_failure=why;p->front_value=value;p->front_error=SOX_DSD_NUMERIC_ERROR;
+  }
 }
 
 static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
@@ -816,13 +833,15 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
   const double *single=input;
   const lsx_rate_pair *paired=input;
   int r15=p->profile->sdm512_r15;
-  int predictive=(p->sdm12 || p->sdm7 || r15) && !p->peak_only;
+  int predictive=(p->sdm12 || p->sdm7 || r15) && !p->peak_only && !raw_native;
+  const int front=raw_native && p->split;
+  sox_dsd_status_t *error=front?&p->front_error:&p->error;
   *input_n=*output_n=0;
-  if (p->error) return p->error;
+  if (*error) return *error;
   if (p->done) return finish?SOX_DSD_DONE:SOX_DSD_BAD_ARGUMENT;
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
-  if ((!output && !raw_native && !packed) || (!input && available)) return p->error=SOX_DSD_BAD_ARGUMENT;
-  if (!finish && p->finishing) return p->error=SOX_DSD_BAD_ARGUMENT;
+  if ((!output && !raw_native && !packed) || (!input && available)) return *error=SOX_DSD_BAD_ARGUMENT;
+  if (!finish && p->finishing) return *error=SOX_DSD_BAD_ARGUMENT;
   if (finish && !p->finishing) {
     if (!ceil_working(p,&p->working_limit) ||
         !lsx_dsd_count_convert(p->report.input_frames,p->input_hz,
@@ -911,7 +930,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
         size_t index=p->working_pos++;
         double x=p->working[index];
         if (!isfinite(x) || (edge && !isfinite(edge->working[index].reference))) {
-          fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,x,UINT_MAX);goto failed;
+          pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,x);goto failed;
         }
         if (edge?feed_fir_pair(p,edge->working[index]):feed_fir(p,x,&p->filtered[p->filtered_n])) ++p->filtered_n;
       }
@@ -938,7 +957,7 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
         for (j=0;j<take;++j) {
           double v=edge?paired[used+j].continued:single[used+j];
           if (!isfinite(v) || (edge && !isfinite(paired[used+j].reference))) {
-            fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,v,UINT_MAX);goto failed;
+            pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,v);goto failed;
           }
         }
         rc=edge?lsx_rate_f64_process_pair(p->source,paired?paired+used:NULL,&take,edge->working,&got):
@@ -967,10 +986,10 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
   if (!raw_native) p->report.committed_frames+=produced;
   return p->done?SOX_DSD_DONE:(produced==capacity?SOX_DSD_NEED_OUTPUT:SOX_DSD_NEED_INPUT);
 stream_error:
-  fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
+  pump_failure(p,front,LSX_PCMDSD_STREAM_ERROR,0);
 failed:
   *input_n=used;*output_n=0; /* discard ALL output from this call */
-  return p->error;
+  return *error;
 }
 
 sox_dsd_status_t lsx_pcmdsd_process(lsx_pcmdsd *p,const double *in,size_t *ni,
@@ -1045,16 +1064,47 @@ __attribute__((target("avx2"))) static void r7_pair_peak(lsx_pcmdsd *l,lsx_pcmds
   l->sdm.frames=l->sdm1024.state.frames;r->sdm.frames=r->sdm1024.state.frames;
 }
 #endif
+/* Modulate at most one shared block of both lanes. A failed block latches
+ * both channels; l->error is then nonzero. */
+static sox_dsd_status_t pair_modulate(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,
+    size_t n,sox_sample_t *ol,sox_sample_t *orr,uint8_t *bits,size_t stride,int packed)
+{
+  double x[2*LSX_SDM1024_BATCH];
+  size_t i,k;
+  if (!n) return SOX_DSD_OK;
+  for (i=0;i<n;++i) {x[2*i]=a[i];x[2*i+1]=b[i];}
+  k=lsx_sdm1024_process_pair(&l->sdm1024,&r->sdm1024,x,n,bits,stride);
+#ifdef R7_PAIR_PEAK_AVX2
+  if (packed && l->sdm1024_pair_peak_avx2 && r->sdm1024_pair_peak_avx2 &&
+      k==n && !l->sdm1024.state.status && !r->sdm1024.state.status)
+    r7_pair_peak(l,r,a,b,k);
+  else
+#endif
+  {
+  sdm1024_output(l,x,2,bits,ol,k,k+(k<n && l->sdm1024.state.status && l->sdm1024.state.status!=6));
+  sdm1024_output(r,x+1,2,bits+stride,orr,k,k+(k<n && r->sdm1024.state.status && r->sdm1024.state.status!=6));
+  }
+  if (l->sdm1024.state.status || r->sdm1024.state.status || k!=n) {
+    if (l->sdm1024.state.status) sdm1024_failure(l,k<n?a[k]:0.);
+    if (r->sdm1024.state.status) sdm1024_failure(r,k<n?b[k]:0.);
+    if (!l->error && !r->error) fail_stream(l,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
+    /* Both streams terminal, but only actual failing lanes report a
+     * controller rejection. The successful peer retains its prefix. */
+    l->error=r->error=SOX_DSD_NUMERIC_ERROR;
+    return SOX_DSD_NUMERIC_ERROR;
+  }
+  return SOX_DSD_OK;
+}
 /* Both independent SRC pipelines produce the same count from the same timebase.
  * Only the shared-prefix kernel commits physical states. The coordinator never
  * publishes output from a failed call. Raw generation is bounded to one block. */
 static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
     const void *il,const void *ir,size_t *ni,sox_sample_t *ol,sox_sample_t *orr,size_t *no,int finish,uint8_t *packed)
 {
-  double a[LSX_SDM1024_BATCH],b[LSX_SDM1024_BATCH],x[2*LSX_SDM1024_BATCH];
+  double a[LSX_SDM1024_BATCH],b[LSX_SDM1024_BATCH];
   uint8_t scratch[2*((LSX_SDM1024_BATCH+7)/8)]={0};
   uint8_t *bits=packed?packed:scratch;
-  size_t nl=*ni,nr=*ni,ml=*no,mr=*no,k,i,stride=(LSX_SDM1024_BATCH+7)/8;
+  size_t nl=*ni,nr=*ni,ml=*no,mr=*no,stride=(LSX_SDM1024_BATCH+7)/8;
   sox_dsd_status_t al,ar;
   *ni=*no=0;
   if (!lsx_pcmdsd_sdm1024_pair_supported(l,r) || ml>LSX_SDM1024_BATCH) return SOX_DSD_BAD_ARGUMENT;
@@ -1064,29 +1114,7 @@ static sox_dsd_status_t pair_pump(lsx_pcmdsd *l,lsx_pcmdsd *r,
   if (al!=SOX_DSD_NEED_INPUT && al!=SOX_DSD_NEED_OUTPUT && al!=SOX_DSD_DONE) return al;
   if (ar!=SOX_DSD_NEED_INPUT && ar!=SOX_DSD_NEED_OUTPUT && ar!=SOX_DSD_DONE) return ar;
   if (nl!=nr || ml!=mr || al!=ar) return fail_stream(l,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
-  if (ml) {
-    for (i=0;i<ml;++i) {x[2*i]=a[i];x[2*i+1]=b[i];}
-    k=lsx_sdm1024_process_pair(&l->sdm1024,&r->sdm1024,x,ml,bits,stride);
-#ifdef R7_PAIR_PEAK_AVX2
-    if (packed && l->sdm1024_pair_peak_avx2 && r->sdm1024_pair_peak_avx2 &&
-        k==ml && !l->sdm1024.state.status && !r->sdm1024.state.status)
-      r7_pair_peak(l,r,a,b,k);
-    else
-#endif
-    {
-    sdm1024_output(l,x,2,bits,ol,k,k+(k<ml && l->sdm1024.state.status && l->sdm1024.state.status!=6));
-    sdm1024_output(r,x+1,2,bits+stride,orr,k,k+(k<ml && r->sdm1024.state.status && r->sdm1024.state.status!=6));
-    }
-    if (l->sdm1024.state.status || r->sdm1024.state.status || k!=ml) {
-      if (l->sdm1024.state.status) sdm1024_failure(l,k<ml?a[k]:0.);
-      if (r->sdm1024.state.status) sdm1024_failure(r,k<ml?b[k]:0.);
-      if (!l->error && !r->error) fail_stream(l,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
-      /* Both streams terminal, but only actual failing lanes report a
-       * controller rejection. The successful peer retains its prefix. */
-      l->error=r->error=SOX_DSD_NUMERIC_ERROR;
-      return SOX_DSD_NUMERIC_ERROR;
-    }
-  }
+  if (ml && pair_modulate(l,r,a,b,ml,ol,orr,bits,stride,packed!=NULL)!=SOX_DSD_OK) return l->error;
   l->report.committed_frames+=ml;r->report.committed_frames+=ml;
   *ni=nl;*no=ml;return al;
 }
@@ -1156,208 +1184,103 @@ sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *p,lsx_r5_state *s)
   if (!p || !s || !p->profile->sdm256_r5) return SOX_DSD_BAD_ARGUMENT;
   *s=p->sdm256.state;return SOX_DSD_OK;
 }
-/* R11 complete-channel snapshot, narrowed to controllers with inline
- * mutable state. The pointers in saved refer only to this quiescent core's
- * SRCs, ring or immutable plans; never copy a live predictive pool. */
-struct lsx_pcmdsd_fast_checkpoint {
-  const lsx_pcmdsd *owner;
-  lsx_pcmdsd saved;
-  lsx_rate_f64_checkpoint *source,*interpolator;
-  int valid;
-  double ring[];
-};
-int lsx_pcmdsd_fast_batch_supported(const lsx_pcmdsd *p)
+/* Split operation. Call before the first input frame; every later call for
+ * this channel must use the two halves below. A diagnostic observer keeps
+ * the channel serial. commit 0 only asks. */
+int lsx_pcmdsd_split(lsx_pcmdsd *p,int commit)
 {
-  const lsx_pcmdsd_profile *q;
-  if (!p || p->observer || p->admitted || p->peak_only || p->sdm7 || p->sdm12)
-    return 0;
-  q=p->profile;
-  return (q->native_hz==2822400u && (q->sdm10 ||
-          (q->resonator && !strcmp(q->id,LSX_DSD_V3_DSD64_ID)))) ||
-      (q->native_hz==5644800u && q->resonator && !strcmp(q->id,LSX_DSD_V3_DSD128_ID)) ||
-      (q->native_hz==11289600u && q->sdm256_r5 && !strcmp(q->id,LSX_DSD_R5_DSD256_ID));
-}
-size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *b)
-{
-  size_t n,a,c;
-  if (!b) return 0;
-  n=sizeof(*b)+2*b->owner->profile->taps*sizeof(double)+edge_pair_bytes(b->owner);
-  a=lsx_rate_f64_checkpoint_bytes(b->source);c=lsx_rate_f64_checkpoint_bytes(b->interpolator);
-  return a>SIZE_MAX-n || c>SIZE_MAX-n-a ? SIZE_MAX : n+a+c;
-}
-void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *b)
-{
-  if (!b) return;
-  lsx_rate_f64_checkpoint_destroy(b->source);
-  lsx_rate_f64_checkpoint_destroy(b->interpolator);lsx_dsd_free(b);
-}
-int lsx_pcmdsd_fast_save(const lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint **out,
-    const lsx_pcmdsd_fast_checkpoint *previous,size_t byte_limit)
-{
-  lsx_pcmdsd_fast_checkpoint *b;
-  size_t n,a,c,ring_bytes;
-  if (!out || !lsx_pcmdsd_fast_batch_supported(p)) return 0;
-  b=*out;
-  if ((b && b->owner!=p) || (previous && (previous==b || previous->owner!=p || !previous->valid))) return 0;
-  ring_bytes=2*p->profile->taps*sizeof(double);n=sizeof(*b)+ring_bytes+edge_pair_bytes(p);
-  a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,previous?previous->source:NULL);
-  c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,previous?previous->interpolator:NULL);
-  if (n>byte_limit || a>byte_limit-n || c>byte_limit-n-a) return 0;
-  if (!b) {
-    b=lsx_dsd_calloc(1,n);if (!b) return 0;
-    b->owner=p;*out=b;
-  }
-  b->valid=0;
-  if (!lsx_rate_f64_save_after(p->source,&b->source,previous?previous->source:NULL) ||
-      !lsx_rate_f64_save_after(p->interpolator,&b->interpolator,previous?previous->interpolator:NULL)) return 0;
-  b->saved=*p;memcpy(b->ring,p->ring,ring_bytes);
-  if (p->edge_pair) memcpy((char *)b->ring+ring_bytes,p->edge_pair,edge_pair_bytes(p));
-  b->valid=1;
+  if (!p || p->error || p->split || p->peak_only || p->observer || p->admitted ||
+      p->report.input_frames || p->sdm.frames ||
+      !lsx_pcmdsd_f64_profile_supported(p->profile)) return 0;
+  p->split=!!commit;
   return 1;
 }
-int lsx_pcmdsd_fast_restore(lsx_pcmdsd *p,lsx_pcmdsd_fast_checkpoint *b)
+/* Source words to scaled, clipped native words: input is double or, for a
+ * paired channel, lsx_rate_pair. The same scheduler as the serial pump. */
+sox_dsd_status_t lsx_pcmdsd_front(lsx_pcmdsd *p,const void *in,size_t *ni,
+    double *native,size_t *no,int finish)
 {
-  if (!p || !b || !b->valid || b->owner!=p ||
-      !lsx_rate_f64_restore_ready(p->source,b->source) ||
-      !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
-  *p=b->saved;
-  memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
-  if (p->edge_pair) memcpy(p->edge_pair,b->ring+2*p->profile->taps,edge_pair_bytes(p));
-  lsx_rate_f64_restore(p->source,b->source);
-  lsx_rate_f64_restore(p->interpolator,b->interpolator);b->valid=0;return 1;
+  if (!p || !p->split || !ni || !no || !native) return SOX_DSD_BAD_ARGUMENT;
+  return pump(p,in,ni,NULL,no,finish,native,NULL);
+}
+/* Report a front-end failure once no thread uses the channel. */
+sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *p)
+{
+  if (!p->front_error || p->error) return p->error;
+  if (p->front_failure==LSX_PCMDSD_NO_ERROR) return p->error=p->front_error;
+  return fail_stream(p,p->front_failure,p->front_value,UINT_MAX);
+}
+/* Largest number of decisions that a modulator can hold back. */
+size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *p)
+{
+  return p->sdm7?2*(size_t)LSX_SDM7_BLOCK+LSX_SDM7_LOOKAHEAD:
+      p->sdm12?2*(size_t)LSX_SDM12_BLOCK+LSX_SDM12_LOOKAHEAD:
+      p->profile->sdm512_r15?2*(size_t)LSX_SDM512_BLOCK:0;
+}
+/* Modulate n native words into zeroed MSB-first storage for at least
+ * n + lsx_pcmdsd_back_pending() decisions. last ends the stream. */
+sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *p,const double *native,size_t n,
+    int last,uint8_t *packed,size_t *made)
+{
+  const int r15=p->profile->sdm512_r15;
+  size_t at=0,produced=0;
+  *made=0;
+  if (!p->split) return SOX_DSD_BAD_ARGUMENT;
+  if (p->error) return p->error;
+  if (!p->sdm12 && !p->sdm7 && !r15) {
+    sox_dsd_status_t rc=modulate(p,native,NULL,packed,0,n);
+    if (rc!=SOX_DSD_OK) return rc;
+    p->modulated+=n;produced=n;
+  } else for (;;) {
+    int8_t bits[PCMDSD_NATIVE_BATCH];
+    size_t got=PCMDSD_NATIVE_BATCH;
+    int status;
+    if (last && at==n) {
+      status=r15?lsx_sdm512_end(&p->sdm512):p->sdm7?lsx_sdm7_stream_end(p->sdm7):lsx_sdm12_stream_end(p->sdm12,NULL);
+      if (status) return predictive_failure(p,status);
+    }
+    status=r15?lsx_sdm512_read(&p->sdm512,bits,&got):p->sdm7?lsx_sdm7_stream_read(p->sdm7,bits,&got):lsx_sdm12_stream_read(p->sdm12,bits,&got);
+    if (status) return predictive_failure(p,status);
+    emit_int8(NULL,packed,produced,bits,got);
+    produced+=got;p->sdm.frames+=got;
+    if (got) continue;
+    if (at==n) break;
+    got=r15?lsx_sdm512_space(&p->sdm512):p->sdm7?lsx_sdm7_stream_space(p->sdm7):lsx_sdm12_stream_space(p->sdm12);
+    got=min(got,n-at);
+    if (!got) return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
+    if (predictive_accept(p,native+at,got)!=SOX_DSD_OK) return p->error;
+    at+=got;
+  }
+  if (last && (r15?!lsx_sdm512_done(&p->sdm512):p->sdm7?!lsx_sdm7_stream_done(p->sdm7):
+      p->sdm12?!lsx_sdm12_stream_done(p->sdm12):0))
+    return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
+  p->report.committed_frames+=produced;
+  *made=produced;
+  return SOX_DSD_OK;
+}
+/* The DSD1024 shared-prefix stereo controller, as pair_pump. */
+sox_dsd_status_t lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,
+    const double *a,const double *b,size_t n,uint8_t *packed,size_t stride)
+{
+  size_t at=0;
+  if (!l->split || !r->split || !lsx_pcmdsd_sdm1024_pair_supported(l,r)) return SOX_DSD_BAD_ARGUMENT;
+  if (l->error) return l->error;
+  if (r->error) return r->error;
+  l->sdm1024_paired=r->sdm1024_paired=1;
+  while (at<n) {
+    const size_t m=min(n-at,(size_t)LSX_SDM1024_BATCH);
+    /* m is a multiple of eight except in the last step */
+    if (pair_modulate(l,r,a+at,b+at,m,NULL,NULL,packed+at/8,stride,1)!=SOX_DSD_OK)
+      return l->error;
+    at+=m;
+  }
+  l->modulated+=n;r->modulated+=n;
+  l->report.committed_frames+=n;r->report.committed_frames+=n;
+  return SOX_DSD_OK;
 }
 
-/* Private read-only qualification witness: all numerical controller state
- * for these inline families, without opaque plan or monitor pointers. */
-size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
-{
-  const void *state;size_t n;
-  if (!lsx_pcmdsd_fast_batch_supported(p)) return 0;
-  if (p->profile->sdm10) {state=&p->sdm10;n=sizeof(p->sdm10);}
-  else if (p->profile->sdm256_r5) {state=&p->sdm256.state;n=sizeof(p->sdm256.state);}
-  else if (p->profile->native_hz==2822400u) {state=&p->resonator.u.dsd64;n=sizeof(p->resonator.u.dsd64);}
-  else {state=&p->resonator.u.dsd128;n=sizeof(p->resonator.u.dsd128);}
-  if (out && capacity>=n) memcpy(out,state,n);
-  else if (out) return 0;
-  return n;
-}
-
-size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *p,void *out,size_t capacity)
-{
-  size_t n;
-  if (!p) return 0;
-  if (p->sdm7) {
-    sdm7_state state={0};sdm7_stats stats={0};n=sizeof(state)+sizeof(stats);
-    if (!out) return n;
-    if (capacity<n) return 0;
-    lsx_sdm7_stream_state(p->sdm7,&state,&stats);
-    memcpy(out,&state,sizeof(state));memcpy((char *)out+sizeof(state),&stats,sizeof(stats));
-    return n;
-  }
-  if (p->sdm12) {
-    BeamState state={0};n=sizeof(state);
-    if (!out) return n;
-    if (capacity<n || lsx_sdm12_stream_state(p->sdm12,&state)!=BEAM_OK) return 0;
-    memcpy(out,&state,n);return n;
-  }
-  return 0;
-}
-struct lsx_pcmdsd_predictive_checkpoint {
-  const lsx_pcmdsd *owner;
-  lsx_pcmdsd saved;
-  lsx_rate_f64_checkpoint *source,*interpolator;
-  lsx_sdm7_stream *sdm7;
-  lsx_sdm12_stream *sdm12;
-  int valid;
-  double ring[];
-};
-int lsx_pcmdsd_predictive_safe(const lsx_pcmdsd *p)
-{
-  return p && p->profile && p->profile->native_hz==2822400u &&
-      !p->observer && !p->admitted && !p->peak_only &&
-      (p->sdm7?lsx_sdm7_stream_checkpoint_safe(p->sdm7):
-       p->sdm12?lsx_sdm12_stream_checkpoint_safe(p->sdm12):0);
-}
-size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *p)
-{
-  return p && p->sdm7?lsx_sdm7_stream_pending(p->sdm7):
-      p && p->sdm12?lsx_sdm12_stream_pending(p->sdm12):0;
-}
-/* Even draining the entire existing SRC cannot exceed the original
- * source-count holdback. If the offered block cannot fill the predictive
- * input queue, team creation and a large rollback copy buy no planning. */
-int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *p,size_t offered)
-{
-  uint64_t allowed;
-  size_t space;
-  if (!p || (!p->sdm7 && !p->sdm12)) return 0;
-  if (offered>UINT64_MAX-p->report.input_frames ||
-      !lsx_dsd_count_convert(p->report.input_frames+offered,p->input_hz,
-          p->profile->native_hz,&allowed) || allowed<p->native_received) return 1;
-  space=p->sdm7?lsx_sdm7_stream_space(p->sdm7):lsx_sdm12_stream_space(p->sdm12);
-  return allowed-p->native_received>=space;
-}
-int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *a,lsx_pcmdsd *b)
-{return a && b && lsx_sdm12_stream_prepare_pair(a->sdm12,b->sdm12);}
-int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *p)
-{return p && lsx_sdm12_stream_pair_ready(p->sdm12);}
-void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *p,int active)
-{if (p) lsx_sdm12_stream_pair_active(p->sdm12,active);}
-static size_t predictive_snapshot_fixed(const lsx_pcmdsd *p)
-{return sizeof(lsx_pcmdsd_predictive_checkpoint)+2*p->profile->taps*sizeof(double)+edge_pair_bytes(p);}
-size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *b)
-{
-  size_t n,a,c,k;
-  if (!b) return 0;
-  n=predictive_snapshot_fixed(b->owner);
-  k=b->sdm7?lsx_sdm7_stream_checkpoint_bytes():b->sdm12?lsx_sdm12_stream_checkpoint_bytes():0;
-  a=lsx_rate_f64_checkpoint_bytes(b->source);c=lsx_rate_f64_checkpoint_bytes(b->interpolator);
-  return k>SIZE_MAX-n || a>SIZE_MAX-n-k || c>SIZE_MAX-n-k-a ? SIZE_MAX : n+k+a+c;
-}
-void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *b)
-{
-  if (!b) return;
-  lsx_rate_f64_checkpoint_destroy(b->source);
-  lsx_rate_f64_checkpoint_destroy(b->interpolator);
-  lsx_sdm7_stream_destroy(b->sdm7);lsx_sdm12_stream_destroy(b->sdm12);lsx_dsd_free(b);
-}
-int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint **out,size_t byte_limit)
-{
-  lsx_pcmdsd_predictive_checkpoint *b;
-  size_t n,k,a,c;
-  if (!out || !lsx_pcmdsd_predictive_safe(p)) return 0;
-  b=*out;
-  if (b && b->owner!=p) return 0;
-  n=predictive_snapshot_fixed(p);
-  k=p->sdm7?lsx_sdm7_stream_checkpoint_bytes():lsx_sdm12_stream_checkpoint_bytes();
-  a=lsx_rate_f64_checkpoint_required(p->source,b?b->source:NULL,NULL);
-  c=lsx_rate_f64_checkpoint_required(p->interpolator,b?b->interpolator:NULL,NULL);
-  if (n>byte_limit || k>byte_limit-n || a>byte_limit-n-k || c>byte_limit-n-k-a) return 0;
-  if (!b) {b=lsx_dsd_calloc(1,n);if (!b) return 0;b->owner=p;*out=b;}
-  b->valid=0;
-  if (!lsx_rate_f64_save(p->source,&b->source) ||
-      !lsx_rate_f64_save(p->interpolator,&b->interpolator) ||
-      (p->sdm7 && !lsx_sdm7_stream_save(p->sdm7,&b->sdm7)) ||
-      (p->sdm12 && !lsx_sdm12_stream_save(p->sdm12,&b->sdm12))) return 0;
-  b->saved=*p;memcpy(b->ring,p->ring,2*p->profile->taps*sizeof(double));
-  if (p->edge_pair) memcpy(b->ring+2*p->profile->taps,p->edge_pair,edge_pair_bytes(p));
-  b->valid=1;
-  return 1;
-}
-int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *p,lsx_pcmdsd_predictive_checkpoint *b)
-{
-  if (!p || !b || !b->valid || b->owner!=p || !lsx_pcmdsd_predictive_safe(p) ||
-      !lsx_rate_f64_restore_ready(p->source,b->source) ||
-      !lsx_rate_f64_restore_ready(p->interpolator,b->interpolator)) return 0;
-  *p=b->saved;memcpy(p->ring,b->ring,2*p->profile->taps*sizeof(double));
-  if (p->edge_pair) memcpy(p->edge_pair,b->ring+2*p->profile->taps,edge_pair_bytes(p));
-  lsx_rate_f64_restore(p->source,b->source);lsx_rate_f64_restore(p->interpolator,b->interpolator);
-  if (p->sdm7) lsx_sdm7_stream_restore(p->sdm7,b->sdm7);
-  if (p->sdm12) lsx_sdm12_stream_restore(p->sdm12,b->sdm12);
-  b->valid=0;return 1;
-}
 /* The ordinary native-precision coordinator serializes complete lane
- * calls. Legacy effect flows and experimental concurrent lanes do not
+ * calls. Legacy effect flows and the threaded coordinator do not
  * enter this ownership transfer. */
 void lsx_pcmdsd_serial_handoff(lsx_pcmdsd *next,lsx_pcmdsd *previous)
 {

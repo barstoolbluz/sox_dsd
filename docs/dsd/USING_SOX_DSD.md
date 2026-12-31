@@ -377,8 +377,15 @@ zero workers may run. One warning per affected channel gives requested and
 minimum effective workers over calls committing at least 4096 samples, with
 the cause when known. Short final calls are excluded and encoding continues.
 The report records actual backend and effective worker range for eligible calls. `--multi-threaded` enables concurrent channel flows
-where supported by the legacy SoX effects chain. The native binary64
-coordinator calls channels serially and reuses the same physical-core group.
+where supported by the legacy SoX effects chain. With
+`--precision 64` it runs the front end and the modulator of every encoder
+channel, and every decoder channel, in their own threads, up to
+`OMP_NUM_THREADS` and the permitted CPUs. Speculative SDM-7 and SDM-12
+workers then use a separate physical-core group per channel. Without it the
+native binary64 coordinator calls channels serially and reuses the same
+physical-core group. The output does not depend on the number of threads.
+`-V3` prints the number in use, for example `native DSD encode: 5 thread(s)`;
+it is 1 when a small memory budget leaves no room for workers.
 Worker settings do not change the bits.
 The frozen R16 profile improves audio-band residual at the cost of increased
 ultrasonic residual in some bands. See [integration and qualification](SDM12_R16_INTEGRATION.md).

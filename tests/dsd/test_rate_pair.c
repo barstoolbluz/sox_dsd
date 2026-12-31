@@ -29,18 +29,11 @@ static void process_plain(lsx_rate_f64_t *r,const double *in,size_t n,double *ou
 }
 static void process_pair(lsx_rate_f64_t *p,const lsx_rate_pair *in,size_t n,lsx_rate_pair *out,size_t cap)
 {
-  size_t used=0,made=0;lsx_rate_f64_checkpoint *checkpoint=NULL;
-  /* Capture nonempty FIFO state, then consume and roll back. */
+  size_t used=0,made=0;
   {
     size_t a=17,b=19;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in,&a,out,&b);
     assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a);used=a;made=b;
   }
-  assert(lsx_rate_f64_save(p,&checkpoint));
-  {
-    size_t a=n-used,b=17;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in+used,&a,out+made,&b);
-    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a||b);
-  }
-  assert(lsx_rate_f64_restore_ready(p,checkpoint));lsx_rate_f64_restore(p,checkpoint);
   while(used<n){
     size_t a=n-used,b=cap-made;sox_dsd_status_t st=lsx_rate_f64_process_pair(p,in+used,&a,out+made,&b);
     assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(a||b);used+=a;made+=b;
@@ -49,7 +42,6 @@ static void process_pair(lsx_rate_f64_t *p,const lsx_rate_pair *in,size_t n,lsx_
     size_t b=cap-made;sox_dsd_status_t st=lsx_rate_f64_finish_pair(p,cap,out+made,&b);
     assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);assert(b);made+=b;
   }
-  lsx_rate_f64_checkpoint_destroy(checkpoint);
 }
 static lsx_rate_pair *run(const lsx_rate_pair *in,size_t n,unsigned f,unsigned t,size_t reach,unsigned exact)
 {
@@ -342,52 +334,67 @@ static void composite(const char *id,unsigned source,unsigned exact)
   lsx_pcmdsd_destroy(r);lsx_pcmdsd_destroy(p);lsx_pcmdsd_destroy(s);
   free(x.v);free(y.v);free(z.v);free(in);free(same);free(ref);
 }
-/* Speculative channel snapshots must restore the paired reference too. */
-static void checkpoints(const char *id,unsigned predictive)
+/* The two halves of a split channel (worker team) must give the decisions of
+ * the serial pump, for paired input and any block sizes. */
+static void split(const char *id)
 {
   const lsx_pcmdsd_profile *q=encoder_profile(id);
   const unsigned source=176400;
-  size_t n=source/25u,made[2]={0,0};
+  size_t n=source/25u,made=0,used=0,out=0,step=0;
   lsx_rate_pair *in=calloc(n,sizeof(*in));
-  size_t cap=(size_t)((uint64_t)n*q->native_hz/source)+1024;
-  sox_sample_t *bits[2]={calloc(cap,sizeof(sox_sample_t)),calloc(cap,sizeof(sox_sample_t))};
-  assert(q && in && bits[0] && bits[1]);
+  const size_t room=70000,cap=(size_t)((uint64_t)n*q->native_hz/source)+1024;
+  sox_sample_t *bits=calloc(cap,sizeof(*bits));
+  double *native=calloc(room,sizeof(*native));
+  uint8_t *packed;
+  lsx_pcmdsd *p=NULL,*s=NULL;
+  size_t hold;
+  int done=0;
+  assert(q && in && bits && native);
   synthetic(in,n,source,7);
-  for (unsigned j=0;j<2;++j) {
-    lsx_pcmdsd *p=NULL;size_t used=0;unsigned step=0;
-    assert(lsx_pcmdsd_create_profile_pair(source,q,1.,0,0,0,1,NULL,&p)==SOX_DSD_OK);
-    lsx_pcmdsd_set_clip(p,1);lsx_pcmdsd_set_gain(p,.9);
-    while (used<n) {
-      size_t take=n-used<300?n-used:300,got=512;
-      if (j && step%3==1) {
-        /* Advance a long speculative run through every paired buffer, then
-         * roll back to the snapshot. */
-        lsx_pcmdsd_fast_checkpoint *f=NULL;lsx_pcmdsd_predictive_checkpoint *g=NULL;
-        sox_sample_t scratch[512];size_t ahead=used;
-        assert(predictive?lsx_pcmdsd_predictive_save(p,&g,SIZE_MAX):lsx_pcmdsd_fast_save(p,&f,NULL,SIZE_MAX));
-        for (unsigned k=0;k<64 && ahead<n;++k) {
-          size_t a=n-ahead,b=512;
-          sox_dsd_status_t ss=lsx_pcmdsd_process_pair(p,in+ahead,&a,scratch,&b);
-          assert(ss==SOX_DSD_NEED_INPUT||ss==SOX_DSD_NEED_OUTPUT);ahead+=a;
-        }
-        assert(predictive?lsx_pcmdsd_predictive_restore(p,g):lsx_pcmdsd_fast_restore(p,f));
-        lsx_pcmdsd_predictive_checkpoint_destroy(g);lsx_pcmdsd_fast_checkpoint_destroy(f);
-      }
-      sox_dsd_status_t st=lsx_pcmdsd_process_pair(p,in+used,&take,bits[j]+made[j],&got);
-      assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(take||got);
-      used+=take;made[j]+=got;++step;assert(made[j]+512<=cap);
-    }
-    for (;;) {
-      size_t got=512;sox_dsd_status_t st=lsx_pcmdsd_finish(p,bits[j]+made[j],&got);
-      assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);made[j]+=got;
-      if (st==SOX_DSD_DONE) break;
-      assert(got && made[j]+512<=cap);
-    }
-    lsx_pcmdsd_destroy(p);
+  assert(lsx_pcmdsd_create_profile_pair(source,q,1.,0,0,0,1,NULL,&p)==SOX_DSD_OK);
+  assert(lsx_pcmdsd_create_profile_pair(source,q,1.,0,0,0,1,NULL,&s)==SOX_DSD_OK);
+  lsx_pcmdsd_set_clip(p,1);lsx_pcmdsd_set_gain(p,.9);
+  lsx_pcmdsd_set_clip(s,1);lsx_pcmdsd_set_gain(s,.9);
+  while (used<n) {
+    size_t take=n-used<300?n-used:300,got=512;
+    sox_dsd_status_t st=lsx_pcmdsd_process_pair(p,in+used,&take,bits+made,&got);
+    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT);assert(take||got);
+    used+=take;made+=got;assert(made+512<=cap);
   }
-  assert(made[0]==made[1] && !memcmp(bits[0],bits[1],made[0]*sizeof(sox_sample_t)));
-  printf("PASS %s checkpoint %s restore of paired state, %zu bits\n",id,predictive?"predictive":"fast",made[0]);
-  free(in);free(bits[0]);free(bits[1]);
+  for (;;) {
+    size_t got=512;sox_dsd_status_t st=lsx_pcmdsd_finish(p,bits+made,&got);
+    assert(st==SOX_DSD_DONE||st==SOX_DSD_NEED_OUTPUT);made+=got;
+    if (st==SOX_DSD_DONE) break;
+    assert(got && made+512<=cap);
+  }
+  assert(lsx_pcmdsd_split(s,1) && !lsx_pcmdsd_split(s,1));
+  hold=(room+lsx_pcmdsd_back_pending(s)+7)/8;
+  packed=calloc(hold,1);assert(packed);
+  used=0;
+  while (!done) {
+    size_t take=1+(++step*733)%1500,got=1+(step*48271)%room,k,made_now;
+    sox_dsd_status_t st;
+    if (take>n-used) take=n-used;
+    st=lsx_pcmdsd_front(s,used<n?in+used:NULL,&take,native,&got,used==n);
+    assert(st==SOX_DSD_NEED_INPUT||st==SOX_DSD_NEED_OUTPUT||st==SOX_DSD_DONE);
+    used+=take;done=st==SOX_DSD_DONE;
+    memset(packed,0,hold);
+    assert(lsx_pcmdsd_back(s,native,got,done,packed,&made_now)==SOX_DSD_OK);
+    for (k=0;k<made_now;++k,++out) {
+      assert(out<made);
+      assert(((packed[k/8]>>(7-k%8))&1u)==(bits[out]>0));
+    }
+  }
+  assert(out==made);
+  {
+    lsx_pcmdsd_report a,b;
+    assert(lsx_pcmdsd_report_get(p,&a)==SOX_DSD_OK && lsx_pcmdsd_report_get(s,&b)==SOX_DSD_OK);
+    assert(a.input_frames==b.input_frames && a.committed_frames==b.committed_frames &&
+        a.clipped_native_samples==b.clipped_native_samples && a.peak==b.peak);
+  }
+  printf("PASS %s split front end and modulator, %zu decisions\n",id,made);
+  lsx_pcmdsd_destroy(p);lsx_pcmdsd_destroy(s);
+  free(in);free(bits);free(native);free(packed);
 }
 /* Binary64 stereo encoder: paired input keeps the profile's own channel
  * scheduler (the DSD1024 stereo pair pump included) and packed output. */
@@ -496,9 +503,10 @@ static int synthetic_suite(int argc,char **argv)
       for (size_t i=0;i<sizeof(sources)/sizeof(*sources);++i)
         for (unsigned exact=0;exact<=1;++exact) composite(encoders[j],sources[i],exact);
   if (selected(argc,argv,"checkpoint")) {
-    checkpoints("encode.mastering.v3.dsd64",0);checkpoints("encode.mastering.v3.dsd128",0);
-    checkpoints("encode.sdm10.v1.dsd64",0);checkpoints("encode.mastering.v4.dsd256",0);
-    checkpoints("encode.sdm7.v1.dsd64",1);checkpoints("encode.sdm12.v1.dsd64",1);
+    split("encode.mastering.v3.dsd64");split("encode.mastering.v3.dsd128");
+    split("encode.sdm10.v1.dsd64");split("encode.mastering.v4.dsd256");
+    split("encode.sdm7.v1.dsd64");split("encode.sdm12.v1.dsd64");
+    split(LSX_DSD_R15_DSD512_ID);split(lsx_dsd_encode_id_SDM1024);
   }
   if (selected(argc,argv,"stereo")) {
     static const char *const f64[]={"encode.mastering.v3.dsd64","encode.mastering.v3.dsd128",

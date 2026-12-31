@@ -405,6 +405,20 @@ int lsx_dsd_memory_claim(uint64_t bytes)
   return ok?1:mem_refuse();
 }
 
+/* Would an optional claim leave the mandatory path room to grow? Optional
+ * storage (worker teams) must never cause a refusal that serial operation
+ * would not see, so this check neither refuses nor latches. Keep half of
+ * the remaining budget, and at least 16 MiB, for the job itself. */
+int lsx_dsd_memory_fits(uint64_t bytes)
+{
+  const uint64_t floor=UINT64_C(16)*1024*1024;
+  uint64_t left;
+  mem_lock();
+  left=!dsd_mem_active?UINT64_MAX:dsd_mem_used<dsd_mem_limit?dsd_mem_limit-dsd_mem_used:0;
+  mem_unlock();
+  return left>floor && bytes<=left-floor && bytes<=left/2;
+}
+
 void lsx_dsd_memory_release(uint64_t bytes)
 {
   mem_lock();

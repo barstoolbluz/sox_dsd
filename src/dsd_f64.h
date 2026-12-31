@@ -69,13 +69,7 @@ typedef struct lsx_pcmdsd lsx_pcmdsd;
 #define LSX_DSD_F64_ENCODE_OUTPUT 512u
 typedef struct {
   lsx_pcmdsd *channel[64];
-  int frontend_selected; /* immutable after first accepted startup */
-  struct lsx_dsd_f64_fast_batch *fast_batch;
-  uint64_t batch_calls,batch_worker_steps,batch_accepted_steps,batch_handbacks;
-  size_t batch_peak_checkpoint_bytes;
-  struct lsx_dsd_f64_predictive *predictive;
-  uint64_t predictive_steps,predictive_refusals,predictive_restores;
-  size_t predictive_peak_checkpoint_bytes;
+  struct lsx_dsd_f64_encode_team *team; /* NULL: serial */
   double *planar;
   lsx_rate_pair *edge_planar;
   sox_sample_t *bits;
@@ -113,18 +107,13 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
 sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
     const double *, size_t *, uint64_t generation, size_t offset,
     sox_sample_t *, size_t *);
-/* Experimental W6A direct stereo packed batch. Only the original logical
- * call is publishable. Callback owns the sink, does not inspect live cores
- * or retain the descriptor, and stops on any writer/cancellation refusal. */
-typedef enum {LSX_DSD_BATCH_DECLINED,LSX_DSD_BATCH_PROGRESS,
-  LSX_DSD_BATCH_DSP_ERROR,LSX_DSD_BATCH_STOP} lsx_dsd_f64_batch_result;
-typedef bool (*lsx_dsd_f64_batch_publish)(void *,const sox_dsd_packed_block_t *,size_t,size_t);
-/* Common experimental selector: 0 serial, 1 fast batch, 2 predictive step. */
-int lsx_dsd_f64_enable_frontend(lsx_dsd_f64_encoder *);
-int lsx_dsd_f64_enable_fast_batch(lsx_dsd_f64_encoder *);
-lsx_dsd_f64_batch_result lsx_dsd_f64_encode_batch(lsx_dsd_f64_encoder *,
-    const double *,size_t *,uint64_t generation,size_t offset,
-    lsx_dsd_f64_batch_publish,void *,sox_dsd_status_t *);
+/* Optional worker team (dsd_team.h), given before the first input frame.
+ * Decisions, reports and failures are those of the serial encoder; only the
+ * delay between a source frame and its decisions differs. */
+struct lsx_dsd_team;
+int lsx_dsd_f64_encode_threads(lsx_dsd_f64_encoder *,struct lsx_dsd_team *);
+void lsx_dsd_f64_encode_quiesce(lsx_dsd_f64_encoder *);
+size_t lsx_dsd_f64_encode_capacity(const lsx_dsd_f64_encoder *,int packed);
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
 /* Optional private packed result, borrowed until the next encoder call.
@@ -150,7 +139,6 @@ typedef void (*lsx_dsd_f64_admission_observer)(void *opaque,
     const double *words, size_t frames);
 void lsx_dsd_f64_encode_observe_admitted(lsx_dsd_f64_encoder *,
     unsigned channel, lsx_dsd_f64_admission_observer, void *opaque);
-int lsx_dsd_f64_enable_predictive(lsx_dsd_f64_encoder *);
 void lsx_dsd_f64_encode_destroy(lsx_dsd_f64_encoder *encoder);
 
 /* Phase 06B: one qualified decoder, bounded PCM64 staging FIFO, ordered

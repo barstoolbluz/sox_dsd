@@ -149,30 +149,15 @@ sox_dsd_status_t lsx_pcmdsd_report_get(const lsx_pcmdsd *, lsx_pcmdsd_report *);
 /* Diagnostic continuation snapshot. Pointers are cleared; the test harness
  * reconstructs opaque SRC/FIR history by deterministic replay, not reset. */
 sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
-/* W6A independent inline-state stereo batch. Quiescent save/restore only. */
-typedef struct lsx_pcmdsd_fast_checkpoint lsx_pcmdsd_fast_checkpoint;
-int lsx_pcmdsd_fast_batch_supported(const lsx_pcmdsd *);
-int lsx_pcmdsd_fast_save(const lsx_pcmdsd *,lsx_pcmdsd_fast_checkpoint **,
-    const lsx_pcmdsd_fast_checkpoint *,size_t byte_limit);
-int lsx_pcmdsd_fast_restore(lsx_pcmdsd *,lsx_pcmdsd_fast_checkpoint *);
-size_t lsx_pcmdsd_fast_checkpoint_bytes(const lsx_pcmdsd_fast_checkpoint *);
-size_t lsx_pcmdsd_fast_state_get(const lsx_pcmdsd *,void *,size_t);
-void lsx_pcmdsd_fast_checkpoint_destroy(lsx_pcmdsd_fast_checkpoint *);
-/* Private W6A quiescent predictive rollback: independent FIFO anchor,
- * caller-supplied allocation ceiling, no live worker pool. */
-typedef struct lsx_pcmdsd_predictive_checkpoint lsx_pcmdsd_predictive_checkpoint;
-int lsx_pcmdsd_predictive_safe(const lsx_pcmdsd *);
-int lsx_pcmdsd_predictive_save(const lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint **,size_t);
-int lsx_pcmdsd_predictive_restore(lsx_pcmdsd *,lsx_pcmdsd_predictive_checkpoint *);
-size_t lsx_pcmdsd_predictive_checkpoint_bytes(const lsx_pcmdsd_predictive_checkpoint *);
-void lsx_pcmdsd_predictive_checkpoint_destroy(lsx_pcmdsd_predictive_checkpoint *);
-size_t lsx_pcmdsd_predictive_pending(const lsx_pcmdsd *);
-/* Qualification-only observation of actual predictive numerical state. */
-size_t lsx_pcmdsd_predictive_state_get(const lsx_pcmdsd *,void *,size_t);
-int lsx_pcmdsd_predictive_may_plan(const lsx_pcmdsd *,size_t);
-int lsx_pcmdsd_prepare_sdm12_pair(lsx_pcmdsd *,lsx_pcmdsd *);
-int lsx_pcmdsd_sdm12_pair_ready(const lsx_pcmdsd *);
-void lsx_pcmdsd_sdm12_pair_active(lsx_pcmdsd *,int);
+/* Split operation for the native binary64 worker team (dsd_f64.c): the front
+ * end and the modulator of one channel may run in different threads. */
+int lsx_pcmdsd_split(lsx_pcmdsd *,int commit);
+sox_dsd_status_t lsx_pcmdsd_front(lsx_pcmdsd *,const void *,size_t *,double *,size_t *,int finish);
+sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *);
+size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *);
+sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *,const double *,size_t,int last,uint8_t *,size_t *);
+sox_dsd_status_t lsx_pcmdsd_back_pair(lsx_pcmdsd *,lsx_pcmdsd *,const double *,const double *,
+    size_t,uint8_t *,size_t stride);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 void lsx_pcmdsd_serial_handoff(lsx_pcmdsd *next,lsx_pcmdsd *previous);
 /* R5 native diagnostic snapshot, not a public ABI. */

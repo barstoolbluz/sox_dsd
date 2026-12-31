@@ -52,6 +52,12 @@ sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);
 sox_dsd_status_t lsx_dsd_decoder_create_paired(const sox_dsd_decode_options_t *,
     sox_dsd_decoder_t **);
 int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *);
+/* One member of a one-decoder-per-channel group (dsd_f64_decode.c): its
+ * report states the group's channel count, and it writes no diagnostics,
+ * because another thread than the coordinator may run it. */
+void lsx_dsd_decoder_set_member(sox_dsd_decoder_t *, unsigned channels);
+/* Nonzero once the reference is parked; gives the native frame of that. */
+int lsx_dsd_decoder_parked(const sox_dsd_decoder_t *, uint64_t *native_frame);
 sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *,
     const sox_sample_t *, size_t *, double *, double *, size_t *);
 sox_dsd_status_t lsx_dsd_decoder_process_packed_ref(sox_dsd_decoder_t *,

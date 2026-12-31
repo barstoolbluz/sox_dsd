@@ -2014,13 +2014,10 @@ struct lsx_rate_f64 {
   rate_t rate;
   rate_shared_t shared;
   /* Lifetime operations serialized by the job owner; DSP only reads coefs.
-   * Checkpoints borrow the immutable group pointer, never the count. */
+   * The members share the count through this immutable pointer. */
   size_t *shared_refs;
   uint32_t input_hz, output_hz;
   uint64_t accepted, delivered, final_frames;
-  /* Scratch identity, not DSP state: only rate_input/rate_process write
-   * FIFO storage; rate_output only advances the final FIFO read cursor. */
-  uint64_t fifo_epoch;
   uint64_t padding_limit; /* bounded support, private paced encoder */
   uint64_t padding_charge; /* one live zero batch, not the virtual sequence */
   unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
@@ -2352,7 +2349,7 @@ sox_dsd_status_t lsx_rate_f64_clone_pristine(const lsx_rate_f64_t *donor,
   if (!out) return SOX_DSD_BAD_ARGUMENT;
   *out=NULL;
   if (!donor || !donor->paced || donor->accepted || donor->delivered ||
-      donor->fifo_epoch || donor->finishing || donor->done || donor->error ||
+      donor->finishing || donor->done || donor->error ||
       (!donor->identity && (!donor->shared_refs || *donor->shared_refs==SIZE_MAX)))
     return SOX_DSD_BAD_ARGUMENT;
   ctx=lsx_dsd_malloc(sizeof(*ctx));
@@ -2440,7 +2437,6 @@ static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, void *output,
   if (!lsx_fifo_occupancy(&ctx->rate.stages[ctx->rate.num_stages].fifo)) {
     if (!rate_f64_deferred_final(ctx)) return 0;
     stage_t *last=&ctx->rate.stages[ctx->rate.num_stages-1];
-    if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
     rate_stage_run(last,1);
     if (last->failed) {ctx->error=SOX_DSD_NUMERIC_ERROR;return 0;}
     if (!lsx_fifo_occupancy(&(last+1)->fifo)) return 0;
@@ -2506,7 +2502,6 @@ static sox_dsd_status_t rate_f64_process(lsx_rate_f64_t *ctx,
       size_t take = min(avail - used, (size_t)128);
       if (ctx->rate.samples_in > INT64_MAX - (int64_t)take)
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
-      if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
       if (!rate_f64_input(ctx,(const char *)input+used*width,take)) return ctx->error;
       ctx->accepted += take;
       used += take;
@@ -2563,7 +2558,6 @@ static sox_dsd_status_t rate_f64_finish(lsx_rate_f64_t *ctx,
         (uint64_t)(ctx->rate.samples_in - (int64_t)ctx->accepted) > ctx->padding_limit)
       return ctx->error = SOX_DSD_NUMERIC_ERROR;
     {
-      if (ctx->fifo_epoch!=UINT64_MAX) ++ctx->fifo_epoch;
       if (paired) {
         lsx_rate_pair zeros[128]={0};
         if (!rate_f64_input(ctx,zeros,128)) return ctx->error;
@@ -2593,206 +2587,6 @@ sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *ctx,const lsx_rate_pa
 {return rate_f64_process(ctx,input,ni,output,no,1);}
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *ctx,uint64_t n,lsx_rate_pair *output,size_t *no)
 {return rate_f64_finish(ctx,n,output,no,1);}
-
-/* A channel step is speculative until the coordinator has checked every
- * earlier channel. Save live FIFO bytes, not filter coefficients or unused
- * allocation contents. Restore by exchanging storage so the failure path
- * needs no allocation, even if processing emptied or grew a FIFO. */
-struct lsx_rate_f64_checkpoint {
-  const lsx_rate_f64_t *owner;
-  lsx_rate_f64_t saved;
-  stage_t *stages;
-  size_t count;
-  /* A shared snapshot borrows only the bytes, never stage metadata.
-   * All members of an ordered batch stay alive until the batch ends. */
-  struct lsx_rate_f64_checkpoint *anchor;
-  uint64_t stamp, anchor_stamp;
-  int valid;
-};
-
-void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *b)
-{
-  size_t i;
-  if (!b) return;
-  for (i=0;i<b->count;++i) {
-    free(b->stages[i].fifo.data);
-    lsx_dsd_memory_release(b->stages[i].fifo.allocation);
-  }
-  lsx_dsd_free(b->stages);
-  lsx_dsd_free(b);
-}
-
-static lsx_rate_f64_checkpoint *rate_f64_anchor(const lsx_rate_f64_t *ctx,
-    const lsx_rate_f64_checkpoint *b,const lsx_rate_f64_checkpoint *previous,size_t count)
-{
-  lsx_rate_f64_checkpoint *anchor=NULL;
-  size_t i;
-  if (previous && previous!=b && previous->valid && previous->owner==ctx &&
-      previous->count==count && ctx->fifo_epoch!=UINT64_MAX &&
-      previous->saved.fifo_epoch==ctx->fifo_epoch) {
-    lsx_rate_f64_checkpoint *a=previous->anchor;
-    if (a && a!=b && a->valid && a->anchor==a && a->owner==ctx &&
-        a->count==count && a->stamp!=UINT64_MAX &&
-        a->stamp==previous->anchor_stamp &&
-        a->saved.fifo_epoch==ctx->fifo_epoch) {
-      /* Same write epoch; every active interval must be a subset of the
-       * copied interval. Reading can advance begin, but cannot alter bytes. */
-      for (i=0;i<count;++i) {
-        const fifo_t *live=&ctx->rate.stages[i].fifo, *saved=&a->stages[i].fifo;
-        if (live->item_size!=saved->item_size || live->end!=saved->end ||
-            live->begin<saved->begin || live->begin>live->end) break;
-      }
-      if (i==count) anchor=a;
-    }
-  }
-  return anchor;
-}
-
-/* Requested allocation footprint after a successful save (not allocator
- * peak RSS or realloc's internal temporary). The producer owns both inputs;
- * the exact same alias predicate is used by rate_f64_save below. */
-size_t lsx_rate_f64_checkpoint_required(const lsx_rate_f64_t *ctx,
-    const lsx_rate_f64_checkpoint *b,const lsx_rate_f64_checkpoint *previous)
-{
-  size_t i,count,n;
-  const lsx_rate_f64_checkpoint *anchor;
-  if (!ctx || ctx->rate.lpc_buffer) return SIZE_MAX;
-  count=ctx->identity?0:(size_t)ctx->rate.num_stages+1;
-  if ((b && (b->owner!=ctx || b->count!=count)) ||
-      count>(SIZE_MAX-sizeof(*b))/sizeof(*b->stages)) return SIZE_MAX;
-  anchor=rate_f64_anchor(ctx,b,previous,count);
-  n=sizeof(*b)+count*sizeof(*b->stages);
-  for (i=0;i<count;++i) {
-    size_t allocation=b?b->stages[i].fifo.allocation:0;
-    if (!anchor && ctx->rate.stages[i].fifo.end>allocation)
-      allocation=ctx->rate.stages[i].fifo.end;
-    if (allocation>SIZE_MAX-n) return SIZE_MAX;
-    n+=allocation;
-  }
-  return n;
-}
-
-/* Only the ordered batch API may borrow from the immediately previous
- * successful save. A restore consumes the group (no second restoration
- * from an alias); all slots remain allocated until the batch is discarded.
- * Mutation epochs saturate rather than wrap. Stamps prevent stale aliases
- * from silently referring to a reused anchor. */
-static int rate_f64_save(const lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint **out,
-    const lsx_rate_f64_checkpoint *previous)
-{
-  lsx_rate_f64_checkpoint *b, *anchor=NULL;
-  size_t i, count;
-  if (!ctx || !out) return 0;
-  /* The private finite SRC never enables the legacy LPC extension. */
-  if (ctx->rate.lpc_buffer) return 0;
-  count=ctx->identity?0:(size_t)ctx->rate.num_stages+1;
-  b=*out;
-  if (!b) {
-    b=lsx_dsd_calloc(1,sizeof(*b));
-    if (!b) return 0;
-    if (count) {
-      b->stages=lsx_dsd_calloc(count,sizeof(*b->stages));
-      if (!b->stages) {lsx_dsd_free(b);return 0;}
-    }
-    b->owner=ctx;b->count=count;*out=b;
-  }
-  b->valid=0;
-  if (b->owner!=ctx || b->count!=count) return 0;
-  if (b->stamp!=UINT64_MAX) ++b->stamp;
-  anchor=rate_f64_anchor(ctx,b,previous,count);
-  for (i=0;i<count;++i) {
-    const stage_t *src=&ctx->rate.stages[i];
-    stage_t *dst=&b->stages[i];
-    char *data=dst->fifo.data;
-    size_t allocation=dst->fifo.allocation;
-    if (!anchor && src->fifo.end>allocation) {
-      char *fresh;
-      if (!lsx_dsd_memory_claim(src->fifo.end)) return 0;
-      fresh=realloc(data,src->fifo.end);
-      if (!fresh) {lsx_dsd_memory_release(src->fifo.end);return 0;}
-      lsx_dsd_memory_release(allocation);
-      data=fresh;allocation=src->fifo.end;
-    }
-    *dst=*src;
-    dst->fifo.data=data;dst->fifo.allocation=allocation;
-    if (!anchor && src->fifo.end>src->fifo.begin)
-      memcpy(data+src->fifo.begin,src->fifo.data+src->fifo.begin,
-          src->fifo.end-src->fifo.begin);
-  }
-  b->anchor=anchor?anchor:b;
-  b->anchor_stamp=b->anchor->stamp;
-  b->saved=*ctx;b->valid=1;
-  return 1;
-}
-
-int lsx_rate_f64_save(const lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint **out)
-{return rate_f64_save(ctx,out,NULL);}
-
-int lsx_rate_f64_save_after(const lsx_rate_f64_t *ctx,
-    lsx_rate_f64_checkpoint **out,const lsx_rate_f64_checkpoint *previous)
-{return rate_f64_save(ctx,out,previous);}
-
-int lsx_rate_f64_restore_ready(const lsx_rate_f64_t *ctx,
-    const lsx_rate_f64_checkpoint *b)
-{
-  const lsx_rate_f64_checkpoint *a;
-  return ctx && b && b->valid && b->owner==ctx && (a=b->anchor) &&
-      a->valid && a->owner==ctx && a->anchor==a && a->stamp==b->anchor_stamp;
-}
-
-/* Report actual allocation footprint, not just live bytes. All caller-owned
- * slots, including a retired anchor still referenced by the producer, count. */
-size_t lsx_rate_f64_checkpoint_bytes(const lsx_rate_f64_checkpoint *b)
-{
-  size_t i, n;
-  if (!b) return 0;
-  n=sizeof(*b)+b->count*sizeof(*b->stages);
-  for (i=0;i<b->count;++i) {
-    if (b->stages[i].fifo.allocation>SIZE_MAX-n) return SIZE_MAX;
-    n+=b->stages[i].fifo.allocation;
-  }
-  return n;
-}
-
-/* Bytes copied by the last successful save: stage metadata and live FIFO
- * intervals only. Allocation footprint is reported separately. */
-size_t lsx_rate_f64_checkpoint_copied(const lsx_rate_f64_checkpoint *b)
-{
-  size_t i,n;
-  if (!b || !b->valid) return 0;
-  n=sizeof(b->saved)+b->count*sizeof(*b->stages);
-  if (b->anchor==b) for (i=0;i<b->count;++i) {
-    size_t live=b->stages[i].fifo.end-b->stages[i].fifo.begin;
-    if (live>SIZE_MAX-n) return SIZE_MAX;
-    n+=live;
-  }
-  return n;
-}
-
-void lsx_rate_f64_restore(lsx_rate_f64_t *ctx, lsx_rate_f64_checkpoint *b)
-{
-  size_t i;
-  uint64_t epoch=ctx->fifo_epoch;
-  lsx_rate_f64_checkpoint *anchor;
-  assert(b && b->valid && b->owner==ctx);
-  anchor=b->anchor;
-  assert(anchor && anchor->valid && anchor->owner==ctx && anchor->anchor==anchor &&
-      anchor->stamp==b->anchor_stamp);
-  *ctx=b->saved; /* The stages array and immutable coefficients never move. */
-  /* Never reuse a write epoch across a restored/branched trajectory. */
-  ctx->fifo_epoch=epoch==UINT64_MAX?epoch:epoch+1;
-  for (i=0;i<b->count;++i) {
-    stage_t *dst=&ctx->rate.stages[i], *src=&b->stages[i];
-    fifo_t *storage=&anchor->stages[i].fifo;
-    fifo_t discarded=dst->fifo;
-    *dst=*src;
-    dst->fifo.data=storage->data;dst->fifo.allocation=storage->allocation;
-    /* Only the anchor owns the borrowed bytes. Exchange allocations; do
-     * not change any other slot's independently owned reusable storage. */
-    *storage=discarded;
-  }
-  anchor->valid=0;b->valid=0;
-}
 
 void lsx_rate_f64_destroy(lsx_rate_f64_t *ctx)
 {

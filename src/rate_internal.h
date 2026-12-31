@@ -17,7 +17,7 @@ sox_dsd_status_t lsx_rate_f64_create(const lsx_rate_f64_config *, lsx_rate_f64_t
 /* Preserve each DFT stage's block grid across a leading decode continuation. */
 sox_dsd_status_t lsx_rate_f64_align_decode_prefix(lsx_rate_f64_t *, uint64_t);
 /* Encoder-only opt-in: process may consume zero while filling output.
- * The policy is fixed at creation and preserved by checkpoints. */
+ * The policy is fixed at creation. */
 sox_dsd_status_t lsx_rate_f64_create_paced(const lsx_rate_f64_config *, lsx_rate_f64_t **);
 /* Legacy effect scheduling only: retain legacy phase arithmetic. */
 sox_dsd_status_t lsx_rate_f64_create_legacy_effect(const lsx_rate_f64_config *, lsx_rate_f64_t **);
@@ -44,19 +44,5 @@ sox_dsd_status_t lsx_rate_f64_create_decoder_pair(const lsx_rate_f64_config *,
 sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *,const lsx_rate_pair *,
     size_t *,lsx_rate_pair *,size_t *);
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *,uint64_t,lsx_rate_pair *,size_t *);
-typedef struct lsx_rate_f64_checkpoint lsx_rate_f64_checkpoint;
-int lsx_rate_f64_save(const lsx_rate_f64_t *, lsx_rate_f64_checkpoint **);
-/* Ordered batch only: previous is the immediately preceding successful
- * save of this same core. Keep every slot alive until one restoration or
- * discard; restoring any slot invalidates its shared storage group. */
-int lsx_rate_f64_save_after(const lsx_rate_f64_t *, lsx_rate_f64_checkpoint **,
-    const lsx_rate_f64_checkpoint *previous);
-void lsx_rate_f64_restore(lsx_rate_f64_t *, lsx_rate_f64_checkpoint *);
-void lsx_rate_f64_checkpoint_destroy(lsx_rate_f64_checkpoint *);
 void lsx_rate_f64_destroy(lsx_rate_f64_t *);
-int lsx_rate_f64_restore_ready(const lsx_rate_f64_t *, const lsx_rate_f64_checkpoint *);
-size_t lsx_rate_f64_checkpoint_bytes(const lsx_rate_f64_checkpoint *);
-size_t lsx_rate_f64_checkpoint_copied(const lsx_rate_f64_checkpoint *);
-size_t lsx_rate_f64_checkpoint_required(const lsx_rate_f64_t *,
-    const lsx_rate_f64_checkpoint *, const lsx_rate_f64_checkpoint *);
 #endif

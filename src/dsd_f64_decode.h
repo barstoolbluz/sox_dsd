@@ -10,7 +10,10 @@ typedef struct {
   uint64_t native_seen, pcm_seen;
   uint64_t native_expected, pcm_expected;
   sox_dsd_status_t error;
-  int length_known, finishing, finished;
+  int length_known, finishing, finished, paired;
+  sox_dsd_decode_options_t options;
+  uint64_t charge;                       /* ledger bytes of api */
+  struct lsx_dsd_f64_decode_team *team;  /* NULL: serial */
 } lsx_dsd_f64_decode;
 
 sox_dsd_status_t lsx_dsd_f64_decode_init(lsx_dsd_f64_decode *d,
@@ -26,6 +29,11 @@ sox_dsd_status_t lsx_dsd_f64_decode_process_packed(lsx_dsd_f64_decode *d,
     size_t *native_frames, double *pcm, size_t *pcm_frames);
 sox_dsd_status_t lsx_dsd_f64_decode_finish(lsx_dsd_f64_decode *d,
     double *pcm, size_t *pcm_frames);
+/* Optional worker team (dsd_team.h), given before the first native frame. PCM
+ * words are those of the serial decoder; only their delay differs. */
+struct lsx_dsd_team;
+int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *,struct lsx_dsd_team *);
+void lsx_dsd_f64_decode_quiesce(lsx_dsd_f64_decode *);
 void lsx_dsd_f64_decode_destroy(lsx_dsd_f64_decode *d);
 /* Zero-spill pairing: a paired decoder; *_ref also deliver its reference words. */
 sox_dsd_status_t lsx_dsd_f64_decode_init_paired(lsx_dsd_f64_decode *d,

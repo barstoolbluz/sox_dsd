@@ -61,6 +61,8 @@ struct sox_dsd_decoder {
    * filter state (the reference words then equal the continued words);
    * restored from the continued state when finish starts. */
   unsigned ref_parked;
+  uint64_t parked_at;
+  unsigned group_channels; /* nonzero: see lsx_dsd_decoder_set_member */
 };
 
 /* The original initializer is an existing ABI entry point. It cannot know
@@ -106,6 +108,17 @@ sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *ctx)
   if (ctx->edge2 || ctx->cfg.output_hz!=ctx->intermediate_hz)
     return SOX_DSD_UNSUPPORTED;
   return lsx_dsd_reconstruction_reference_boundary(ctx->front);
+}
+
+void lsx_dsd_decoder_set_member(sox_dsd_decoder_t *ctx, unsigned channels)
+{
+  ctx->group_channels = channels;
+}
+
+int lsx_dsd_decoder_parked(const sox_dsd_decoder_t *ctx, uint64_t *native_frame)
+{
+  *native_frame = ctx->parked_at;
+  return ctx->ref_parked != 0;
 }
 
 int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *ctx)
@@ -451,7 +464,8 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         if (produced &&
             lsx_dsd_reconstruction_state_equal(ctx->front, ctx->front_ref)) {
           ctx->ref_parked = 1;
-          lsx_debug("zero-spill reference parked after %" PRIu64 " native frames",
+          ctx->parked_at = ctx->native_frames;
+          if (!ctx->group_channels) lsx_debug("zero-spill reference parked after %" PRIu64 " native frames",
               ctx->native_frames);
         }
       }
@@ -611,7 +625,7 @@ sox_dsd_status_t sox_dsd_decoder_report(const sox_dsd_decoder_t *ctx,
   out->native_hz = ctx->cfg.native_hz;
   out->intermediate_hz = ctx->intermediate_hz;
   out->output_hz = ctx->cfg.output_hz;
-  out->channels = ctx->cfg.channels;
+  out->channels = ctx->group_channels ? ctx->group_channels : ctx->cfg.channels;
   out->applied_gain = ctx->gain;
   out->effective_passband_hz = ctx->pass_hz;
   out->status = ctx->error ? ctx->error : ctx->done ? SOX_DSD_DONE :

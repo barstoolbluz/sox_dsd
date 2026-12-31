@@ -17,19 +17,6 @@ typedef struct lsx_sdm12_stream lsx_sdm12_stream;
 int lsx_sdm12_stream_create(unsigned controller, unsigned workers,
     unsigned channel, unsigned channels, int scalar, lsx_sdm12_stream **);
 void lsx_sdm12_stream_destroy(lsx_sdm12_stream *);
-/* Explicit alternate allocation for two quiescent, freshly created native
- * stereo streams. Per-call admission checks the actual team thread mask.
- * Set active only around the owned synchronous channel call. */
-int lsx_sdm12_stream_prepare_pair(lsx_sdm12_stream *,lsx_sdm12_stream *);
-int lsx_sdm12_stream_pair_ready(const lsx_sdm12_stream *);
-void lsx_sdm12_stream_pair_active(lsx_sdm12_stream *,int);
-/* Quiescent transaction scratch for a workerless or explicitly paired
- * stream. Preserve the request and reports. Restore is allocation-free. */
-size_t lsx_sdm12_stream_checkpoint_bytes(void);
-int lsx_sdm12_stream_checkpoint_safe(const lsx_sdm12_stream *);
-int lsx_sdm12_stream_save(const lsx_sdm12_stream *, lsx_sdm12_stream **);
-void lsx_sdm12_stream_restore(lsx_sdm12_stream *, const lsx_sdm12_stream *);
-size_t lsx_sdm12_stream_pending(const lsx_sdm12_stream *);
 /* Feed up to the bounded queue's free space, returning consumption in *n. */
 int lsx_sdm12_stream_push(lsx_sdm12_stream *, const double *, size_t *n);
 /* Finalize once, optionally supplying 63 diagnostic continuation words.
