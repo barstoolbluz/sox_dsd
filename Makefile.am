@@ -884,6 +884,7 @@ EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \
   docs/dsd/RELEASE_NOTES_2.0.0.md \
   docs/dsd/RELEASE_NOTES_2.0.1.md \
+  docs/dsd/RELEASE_NOTES_2.0.2.md \
   docs/dsd/P18_RELEASE_MANIFEST.json docs/dsd/P18_RELEASE_MANIFEST.schema.json \
   tests/dsd/reference/p18_fixture_matrix.json tests/dsd/seal_p18_manifest.py \
   tests/dsd/fixtures/p18/p18-22579200-dff-8-1-1.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-17.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-32769.dff \
@@ -1237,6 +1238,11 @@ EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_9_2026-12-28.md \
 EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_13_2026-12-30.md \
   docs/dsd/amendments/ledger-2.0.1.tsv
 
+# SoX DSD 2.0.2: owner amendment 14 (read by the immutable guard) and its
+# pinned-source ledger.
+EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_14_2026-12-31.md \
+  docs/dsd/amendments/ledger-2.0.2.tsv
+
 # Owner-supplied immutable P07 raw controls for the public rate comparator.
 EXTRA_DIST += tests/dsd/results/P07/numeric/public-rate-goldens.json \
   tests/dsd/results/P07/numeric/control-raw/352to705.s32le.raw \
@@ -1247,4 +1253,6 @@ EXTRA_DIST += tests/dsd/results/P07/numeric/public-rate-goldens.json \
   tests/dsd/results/P07/numeric/control-raw/88to192.s32le.raw \
   tests/dsd/results/P07/numeric/control-raw/88to44.s32le.raw \
   tests/dsd/results/P07/numeric/control-raw/88to48.s32le.raw \
-  tests/dsd/results/P07/numeric/control-raw/88to48_high.s32le.raw
+  tests/dsd/results/P07/numeric/control-raw/88to48_high.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw-long/705to48_high_long.s32le.raw \
+  tests/dsd/results/P07/numeric/control-raw-long/705to48_high_long.json

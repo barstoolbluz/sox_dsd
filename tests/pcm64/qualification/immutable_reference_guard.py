@@ -359,6 +359,37 @@ RELEASE_201_SOURCE = {'configure.ac': ('3bf479f74fb9b04b3b7e70194cde6514256e60f8
                   'f1854c6f30ac339032815fbee73a68af6fb931a5196fd7f316116d0a9df0834c'),
  'src/effects.c': ('31882ef07379d7d70a479cdb1ac9567dda9d1d05d8bbd89220e3a30c2ceb8ca3',
                    '1b60a43429ca0274d56b8e8b30ed377296fa1f25da751781933e0100ff9f7201')}
+# Owner amendment 14: SoX DSD 2.0.2 identities of twelve guard-pinned files and the release
+# configure.ac (src/rate.c, src/rate_internal.h and src/fft4g.c are pinned in reference_cascade.py).
+# Each entry: 2.0.1 release predecessor, then the approved identity.
+AMENDMENT14 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_14_2026-12-31.md'
+AMENDMENT14_SHA256 = 'ae5da2b5eadaba8ca3021f55024538886ad20f11219be190b6a775f4f77e696d'
+RELEASE_202_SOURCE = {'configure.ac': ('bb55f794a8e6422e4504c7455cf9636e4e4c030e94f45bb1cf99503a1d33c7f2',
+   '6bbe44b1fdd68f5833674d1f420adb99db4a0f997e942fc4ac24b62e2895f400'),
+ 'src/Makefile.am': ('89ded1a2203d753b54cd3c68a467c96e76f19ba074af2efdbae24d74dcec5333',
+   'ecfe3048e5be3e8dc90bb61c39474b5cf583e38d37f39fc71965769288d0aa2b'),
+ 'src/dsd_f64.c': ('b119748e74a9b4b8fb4c703ce00b3e1a7ce23e7396c4a6b515f62c85a8ba84eb',
+   'bb0615a39143f9aaac3797988902cfcd24ce988f9123a7c1e049fa99b47b1506'),
+ 'src/dsd_f64.h': ('e5711fd4d24707986fbc578bb59dc24c297f1f46e7912f5e2451266b3e6ecf76',
+   '36d6b5d8384dbbb39022fb454ff1db146d47d6ff9e298116832edd4976196900'),
+ 'src/dsd_sdm12.c': ('900675a4c12b547fd11fe303ed00ad7d91d6707c98cc1bce27271aaf85aa2079',
+   '302f0c09f899c8ade84810b50ceba379dcd47cdbdae24acfe6c0681a7336fb76'),
+ 'src/dsd_sdm12.h': ('88115f57a551cdd0aa48ca794eedb700e128c705bd733652686e3f6c5d59c492',
+   '2b88b83fd2612b5ef23d6e72917f57779991dee4ff4289a28d86490c5e927c4d'),
+ 'src/dsd_stats.c': ('6ed78074eaee63157fca0a991dbd4cfd943063a87b33096b889934f800551be2',
+   'd2f64f91ca16b151c3559214642b297c89ccf4f30d6a51bbd644fba76db6af67'),
+ 'src/pcmdsd.c': ('eb863a917784ad12cb867778034d3bb91519ea7eb7a81d9c8227f4df5d5cb0ac',
+   '29566c4b1b7e320a7d0ca79825aa8ac05d260a8ca4068945781c1bf40b853773'),
+ 'src/pcmdsd.h': ('f985a47746c52594febb21eaccbbda51d70796a22c30fad0f17070de84e83ea8',
+   '5c9d26101de3e56f3882292fe300f87f16c05ebb63111dc6d29d637c3d437e56'),
+ 'src/sox_ng.c': ('f1854c6f30ac339032815fbee73a68af6fb931a5196fd7f316116d0a9df0834c',
+   '1cb7e5c99ca7d29708ae364c393f395a5b937198d2a0cea43bbb3d67f1a97323')}
+RELEASE_202_AM6_FROZEN = {'src/dsd_sdm7.c': ('8f38a31ee22a7636ee3aab52ef62ff3c2c2789c85ca2d5abf1e45257cf6f2638',
+   '0ff37f7ab6c60b6887e440d718f4c1fae42695bd0e36aaeb9a06fdb0e1fb891f'),
+ 'src/dsd_sdm7.h': ('19564152152197dd9d851ec94ef49b9cefe13d87d15e5ade0c01da68ed64a170',
+   'aae99d9e578daee093c95931c4758766d574d9052370a8bbd34855379034e7aa')}
+RELEASE_202_AM1_SOURCE = {'src/dsd_decode.c': ('f6b8a3a1a1eb9590f6626d13b9e87e0003db2a28eb6e5aeeb15607525b61c867',
+   'fcf334f79c3f638425676f6a8067652b676ab90c1fcdbf819582e48099c40ac8')}
 P79_AM3_SOURCE = {'configure.ac': ('cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
                   'a8d8ef7bee8dc912de1025998ba7d7b94658e58bc84228655b65805c659c72a9'),
  'src/Makefile.am': ('4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
@@ -405,6 +436,10 @@ def activated_frozen(table: str, original: dict) -> dict:
         for path, (prior, final) in P79_AM6_FROZEN.items():
             if result.get(path) != prior:
                 raise AssertionError(f'P79 frozen predecessor mismatch: {path}')
+            result[path] = final
+        for path, (prior, final) in RELEASE_202_AM6_FROZEN.items():
+            if result.get(path) != prior:
+                raise AssertionError(f'2.0.2 frozen predecessor mismatch: {path}')
             result[path] = final
     return result
 
@@ -462,6 +497,12 @@ def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None)
             raise AssertionError(f'2.0.1 release source predecessor mismatch: {path}')
         approved = (*approved, *finals)
         amendments.append('Amendment 13 owner 2.0.1 identities 2026-12-30')
+    if path in RELEASE_202_SOURCE:
+        prior, final = RELEASE_202_SOURCE[path]
+        if prior not in approved:
+            raise AssertionError(f'2.0.2 release source predecessor mismatch: {path}')
+        approved = (*approved, final)
+        amendments.append('Amendment 14 owner 2.0.2 identities 2026-12-31')
     actual = digest(raw)
     if actual not in approved:
         raise AssertionError(f'UNAUTHORIZED AM3 SOURCE CHANGE: {path}')
@@ -565,7 +606,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT10.read_bytes()) != AMENDMENT10_SHA256 or
         digest(AMENDMENT11.read_bytes()) != AMENDMENT11_SHA256 or
         digest(AMENDMENT12.read_bytes()) != AMENDMENT12_SHA256 or
-        digest(AMENDMENT13.read_bytes()) != AMENDMENT13_SHA256):
+        digest(AMENDMENT13.read_bytes()) != AMENDMENT13_SHA256 or
+        digest(AMENDMENT14.read_bytes()) != AMENDMENT14_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -611,7 +653,8 @@ def owner_approvals() -> dict:
             'AM10-2026-12-28': 'exact 58-commit ledger, scoped D2/D3 and R15 pin activation',
             'AM11-2026-12-29': 'exact 26-commit rate.c/rate_internal.h Phase 08 terminal pin',
             'AM12-2026-12-29': 'SoX DSD 2.0.0 version and banner: configure.ac and src/sox_ng.c',
-            'AM13-2026-12-30': 'SoX DSD 2.0.1 identities: seven guard-pinned files and the rate.c front-end pin'}
+            'AM13-2026-12-30': 'SoX DSD 2.0.1 identities: seven guard-pinned files and the rate.c front-end pin',
+            'AM14-2026-12-31': 'SoX DSD 2.0.2 identities: twelve guard-pinned files, configure.ac and three cascade pins'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:
@@ -730,6 +773,14 @@ def validate_am1_source(path: str, raw: bytes) -> dict:
         if digest(raw) == final:
             return {'path': path, 'git_blob': got, 'sha256': final,
                     'authorized_owner_amendments': ['AM1', 'AM6', 'AM10']}
+        if path in RELEASE_202_AM1_SOURCE:
+            prior202, final202 = RELEASE_202_AM1_SOURCE[path]
+            if prior202 != final:
+                raise AssertionError(f'2.0.2 AM1 source predecessor mismatch: {path}')
+            if digest(raw) == final202:
+                return {'path': path, 'git_blob': got, 'sha256': final202,
+                        'authorized_owner_amendments': ['AM1', 'AM6', 'AM10',
+                                                        'Amendment 14 owner 2.0.2 identities 2026-12-31']}
     if got != wanted:
         raise AssertionError(f'UNAUTHORIZED SOURCE CHANGE: {path}; differs from AM1-approved Return 1 content')
     return {'path': path, 'git_blob': got, 'sha256': digest(raw),

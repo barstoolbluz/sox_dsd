@@ -1624,7 +1624,14 @@ static sox_format_t * open_write(
           !stat(path,&st) && S_ISREG(st.st_mode) &&
           (staged=lsx_dsd_stage_output(path))>=0) {
         ft->fp=fdopen(staged,"w+b");
-        if (!ft->fp) close(staged);
+        if (!ft->fp) {
+          /* Nothing was written: give up the stage and keep the old file. */
+          const int e=errno;
+          close(staged);
+          lsx_dsd_stage_refused();
+          lsx_dsd_stage_finish(0);
+          errno=e;
+        }
       } else
 #endif
       ft->fp =

@@ -58,7 +58,8 @@ _W2_FFT_BIN_TRANSITIONS = {
     7219: ('0x1.54bp-53', '0x1.54ap-53'),
 }
 _W2_FFT_SOURCE = {
-    'src/fft4g.c': 'eb34f4c63235e308b25c9c00e0aa0124db5130a8fc8f0d501590869b36bdb70c',
+    # Owner amendment 14 (2026-12-31): the 2.0.2 identity (bit reversal swaps whole complex words).
+    'src/fft4g.c': '206f04f23723d790a06c71002b514e7b2496e1f0ff99ac0ec2291354b100c047',
     'src/dsd_compat_math/legacy-trig.c': '12b2ade37fb5aec6c73dcfcad01298fe4372234fd7bf8966243bae5aaf876d11',
     'src/dsd_compat_math/legacy-trig.h': '4eaac18c458cc9fa7caf208c7bba1954fc7a0c38565fa75d6344fa8afbb295de',
     'src/dsd_compat_math/legacy-trig-i.h': 'e0a95bd7d5dc071d59ac87d62ba57b76a51c1dc9dfb665e24eab22c3f9524c93',
@@ -126,11 +127,12 @@ def verify_frozen_encoder_frontend(source):
     for name in FRONTEND_FROZEN_FILES:
         want=contract['source_file_sha256'].get(name)
         # Amendment 11 approves only these two exact terminal file identities;
-        # owner amendment 13 (2026-12-30) replaces the src/rate.c identity for 2.0.1.
+        # owner amendment 13 (2026-12-30) replaces the src/rate.c identity for 2.0.1,
+        # owner amendment 14 (2026-12-31) both identities for 2.0.2.
         if name == 'src/rate.c':
-            want = '602a850339e02731d80b3870c4b22953d5aeae31e2c851a0dce448c2e852b023'
+            want = '199e6b57fe15ce7a81a4411ee6612f68dba32a06e73c19d80f4bce9c53f2fb57'
         elif name == 'src/rate_internal.h':
-            want = '7bde31fd0df97774eb055e8b2539b06e4cc31b2d90e3d4a033a7eda73a53eb2f'
+            want = 'ef284d1130cbc9ed27d49dc71720e558a724c057f5d41a76647db5ef256ac557'
         # AM1 changes only the DSD256+ encoder rows; AM2 changes the D6
         # headroom factor. Verify the complete owner-authorized delta via D13,
         # then compare the pinned *predecessor* for the unchanged v3 rows.
