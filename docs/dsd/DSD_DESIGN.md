@@ -367,7 +367,14 @@ SOX_DSD_KERNEL_FIR=auto|scalar|sse2|avx1|avx2|avx512|avx2-fma|avx512-fma
 SOX_DSD_KERNEL_SDM=auto|scalar|sse2|avx1|avx2|avx512|avx2-fma|avx512-fma
 ```
 
-Unsupported forced tiers fail before processing. They do not fall back silently. Values apply to newly created DSD contexts only and are resolved once. Reports show the actual selected kernel for each family. Library option fields take precedence over environment variables.
+Two further test controls limit the fast paths whose output is the same words (OI-PERF-06). An unavailable value is not an error:
+
+```text
+SOX_DSD_SDM_LANES=0|avx2|avx512   one-bit modulators with look-ahead; 0: the one-sample kernels
+SOX_DSD_CASCADE=0|avx2|avx512     decoder filters over long spans; 0: the one-window kernels
+```
+
+For `SOX_DSD_KERNEL_*`, unsupported forced tiers fail before processing. They do not fall back silently. Values apply to newly created DSD contexts only and are resolved once. Reports show the actual selected kernel for each family. Library option fields take precedence over environment variables.
 
 Examples, after the qualified release:
 
