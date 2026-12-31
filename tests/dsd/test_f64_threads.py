@@ -218,6 +218,11 @@ def main():
         check('transcode auto headroom', ['--precision', '64', '--auto-headroom', dsd[1, 2], '-r', 5644800, None],
               t / 'o.dsf', 6, some)
         # The standard route: OpenMP workers in the effects chain.
+        # Long enough for every worker to end its start edge.
+        wav24(t / 'long.wav', 6, 4410, 44100, 5)
+        rc, _, _, err = run(a.sox, [t / 'long.wav', '-r', 11289600, t / 'long.dsf'], t / 'long.dsf')
+        if rc: raise RuntimeError(err)
+        check('standard transcode long 6ch', [t / 'long.dsf', '-r', 5644800, None], t / 'o.dsf', None, some)
         for ch in (2, 6):
             check(f'standard encode {ch}ch', [pcm[ch, 44100], '-r', 2822400, None], t / 'o.dsf', None, some)
             check(f'standard decode {ch}ch', [dsd[1, ch], '-b', 24, '-r', 48000, None], t / 'o.wav', None, some)
