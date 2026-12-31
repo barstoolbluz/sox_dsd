@@ -620,8 +620,9 @@ int lsx_readchars(sox_format_t * ft, char * chars, size_t len)
       sox_format_t * ft, ctype *buf, size_t len) \
   { \
     size_t n, nwritten; \
-    for (n = 0; n < len; n++) \
-      twiddle(buf[n], type); \
+    if (ft->encoding.reverse_bits || ft->encoding.reverse_nibbles || ft->encoding.reverse_bytes) \
+      for (n = 0; n < len; n++) \
+        twiddle(buf[n], type); \
     nwritten = lsx_writebuf(ft, buf, len * size); \
     return nwritten / size; \
   }

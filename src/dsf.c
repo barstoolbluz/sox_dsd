@@ -628,7 +628,15 @@ size_t lsx_dsf_write_packed(sox_format_t *ft, const sox_dsd_packed_block_t *b)
         size_t j;
         if (b->byte_stride == 1 && b->bit_order == SOX_DSD_PACKED_LSB)
           memcpy(dst, src, n);
-        else if (b->bit_order == SOX_DSD_PACKED_MSB)
+        else if (b->byte_stride == 1) {
+          for (j = 0; j + 8 <= n; j += 8) {
+            uint64_t v;
+            memcpy(&v, src + j, 8);
+            v = lsx_dsd_reverse_bytes(v);
+            memcpy(dst + j, &v, 8);
+          }
+          for (; j < n; ++j) dst[j] = dsf_reverse_byte[src[j]];
+        } else if (b->bit_order == SOX_DSD_PACKED_MSB)
           for (j = 0; j < n; ++j) dst[j] = dsf_reverse_byte[src[j * b->byte_stride]];
         else
           for (j = 0; j < n; ++j) dst[j] = src[j * b->byte_stride];
