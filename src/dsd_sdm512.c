@@ -2,6 +2,7 @@
  * Failed blocks publish neither decisions nor state. EOF plans against
  * positive-zero extension but commits only the actual samples. */
 #include "dsd_sdm512.h"
+#include "dsd_sdm_lanes.h"
 #include <fenv.h>
 #include <float.h>
 #include <math.h>
@@ -31,6 +32,7 @@ DECL(avx);DECL(avx2);
 #ifdef SDM512_AVX512
 DECL(avx512);
 extern int lsx_sdm512_avx512_commit(lsx_sdm512_state *,const double *,const uint64_t [2],size_t,int8_t *);
+extern unsigned lsx_sdm512_lanes_plan(unsigned,lsx_sdm512_state *const [2],const double *const [2],uint64_t [2][2],uint64_t [2]);
 #endif
 typedef struct {
   struct {double a[8],g[4],cap[8],v_cap;} c;
@@ -68,6 +70,8 @@ int lsx_sdm512_init(lsx_sdm512 *p)
       __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("avx2") &&
       __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("avx")){
     p->plan=lsx_sdm512_avx512_plan;p->commit=lsx_sdm512_avx512_commit;p->backend="sdm512-r15-avx512";
+    /* A forced backend runs its reference planner only. */
+    p->lanes=automatic&&lsx_sdm_lanes_select()!=NULL;
   }
 #endif
 #ifdef SDM512_X86
@@ -102,8 +106,42 @@ static int scalar_commit(lsx_sdm512_state *next,const double *input,const uint64
   }
   return LSX_SDM512_OK;
 }
+#ifdef SDM512_AVX512
+/* Plan full blocks of one or two streams together. The planner returns the
+ * state after its own decisions, which is what the commit recurrence gives.
+ * Returns 0 with nothing changed if process() must do the blocks. */
+static int process_lanes(lsx_sdm512 *const p[2],unsigned channels)
+{
+  lsx_sdm512_state next[2],*state[2]={next,next+1};
+  const double *input[2]={p[0]->input,p[channels-1]->input};
+  uint64_t chosen[2][2],nodes[2];
+  unsigned c;
+  size_t i;
+  if(!fp_ok())return 0;
+  for(c=0;c<channels;c++){
+    int bad=0;
+    if(!p[c]->lanes||p[c]->state.samples>UINT64_MAX-96)return 0;
+    for(i=0;i<96;i++)bad|=!(fabs(p[c]->input[i])<=.5);
+    if(bad)return 0;
+    next[c]=p[c]->state;
+  }
+  if(lsx_sdm512_lanes_plan(channels,state,input,chosen,nodes)!=(1u<<channels)-1)return 0;
+  for(c=0;c<channels;c++)if(nodes[c]>UINT64_MAX-p[c]->nodes)return 0;
+  for(c=0;c<channels;c++){
+    lsx_sdm512 *s=p[c];
+    s->nodes+=nodes[c];s->failed_depth=0;s->state=next[c];
+    for(i=0;i<96;i++)s->output[i]=(int8_t)(2*(int)((chosen[c][i/64]>>(i%64))&1u)-1);
+    s->input_n=0;s->output_pos=0;s->output_n=96;
+  }
+  return 1;
+}
+#endif
 static int process(lsx_sdm512 *p,size_t real)
 {
+#ifdef SDM512_AVX512
+  lsx_sdm512 *const one[2]={p,p};
+  if(real==96&&p->lanes&&process_lanes(one,1))return LSX_SDM512_OK;
+#endif
   lsx_sdm512_state next=p->state;
   int8_t decisions[96];uint64_t chosen[2]={0},nodes=0;
   if(!fp_ok())return p->status=LSX_SDM512_FP;
@@ -129,6 +167,18 @@ int lsx_sdm512_push(lsx_sdm512 *p,const double *x,size_t n)
   if(n)memcpy(p->input+p->input_n,x,n*sizeof *x);
   p->input_n+=n;
   return p->input_n==96?process(p,96):LSX_SDM512_OK;
+}
+void lsx_sdm512_push_pair(lsx_sdm512 *l,lsx_sdm512 *r,const double *x,const double *y,size_t n)
+{
+#ifdef SDM512_AVX512
+  if(l->lanes&&r->lanes&&!l->status&&!r->status&&l->input_n==r->input_n&&
+      n==96-l->input_n&&n==lsx_sdm512_space(l)&&n==lsx_sdm512_space(r)){
+    lsx_sdm512 *const p[2]={l,r};
+    memcpy(l->input+l->input_n,x,n*sizeof *x);memcpy(r->input+r->input_n,y,n*sizeof *y);
+    if(process_lanes(p,2))return;
+  }
+#endif
+  lsx_sdm512_push(l,x,n);lsx_sdm512_push(r,y,n);
 }
 int lsx_sdm512_end(lsx_sdm512 *p)
 {

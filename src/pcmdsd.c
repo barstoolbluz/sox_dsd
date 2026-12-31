@@ -21,6 +21,7 @@
 
 #include "dsd_sdm12.h"
 #include "dsd_sdm7.h"
+#include "dsd_sdm_lanes.h"
 #include "sdm10/sdm10.h"
 /* R4 qualified opt_auto exposes this read-only dispatch query. */
 extern const char *sdm10_perf_kernel(void);
@@ -538,6 +539,45 @@ static void append_msb(uint8_t *out,size_t at,const uint8_t *bits,size_t n)
     out[(at+i)/8]|=(uint8_t)(((bits[i/8]>>(7-(i&7)))&1u)<<(7-((at+i)&7)));
 }
 
+/* The two-channel kernels of dsd_sdm_lanes.h. One stream (r NULL) or two of
+ * one profile, up to LSX_SDM_LANES_BLOCK samples. Returns 0 with nothing
+ * changed if the reference kernels must do the block. */
+static int lane_block(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,size_t n,uint64_t *w)
+{
+  const lsx_pcmdsd_profile *profile=l->profile;
+  const double x=lsx_dsd_abs_max(a,n,0.),y=r?lsx_dsd_abs_max(b,n,0.):0.;
+  if (!n || !(x<=l->envelope) || !(y<=l->envelope) || n>UINT64_MAX-l->sdm.frames ||
+      (r && n>UINT64_MAX-r->sdm.frames)) return 0;
+  if (profile->resonator) {
+    if (!lsx_dsd_resonator_block(&l->resonator,r?&r->resonator:NULL,a,b,n,w)) return 0;
+  } else if (profile->sdm256_r5) {
+    if (!lsx_sdm256_block(&l->sdm256,r?&r->sdm256:NULL,a,b,n,w)) return 0;
+  } else if (profile->sdm1024) {
+    if (!lsx_sdm1024_block(&l->sdm1024,r?&r->sdm1024:NULL,a,b,n,w)) return 0;
+  } else return 0;
+  l->sdm.frames+=n;if (x>l->report.peak) l->report.peak=x;
+  if (r) {r->sdm.frames+=n;if (y>r->report.peak) r->report.peak=y;}
+  return 1;
+}
+
+/* n decisions of a lane block to the storage of emit_int8. */
+static void emit_words(sox_sample_t *out,uint8_t *packed,size_t at,const uint64_t *w,size_t n)
+{
+  size_t i,k;
+  if (!packed) {
+    if (out) for (i=0;i<n;++i) out[at+i]=(w[i/64*2]>>(63-i%64))&1u?SOX_SAMPLE_MAX:-SOX_SAMPLE_MAX;
+    return;
+  }
+  packed+=at/8;
+  for (i=0;i<n;i+=64,packed+=8,w+=2) {
+    const size_t bits=min(n-i,(size_t)64)+(at&7);
+    uint64_t v=*w>>(at&7);
+    packed[0]|=(uint8_t)(v>>56);
+    for (k=1;8*k<bits && k<8;++k) packed[k]=(uint8_t)(v>>(56-8*k));
+    if (bits>64) packed[8]=(uint8_t)(*w<<(8-(at&7)));
+  }
+}
+
 static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
     sox_sample_t *output, uint8_t *packed,size_t at,size_t n)
 {
@@ -685,6 +725,12 @@ static sox_dsd_status_t modulate_sdm1024(lsx_pcmdsd *p,const double *in,sox_samp
   return SOX_DSD_OK;
 }
 
+static sox_dsd_status_t modulate_reference(lsx_pcmdsd *p,const double *in,sox_sample_t *out,uint8_t *packed,size_t at,size_t n)
+{
+  return p->profile->sdm1024?modulate_sdm1024(p,in,out,packed,at,n):
+      p->profile->sdm256_r5?modulate_sdm256(p,in,out,packed,at,n):resonate(p,in,out,packed,at,n);
+}
+
 /* Called on already scaled samples. No clamp, gain rescue, reset or fallback.
  * The guarded recurrence checks its next bank before committing a decision. */
 static sox_dsd_status_t modulate(lsx_pcmdsd *p, const double *input,
@@ -710,11 +756,21 @@ static sox_dsd_status_t modulate(lsx_pcmdsd *p, const double *input,
     p->sdm.frames+=n;
     return SOX_DSD_OK;
   }
-  if (p->profile->sdm1024) return modulate_sdm1024(p,input,output,packed,at,n);
-  if (p->profile->sdm256_r5) return modulate_sdm256(p,input,output,packed,at,n);
+  if (p->profile->resonator || p->profile->sdm256_r5 || p->profile->sdm1024) {
+    uint64_t w[2*LSX_SDM_LANES_BLOCK/64];
+    while (n) {
+      const size_t m=min(n,(size_t)LSX_SDM_LANES_BLOCK);
+      if (lane_block(p,NULL,input,NULL,m,w)) emit_words(output,packed,at,w,m);
+      else {
+        sox_dsd_status_t status=modulate_reference(p,input,output,packed,at,m);
+        if (status!=SOX_DSD_OK) return status;
+      }
+      input+=m;at+=m;n-=m;
+    }
+    return SOX_DSD_OK;
+  }
   if (p->profile->sdm10) return modulate_sdm10(p,input,output,packed,at,n);
   if (p->sdm12 || p->sdm7 || p->profile->sdm512_r15) return SOX_DSD_UNSUPPORTED; /* needs streaming lookahead */
-  if (p->profile->resonator) return resonate(p,input,output,packed,at,n);
   /* One immutable per-context call for the entire block. Each ISA kernel
    * owns its time recurrence, guard and monitor, not an indirect per bit. */
   if (packed) return SOX_DSD_UNSUPPORTED;
@@ -1092,7 +1148,14 @@ static sox_dsd_status_t pair_modulate(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *
 {
   double x[2*LSX_SDM1024_BATCH];
   size_t i=0,k;
+  uint64_t w[2*LSX_SDM_LANES_BLOCK/64];
   if (!n) return SOX_DSD_OK;
+  if (lane_block(l,r,a,b,n,w)) {
+    memset(bits,0,(n+7)/8);memset(bits+stride,0,(n+7)/8);
+    emit_words(NULL,bits,0,w,n);emit_words(NULL,bits+stride,0,w+1,n);
+    emit_words(ol,NULL,0,w,n);emit_words(orr,NULL,0,w+1,n);
+    return SOX_DSD_OK;
+  }
 #ifdef __SSE2__
   for (;i+2<=n;i+=2) {
     const __m128d u=_mm_loadu_pd(a+i),v=_mm_loadu_pd(b+i);

@@ -25,10 +25,14 @@ typedef struct {
   uint64_t nodes;
   unsigned failed_depth;
   int status, ended;
+  int lanes; /* sdm512/lanes.inc plans full blocks */
 } lsx_sdm512;
 int lsx_sdm512_init(lsx_sdm512 *);
 size_t lsx_sdm512_space(const lsx_sdm512 *);
 int lsx_sdm512_push(lsx_sdm512 *,const double *,size_t);
+/* lsx_sdm512_push(l,x,n) and then lsx_sdm512_push(r,y,n), with a common plan
+ * when both blocks fill. The status of each stream is in its own object. */
+void lsx_sdm512_push_pair(lsx_sdm512 *l,lsx_sdm512 *r,const double *x,const double *y,size_t n);
 int lsx_sdm512_end(lsx_sdm512 *);
 int lsx_sdm512_read(lsx_sdm512 *,int8_t *,size_t *);
 int lsx_sdm512_done(const lsx_sdm512 *);

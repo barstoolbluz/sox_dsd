@@ -334,6 +334,33 @@ SDM1024_NEON_OBJECTS = sdm1024/libsdm1024_neon_la-tree_neon.lo sdm1024/libsdm102
 $(SDM1024_NEON_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 endif
 
+# Fast two-channel paths of the one-bit modulators. Each tier is a separate
+# object with the strict arithmetic of the reference kernels; the dispatcher
+# has the baseline instruction set.
+noinst_LTLIBRARIES += libsdm_lanes.la
+libsdm_lanes_la_SOURCES = dsd_sdm_lanes.c dsd_sdm_lanes.h
+libsdm_lanes_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
+libsox_ng_la_LIBADD += libsdm_lanes.la
+SDM_LANES_BASE_OBJECTS = libsdm_lanes_la-dsd_sdm_lanes.lo
+$(SDM_LANES_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
+if HAVE_SDM7_X86
+libsdm_lanes_la_CPPFLAGS += -DSDM_LANES_X86
+noinst_LTLIBRARIES += libsdm_lanes_avx2.la libsdm_lanes_avx512.la
+SDM_LANES_FLAGS = $(SDM12_FLAGS) -fno-tree-slp-vectorize -mavx2
+libsdm_lanes_avx2_la_SOURCES = sdm_lanes/avx2.c
+libsdm_lanes_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm_lanes_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS)
+libsdm_lanes_avx512_la_SOURCES = sdm_lanes/avx512.c
+libsdm_lanes_avx512_la_CPPFLAGS = $(AM_CPPFLAGS)
+libsdm_lanes_avx512_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS) -mavx512f -mavx512vl -mavx512dq
+libsox_ng_la_LIBADD += libsdm_lanes_avx2.la libsdm_lanes_avx512.la
+SDM_LANES_AVX2_OBJECTS = sdm_lanes/libsdm_lanes_avx2_la-avx2.lo
+$(SDM_LANES_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS)
+SDM_LANES_AVX512_OBJECTS = sdm_lanes/libsdm_lanes_avx512_la-avx512.lo
+$(SDM_LANES_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS) -mavx512f -mavx512vl -mavx512dq
+endif
+
 # R15 DSD512: dispatch and each instruction set are separate objects.
 SDM512_FLAGS = $(SDM12_FLAGS) -Wno-unused-function
 noinst_LTLIBRARIES += libsdm512_dispatch.la libsdm512_portable.la
@@ -371,6 +398,15 @@ libsdm512_avx512_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS
 libsox_ng_la_LIBADD += libsdm512_avx512.la
 SDM512_AVX512_OBJECTS = sdm512/libsdm512_avx512_la-avx512.lo
 $(SDM512_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@
+# The look-ahead planner keeps its source order, which follows the order in
+# which its operations become ready (GCC options; Clang ignores them).
+noinst_LTLIBRARIES += libsdm512_lanes.la
+libsdm512_lanes_la_SOURCES = sdm512/avx512_lanes.c
+libsdm512_lanes_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM512_R15_DEFINES)
+libsdm512_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@ -fno-schedule-insns2 -fno-tree-ter
+libsox_ng_la_LIBADD += libsdm512_lanes.la
+SDM512_LANES_OBJECTS = sdm512/libsdm512_lanes_la-avx512_lanes.lo
+$(SDM512_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@ -fno-schedule-insns2 -fno-tree-ter
 endif
 
 
@@ -712,6 +748,7 @@ EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
 
+EXTRA_DIST += sdm_lanes/kernels.inc sdm512/lanes.inc
 EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \
