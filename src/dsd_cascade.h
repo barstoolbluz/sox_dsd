@@ -40,11 +40,17 @@ void lsx_dsd_cascade_run(const lsx_dsd_cascade_plan *,double *const *hist,
  * half: out row k from the rows at in + 2k .. in + 2k + 56.
  * last: the same with a taps-long window and the order of sums.
  * line: as last, with consecutive outputs: k from in[2k .. 2k + taps - 1],
- *   even and odd inputs being at e and o. m is any; returns those done. */
+ *   even and odd inputs being at e and o. m is any; returns those done.
+ * turn: byte 8i + k of d gets bit k of byte i of eight streams, step apart.
+ * carry: a row of history is hist[r] and the first seven words of end's row r.
+ * unroll: consecutive samples, m per segment, from rows; m % 4 is 0. */
 typedef struct {
   void (*bits)(const double *h,const uint8_t *d,size_t m,double *out,double *rows);
   void (*half)(const double *h,const double *in,size_t m,double *out);
   void (*last)(const double *h,unsigned taps,unsigned sums,const double *in,size_t m,double *out);
+  void (*turn)(const uint8_t *from,size_t step,size_t bytes,uint8_t *d);
+  void (*carry)(const double *hist,const double *end,size_t rows,double *to);
+  void (*unroll)(const double *rows,size_t m,double *out);
   size_t (*line)(const double *h,unsigned taps,unsigned sums,const double *e,const double *o,
       size_t m,double *out);
 } lsx_dsd_cascade_kernels;

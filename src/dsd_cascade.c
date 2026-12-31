@@ -56,29 +56,6 @@ size_t lsx_dsd_cascade_work(const lsx_dsd_cascade_plan *p)
 }
 
 #ifdef SDM_LANES_X86
-/* Byte t of d: decision t - FRONT of each segment, segment l in bit l. */
-static void transpose(const uint64_t *words,size_t seg,uint8_t *d)
-{
-  const uint8_t *from=(const uint8_t *)words-FRONT/8;
-  const size_t bytes=(FRONT+seg)/8;
-  size_t i;unsigned l;
-  for (i=0;i<bytes;++i) {
-    uint64_t x=0,t;
-    for (l=0;l<8;++l) x|=(uint64_t)from[l*seg/8+i]<<(8*l);
-    t=(x^(x>>7))&UINT64_C(0x00AA00AA00AA00AA);x^=t^(t<<7);
-    t=(x^(x>>14))&UINT64_C(0x0000CCCC0000CCCC);x^=t^(t<<14);
-    t=(x^(x>>28))&UINT64_C(0x00000000F0F0F0F0);x^=t^(t<<28);
-    memcpy(d+8*i,&x,8);
-  }
-}
-
-/* Consecutive samples, m per segment, from rows. */
-static void unroll(const double *rows,size_t m,double *out)
-{
-  size_t k;unsigned l;
-  for (l=0;l<ROW;++l) for (k=0;k<m;++k) out[l*m+k]=rows[ROW*k+l];
-}
-
 void lsx_dsd_cascade_run(const lsx_dsd_cascade_plan *p,double *const *hist,
     const uint64_t *words,size_t n,double *out,double *work)
 {
@@ -88,31 +65,28 @@ void lsx_dsd_cascade_run(const lsx_dsd_cascade_plan *p,double *const *hist,
   uint8_t *d=(uint8_t *)(expand+ROW*(LSX_DSD_CASCADE_ROWS+HALF_TAPS));
   size_t seg=n/ROW,H=p->stages>1?history(p,1):0; /* per segment: inputs of stage j */
   unsigned j;
-  transpose(words,seg,d);
+  /* byte t of d: decision t - FRONT of each segment, segment l in bit l */
+  f->turn((const uint8_t *)words-FRONT/8,seg/8,(FRONT+seg)/8,d);
   seg/=2;
   f->bits(p->stage[0].h,d+FRONT-(HALF_TAPS-1)+p->stage[0].first,seg,a+ROW*H,expand);
   for (j=1;j<p->stages;++j) {
     /* a: H rows for the history, then seg rows of new inputs */
     const size_t next=j+1<p->stages?history(p,j+1):0;
     const int last=j+1==p->stages;
-    size_t r;unsigned l;
+    size_t r;
     if (last && seg<H) break;
-    for (r=0;r<H;++r) {
-      const double *from=a+ROW*(seg+r);
-      a[ROW*r]=hist[j][r];
-      for (l=1;l<ROW;++l) a[ROW*r+l]=from[l-1];
-    }
+    f->carry(hist[j],a+ROW*seg,H,a);
     for (r=0;r<H;++r) hist[j][r]=a[ROW*(seg+r)+ROW-1];
     seg/=2;
     if (last) {
       f->last(p->stage[j].h,p->stage[j].taps,p->sums,a+ROW*p->stage[j].first,seg,b);
-      unroll(b,seg,out);
+      f->unroll(b,seg,out);
       return;
     }
     f->half(p->stage[j].h,a+ROW*p->stage[j].first,seg,b+ROW*next);
     to=a;a=b;b=to;H=next;
   }
-  if (j==p->stages) {unroll(a,seg,out);return;}
+  if (j==p->stages) {f->unroll(a,seg,out);return;}
   {
     /* The last bank on consecutive inputs: b is large enough, because m is
      * less than ROW * H here. */
@@ -120,7 +94,7 @@ void lsx_dsd_cascade_run(const lsx_dsd_cascade_plan *p,double *const *hist,
     double *line=b,*even=line+((H+m+7)&~(size_t)7),*odd=even+((total/2+8)&~(size_t)7);
     size_t i;
     memcpy(line,hist[j],H*sizeof(*line));
-    unroll(a+ROW*H,seg,line+H);
+    f->unroll(a+ROW*H,seg,line+H);
     memcpy(hist[j],line+m,H*sizeof(*line));
     for (i=0;2*i+1<total;++i) {even[i]=line[first+2*i];odd[i]=line[first+2*i+1];}
     if (total&1) even[i]=line[first+2*i];

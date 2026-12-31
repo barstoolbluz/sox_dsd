@@ -141,4 +141,65 @@ static size_t NAME(line)(const double *h,unsigned taps,unsigned sums,const doubl
 }
 #undef WINDOWS
 
-const lsx_dsd_cascade_kernels NAME(table)={NAME(bits),NAME(half),NAME(last),NAME(line)};
+static void NAME(turn)(const uint8_t *from,size_t step,size_t bytes,uint8_t *d)
+{
+  size_t i=0;
+  unsigned l;
+#define SWAP(x,n,m) { \
+    const __m256i t_=_mm256_and_si256(_mm256_xor_si256(x,_mm256_srli_epi64(x,n)),_mm256_set1_epi64x(m)); \
+    x=_mm256_xor_si256(x,_mm256_xor_si256(t_,_mm256_slli_epi64(t_,n))); }
+  for (;i+8<=bytes;i+=8) {
+    __m128i a[8],b[4],c[4],e[4];
+    __m256i x,y;
+    for (l=0;l<8;++l) a[l]=_mm_loadl_epi64((const __m128i *)(const void *)(from+l*step+i));
+    for (l=0;l<4;++l) b[l]=_mm_unpacklo_epi8(a[2*l],a[2*l+1]);
+    c[0]=_mm_unpacklo_epi16(b[0],b[1]);c[1]=_mm_unpackhi_epi16(b[0],b[1]);
+    c[2]=_mm_unpacklo_epi16(b[2],b[3]);c[3]=_mm_unpackhi_epi16(b[2],b[3]);
+    e[0]=_mm_unpacklo_epi32(c[0],c[2]);e[1]=_mm_unpackhi_epi32(c[0],c[2]);
+    e[2]=_mm_unpacklo_epi32(c[1],c[3]);e[3]=_mm_unpackhi_epi32(c[1],c[3]);
+    x=_mm256_inserti128_si256(_mm256_castsi128_si256(e[0]),e[1],1);
+    y=_mm256_inserti128_si256(_mm256_castsi128_si256(e[2]),e[3],1);
+    SWAP(x,7,0x00AA00AA00AA00AALL) SWAP(x,14,0x0000CCCC0000CCCCLL) SWAP(x,28,0x00000000F0F0F0F0LL)
+    SWAP(y,7,0x00AA00AA00AA00AALL) SWAP(y,14,0x0000CCCC0000CCCCLL) SWAP(y,28,0x00000000F0F0F0F0LL)
+    _mm256_storeu_si256((__m256i *)(void *)(d+8*i),x);
+    _mm256_storeu_si256((__m256i *)(void *)(d+8*i+32),y);
+  }
+#undef SWAP
+  for (;i<bytes;++i) {
+    uint8_t v[8]={0};
+    unsigned k;
+    for (l=0;l<8;++l) for (k=0;k<8;++k) v[k]|=(uint8_t)((from[l*step+i]>>k&1)<<l);
+    for (k=0;k<8;++k) d[8*i+k]=v[k];
+  }
+}
+
+static void NAME(carry)(const double *hist,const double *end,size_t rows,double *to)
+{
+  size_t r;
+  for (r=0;r<rows;++r) {
+    /* the word before a row is read and replaced */
+    const __m256d low=_mm256_loadu_pd(end+8*r-1),high=_mm256_loadu_pd(end+8*r+3);
+    _mm256_store_pd(to+8*r,_mm256_blend_pd(low,_mm256_broadcast_sd(hist+r),1));
+    _mm256_store_pd(to+8*r+4,high);
+  }
+}
+
+static void NAME(unroll)(const double *rows,size_t m,double *out)
+{
+  size_t k;
+  unsigned l;
+  for (l=0;l<8;l+=4) for (k=0;k<m;k+=4) {
+    const double *p=rows+8*k+l;
+    double *q=out+l*m+k;
+    const __m256d a=_mm256_load_pd(p),b=_mm256_load_pd(p+8),c=_mm256_load_pd(p+16),d=_mm256_load_pd(p+24);
+    const __m256d s=_mm256_unpacklo_pd(a,b),t=_mm256_unpackhi_pd(a,b);
+    const __m256d u=_mm256_unpacklo_pd(c,d),v=_mm256_unpackhi_pd(c,d);
+    _mm256_storeu_pd(q,_mm256_permute2f128_pd(s,u,0x20));
+    _mm256_storeu_pd(q+m,_mm256_permute2f128_pd(t,v,0x20));
+    _mm256_storeu_pd(q+2*m,_mm256_permute2f128_pd(s,u,0x31));
+    _mm256_storeu_pd(q+3*m,_mm256_permute2f128_pd(t,v,0x31));
+  }
+}
+
+const lsx_dsd_cascade_kernels NAME(table)={NAME(bits),NAME(half),NAME(last),
+  NAME(turn),NAME(carry),NAME(unroll),NAME(line)};
