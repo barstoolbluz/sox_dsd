@@ -154,10 +154,32 @@ sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
 int lsx_pcmdsd_split(lsx_pcmdsd *,int commit);
 sox_dsd_status_t lsx_pcmdsd_front(lsx_pcmdsd *,const void *,size_t *,double *,size_t *,int finish);
 sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *);
+/* The front end of a split channel in two parts, for channels without edge
+ * words: everything before the interpolator's final stage, in stream order,
+ * and that stage with gain and clipping, in independent blocks. A channel
+ * uses these two or lsx_pcmdsd_front, never both. */
+/* 1 and the block geometry if this is possible. */
+int lsx_pcmdsd_low_query(const lsx_pcmdsd *,lsx_rate_f64_blocks *);
+/* Take source words until max blocks are ready; *n: offered, then used. With
+ * finish, continue past the end once all of them are used. Stores the input
+ * of *blocks blocks. SOX_DSD_DONE: these hold the last native word. */
+sox_dsd_status_t lsx_pcmdsd_low(lsx_pcmdsd *,const double *,size_t *n,int finish,
+    size_t max,double *low,size_t *blocks);
+/* The first n native words of the blocks at low; returns the clip count. */
+uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *,const double *low,size_t blocks,size_t n,
+    double *native,double *scratch);
+/* Account for words that lsx_pcmdsd_shape made. */
+void lsx_pcmdsd_shaped(lsx_pcmdsd *,uint64_t clipped);
+/* Native words of the stream that blocks of kept words hold: all of them,
+ * or fewer at its end. Counts them as made. */
+size_t lsx_pcmdsd_low_words(lsx_pcmdsd *,size_t words);
 size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *,const double *,size_t,int last,uint8_t *,size_t *);
-sox_dsd_status_t lsx_pcmdsd_back_pair(lsx_pcmdsd *,lsx_pcmdsd *,const double *,const double *,
-    size_t,uint8_t *,size_t stride);
+int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *,const lsx_pcmdsd *);
+int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *);
+int lsx_pcmdsd_back_order_free(lsx_pcmdsd *const *,unsigned channels);
+void lsx_pcmdsd_back_pair(lsx_pcmdsd *,lsx_pcmdsd *,const double *,const double *,size_t,int last,
+    uint8_t *,size_t stride,size_t made[2],sox_dsd_status_t status[2]);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);
 void lsx_pcmdsd_serial_handoff(lsx_pcmdsd *next,lsx_pcmdsd *previous);
 /* R5 native diagnostic snapshot, not a public ABI. */

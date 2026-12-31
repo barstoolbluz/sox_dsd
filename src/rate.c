@@ -2588,6 +2588,77 @@ sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *ctx,const lsx_rate_pa
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *ctx,uint64_t n,lsx_rate_pair *output,size_t *no)
 {return rate_f64_finish(ctx,n,output,no,1);}
 
+int lsx_rate_f64_blocks_query(const lsx_rate_f64_t *ctx,lsx_rate_f64_blocks *b)
+{
+  const stage_t *s;
+  const dft_filter_t *f;
+  if (!ctx || !ctx->paced || ctx->identity || ctx->shared.paired || ctx->accepted ||
+      ctx->delivered || ctx->finishing || ctx->error || !ctx->rate.num_stages) return 0;
+  s=&ctx->rate.stages[ctx->rate.num_stages-1];
+  if (s->fn!=dft_stage_fn || s->L<1 || !lsx_is_power_of_2(s->L) || s->step.parts.integer!=1 ||
+      s->remL || s->remM || s->edge_discard) return 0;
+  f=&s->shared->dft_filter[s->dft_filter_num];
+  b->kept=(size_t)(f->dft_length-f->num_taps+1);
+  if ((size_t)f->dft_length<(size_t)s->L || b->kept%(size_t)s->L) return 0;
+  b->window=(size_t)(f->dft_length/s->L);
+  b->hop=b->kept/(size_t)s->L;
+  b->scratch=(size_t)f->dft_length;
+  return 1;
+}
+
+sox_dsd_status_t lsx_rate_f64_feed(lsx_rate_f64_t *ctx,const double *in,size_t n)
+{
+  static const double zeros[128];
+  while (n && !ctx->error) {
+    const size_t take=min(n,(size_t)128);
+    if (ctx->rate.samples_in>INT64_MAX-(int64_t)take || ctx->accepted>UINT64_MAX-take ||
+        (!in && (uint64_t)(ctx->rate.samples_in-(int64_t)ctx->accepted)>ctx->padding_limit))
+      return ctx->error=SOX_DSD_NUMERIC_ERROR;
+    if (!rate_f64_input(ctx,in?in:zeros,take)) break;
+    if (in) {ctx->accepted+=take;in+=take;}
+    n-=take;
+    for (int i=0;i+1<ctx->rate.num_stages;++i) {
+      rate_stage_run(&ctx->rate.stages[i],SIZE_MAX);
+      if (ctx->rate.stages[i].failed) ctx->error=SOX_DSD_NUMERIC_ERROR;
+    }
+  }
+  return ctx->error;
+}
+
+size_t lsx_rate_f64_blocks_ready(const lsx_rate_f64_t *ctx)
+{
+  stage_t *s=&ctx->rate.stages[ctx->rate.num_stages-1];
+  const dft_filter_t *f=&s->shared->dft_filter[s->dft_filter_num];
+  const size_t window=(size_t)(f->dft_length/s->L),hop=(size_t)(f->dft_length-f->num_taps+1)/(size_t)s->L;
+  const size_t n=lsx_fifo_occupancy(&s->fifo);
+  return n<window?0:(n-window)/hop+1;
+}
+
+void lsx_rate_f64_blocks_take(lsx_rate_f64_t *ctx,size_t n,double *out)
+{
+  stage_t *s=&ctx->rate.stages[ctx->rate.num_stages-1];
+  const dft_filter_t *f=&s->shared->dft_filter[s->dft_filter_num];
+  const size_t window=(size_t)(f->dft_length/s->L),hop=(size_t)(f->dft_length-f->num_taps+1)/(size_t)s->L;
+  memcpy(out,lsx_fifo_read_ptr(&s->fifo),((n-1)*hop+window)*sizeof(*out));
+  lsx_fifo_read(&s->fifo,n*hop,NULL);
+}
+
+void lsx_rate_f64_blocks_run(const lsx_rate_f64_t *ctx,const double *in,size_t n,
+    double *output,double *scratch)
+{
+  /* dft_block writes only remL and remM, which these blocks do not use. */
+  stage_t s=ctx->rate.stages[ctx->rate.num_stages-1];
+  const dft_filter_t *f=&s.shared->dft_filter[s.dft_filter_num];
+  const size_t kept=(size_t)(f->dft_length-f->num_taps+1),hop=kept/(size_t)s.L;
+  /* A block is computed in place where its unused tail lies in later blocks
+   * of this call (a transform is shorter than two blocks). */
+  for (;n>2 && (size_t)f->dft_length<=2*kept;--n,in+=hop,output+=kept) dft_block(&s,in,output,0);
+  for (;n;--n,in+=hop,output+=kept) {
+    dft_block(&s,in,scratch,0);
+    memcpy(output,scratch,kept*sizeof(*output));
+  }
+}
+
 void lsx_rate_f64_destroy(lsx_rate_f64_t *ctx)
 {
   if (!ctx) return;

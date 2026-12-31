@@ -44,5 +44,23 @@ sox_dsd_status_t lsx_rate_f64_create_decoder_pair(const lsx_rate_f64_config *,
 sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *,const lsx_rate_pair *,
     size_t *,lsx_rate_pair *,size_t *);
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *,uint64_t,lsx_rate_pair *,size_t *);
+/* The final stage of an integer interpolator as independent blocks. The
+ * overlap-save grid of such a stage never moves, so block k of the stream
+ * reads window words from its input at k * hop and gives kept outputs. A
+ * caller that uses this interface must not use process and finish. */
+typedef struct {
+  size_t window,hop,kept,scratch; /* words; scratch per running thread */
+} lsx_rate_f64_blocks;
+/* 1 for a pristine paced, unpaired context with a final stage of that kind. */
+int lsx_rate_f64_blocks_query(const lsx_rate_f64_t *,lsx_rate_f64_blocks *);
+/* Append n words (NULL: zeros after the end) and run the earlier stages. */
+sox_dsd_status_t lsx_rate_f64_feed(lsx_rate_f64_t *,const double *,size_t n);
+size_t lsx_rate_f64_blocks_ready(const lsx_rate_f64_t *);
+/* Copy (n - 1) * hop + window input words of the next n > 0 blocks. */
+void lsx_rate_f64_blocks_take(lsx_rate_f64_t *,size_t n,double *);
+/* n * kept outputs from the words of blocks_take, at a multiple of hop. Any
+ * number of threads may run blocks of one context while no one feeds it. */
+void lsx_rate_f64_blocks_run(const lsx_rate_f64_t *,const double *,size_t n,
+    double *output,double *scratch);
 void lsx_rate_f64_destroy(lsx_rate_f64_t *);
 #endif

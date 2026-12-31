@@ -69,6 +69,7 @@ typedef struct lsx_pcmdsd lsx_pcmdsd;
 #define LSX_DSD_F64_ENCODE_OUTPUT 512u
 typedef struct {
   lsx_pcmdsd *channel[64];
+  struct lsx_dsd_f64_batch *batch;      /* dsd_f64_batch.h, or NULL */
   struct lsx_dsd_f64_encode_team *team; /* NULL: serial */
   double *planar;
   lsx_rate_pair *edge_planar;
@@ -107,9 +108,10 @@ sox_dsd_status_t lsx_dsd_f64_encode_process(lsx_dsd_f64_encoder *encoder,
 sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
     const double *, size_t *, uint64_t generation, size_t offset,
     sox_sample_t *, size_t *);
-/* Optional worker team (dsd_team.h), given before the first input frame.
- * Decisions, reports and failures are those of the serial encoder; only the
- * delay between a source frame and its decisions differs. */
+/* Batch operation, with a worker team (dsd_team.h) or in the caller's thread
+ * (NULL), given before the first input frame. Decisions, reports and failures
+ * are those of the serial encoder; only the delay between a source frame and
+ * its decisions differs. Returns 1 if the team is in use. */
 struct lsx_dsd_team;
 int lsx_dsd_f64_encode_threads(lsx_dsd_f64_encoder *,struct lsx_dsd_team *);
 void lsx_dsd_f64_encode_quiesce(lsx_dsd_f64_encoder *);

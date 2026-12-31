@@ -171,6 +171,7 @@ struct lsx_pcmdsd {
    * modulated, which the modulator owns together with the report. Of the
    * report, the front end writes only input_frames and the clip count. */
   int split;
+  lsx_rate_f64_blocks low;     /* lsx_pcmdsd_low, if it is in use */
   uint64_t modulated;
   sox_dsd_status_t front_error;
   lsx_pcmdsd_failure front_failure;
@@ -1282,6 +1283,7 @@ int lsx_pcmdsd_split(lsx_pcmdsd *p,int commit)
       p->report.input_frames || p->sdm.frames ||
       !lsx_pcmdsd_f64_profile_supported(p->profile)) return 0;
   p->split=!!commit;
+  if (commit && !lsx_pcmdsd_low_query(p,&p->low)) memset(&p->low,0,sizeof(p->low));
   return 1;
 }
 /* Source words to scaled, clipped native words: input is double or, for a
@@ -1291,6 +1293,101 @@ sox_dsd_status_t lsx_pcmdsd_front(lsx_pcmdsd *p,const void *in,size_t *ni,
 {
   if (!p || !p->split || !ni || !no || !native) return SOX_DSD_BAD_ARGUMENT;
   return pump(p,in,ni,NULL,no,finish,native,NULL);
+}
+int lsx_pcmdsd_low_query(const lsx_pcmdsd *p,lsx_rate_f64_blocks *b)
+{
+  return p && !p->edge_pair && !p->peak_only && lsx_rate_f64_blocks_query(p->interpolator,b);
+}
+/* Working-rate words through the prefilter into the interpolator. */
+static int low_feed(lsx_pcmdsd *p,const double *x,size_t n)
+{
+  size_t i,made;
+  if (x) for (i=0;i<n;++i) if (!isfinite(x[i])) {
+    pump_failure(p,1,LSX_PCMDSD_INPUT_NONFINITE,x[i]);return 0;
+  }
+  made=feed_fir(p,x,NULL,n);
+  if (lsx_rate_f64_feed(p->interpolator,p->filtered,made)!=SOX_DSD_OK) {
+    pump_failure(p,1,LSX_PCMDSD_STREAM_ERROR,0);return 0;
+  }
+  return 1;
+}
+sox_dsd_status_t lsx_pcmdsd_low(lsx_pcmdsd *p,const double *in,size_t *n,int finish,
+    size_t max,double *low,size_t *blocks)
+{
+  const size_t offered=*n;
+  size_t used=0,ready=lsx_rate_f64_blocks_ready(p->interpolator);
+  const lsx_rate_f64_blocks b=p->low;
+  *n=*blocks=0;
+  if (p->front_error) return p->front_error;
+  if (!p->split || !p->low.kept || (!in && offered)) return SOX_DSD_BAD_ARGUMENT;
+  while (ready<max && used<offered) {
+    size_t i,take=min(offered-used,(size_t)PCMDSD_BATCH),got=PCMDSD_BATCH;
+    sox_dsd_status_t rc;
+    if (take>UINT64_MAX-p->report.input_frames) goto stream_error;
+    for (i=0;i<take;++i) if (!isfinite(in[used+i])) {
+      pump_failure(p,1,LSX_PCMDSD_INPUT_NONFINITE,in[used+i]);return p->front_error;
+    }
+    rc=lsx_rate_f64_process(p->source,in+used,&take,p->working,&got);
+    if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) goto stream_error;
+    if (!take && !got) goto stream_error;
+    used+=take;p->report.input_frames+=take;
+    if (got && !low_feed(p,p->working,got)) return p->front_error;
+    ready=lsx_rate_f64_blocks_ready(p->interpolator);
+  }
+  if (finish && used==offered) {
+    if (!p->finishing) {
+      if (!ceil_working(p,&p->working_limit) ||
+          !lsx_dsd_count_convert(p->report.input_frames,p->input_hz,
+              p->profile->native_hz,&p->native_limit)) goto stream_error;
+      p->finishing=1;
+    }
+    while (ready<max && ready*b.kept<p->native_limit-p->native_received) {
+      if (!p->source_done) {
+        size_t got=PCMDSD_BATCH;
+        const sox_dsd_status_t rc=lsx_rate_f64_finish(p->source,p->working_limit,p->working,&got);
+        if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) goto stream_error;
+        if (rc==SOX_DSD_DONE) p->source_done=1;
+        if (got && !low_feed(p,p->working,got)) return p->front_error;
+      } else if (p->fir_produced<p->working_limit) {
+        /* as in pump: zeros complete the prefilter's window */
+        const uint64_t half=p->profile->taps/2,lead=p->fir_received<half?half-p->fir_received:0;
+        if (!low_feed(p,NULL,(size_t)min((uint64_t)PCMDSD_BATCH,p->working_limit-p->fir_produced+lead)))
+          return p->front_error;
+      } else if (lsx_rate_f64_feed(p->interpolator,NULL,128)!=SOX_DSD_OK) goto stream_error;
+      ready=lsx_rate_f64_blocks_ready(p->interpolator);
+    }
+    if (ready*b.kept>=p->native_limit-p->native_received)
+      ready=(size_t)((p->native_limit-p->native_received+b.kept-1)/b.kept);
+  }
+  *n=used;*blocks=min(ready,max);
+  if (*blocks) lsx_rate_f64_blocks_take(p->interpolator,*blocks,low);
+  return p->finishing && *blocks*b.kept>=p->native_limit-p->native_received?SOX_DSD_DONE:SOX_DSD_NEED_INPUT;
+stream_error:
+  pump_failure(p,1,LSX_PCMDSD_STREAM_ERROR,0);
+  return p->front_error;
+}
+size_t lsx_pcmdsd_low_words(lsx_pcmdsd *p,size_t words)
+{
+  if (p->finishing) words=(size_t)min((uint64_t)words,p->native_limit-p->native_received);
+  p->native_received+=words;
+  return words;
+}
+uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *p,const double *low,size_t blocks,size_t n,
+    double *native,double *scratch)
+{
+  uint64_t clipped=0;
+  size_t i;
+  lsx_rate_f64_blocks_run(p->interpolator,low,blocks,native,scratch);
+  lsx_dsd_scale_run(native,n,p->scale*p->gain);
+  if (p->clip_overload && lsx_dsd_abs_max(native,n,0.)>p->clip_ceiling)
+    for (i=0;i<n;++i) if (isfinite(native[i]) && fabs(native[i])>p->clip_ceiling) {
+      native[i]=copysign(p->clip_ceiling,native[i]);++clipped;
+    }
+  return clipped;
+}
+void lsx_pcmdsd_shaped(lsx_pcmdsd *p,uint64_t clipped)
+{
+  p->report.clipped_native_samples+=min(clipped,UINT64_MAX-p->report.clipped_native_samples);
 }
 /* Report a front-end failure once no thread uses the channel. */
 sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *p)
@@ -1306,66 +1403,146 @@ size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *p)
       p->sdm12?2*(size_t)LSX_SDM12_BLOCK+LSX_SDM12_LOOKAHEAD:
       p->profile->sdm512_r15?2*(size_t)LSX_SDM512_BLOCK:0;
 }
-/* Modulate n native words into zeroed MSB-first storage for at least
- * n + lsx_pcmdsd_back_pending() decisions. last ends the stream. */
-sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *p,const double *native,size_t n,
-    int last,uint8_t *packed,size_t *made)
+/* One lookahead modulator from position *at of n native words, with *made
+ * decisions already stored. */
+static sox_dsd_status_t predictive_back(lsx_pcmdsd *p,const double *native,size_t n,
+    int last,uint8_t *packed,size_t *at,size_t *made)
 {
   const int r15=p->profile->sdm512_r15;
-  size_t at=0,produced=0;
-  *made=0;
-  if (!p->split) return SOX_DSD_BAD_ARGUMENT;
-  if (p->error) return p->error;
-  if (!p->sdm12 && !p->sdm7 && !r15) {
-    sox_dsd_status_t rc=modulate(p,native,NULL,packed,0,n);
-    if (rc!=SOX_DSD_OK) return rc;
-    p->modulated+=n;produced=n;
-  } else for (;;) {
+  for (;;) {
     int8_t bits[PCMDSD_NATIVE_BATCH];
     size_t got=PCMDSD_NATIVE_BATCH;
     int status;
-    if (last && at==n) {
+    if (last && *at==n) {
       status=r15?lsx_sdm512_end(&p->sdm512):p->sdm7?lsx_sdm7_stream_end(p->sdm7):lsx_sdm12_stream_end(p->sdm12,NULL);
       if (status) return predictive_failure(p,status);
     }
     status=r15?lsx_sdm512_read(&p->sdm512,bits,&got):p->sdm7?lsx_sdm7_stream_read(p->sdm7,bits,&got):lsx_sdm12_stream_read(p->sdm12,bits,&got);
     if (status) return predictive_failure(p,status);
-    emit_int8(NULL,packed,produced,bits,got);
-    produced+=got;p->sdm.frames+=got;
+    emit_int8(NULL,packed,*made,bits,got);
+    *made+=got;p->sdm.frames+=got;
     if (got) continue;
-    if (at==n) break;
+    if (*at==n) break;
     got=r15?lsx_sdm512_space(&p->sdm512):p->sdm7?lsx_sdm7_stream_space(p->sdm7):lsx_sdm12_stream_space(p->sdm12);
-    got=min(got,n-at);
+    got=min(got,n-*at);
     if (!got) return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
-    if (predictive_accept(p,native+at,got)!=SOX_DSD_OK) return p->error;
-    at+=got;
+    if (predictive_accept(p,native+*at,got)!=SOX_DSD_OK) return p->error;
+    *at+=got;
   }
   if (last && (r15?!lsx_sdm512_done(&p->sdm512):p->sdm7?!lsx_sdm7_stream_done(p->sdm7):
       p->sdm12?!lsx_sdm12_stream_done(p->sdm12):0))
     return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
+  return SOX_DSD_OK;
+}
+/* Modulate n native words into zeroed MSB-first storage for at least
+ * n + lsx_pcmdsd_back_pending() decisions. last ends the stream. */
+sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *p,const double *native,size_t n,
+    int last,uint8_t *packed,size_t *made)
+{
+  size_t at=0,produced=0;
+  sox_dsd_status_t rc;
+  *made=0;
+  if (!p->split) return SOX_DSD_BAD_ARGUMENT;
+  if (p->error) return p->error;
+  if (!p->sdm12 && !p->sdm7 && !p->profile->sdm512_r15) {
+    rc=modulate(p,native,NULL,packed,0,n);
+    p->modulated+=n;produced=n;
+  } else rc=predictive_back(p,native,n,last,packed,&at,&produced);
+  if (rc!=SOX_DSD_OK) return rc;
   p->report.committed_frames+=produced;
   *made=produced;
   return SOX_DSD_OK;
 }
-/* The DSD1024 shared-prefix stereo controller, as pair_pump. */
-sox_dsd_status_t lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,
-    const double *a,const double *b,size_t n,uint8_t *packed,size_t stride)
+/* 1 if one task should modulate both channels: the DSD1024 stereo controller
+ * always does, the others if their kernel handles two channels at a time. */
+int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
 {
-  size_t at=0;
-  if (!l->split || !r->split || !lsx_pcmdsd_sdm1024_pair_supported(l,r)) return SOX_DSD_BAD_ARGUMENT;
-  if (l->error) return l->error;
-  if (r->error) return r->error;
-  l->sdm1024_paired=r->sdm1024_paired=1;
-  while (at<n) {
-    const size_t m=min(n-at,(size_t)LSX_SDM1024_BATCH);
-    /* m is a multiple of eight except in the last step */
-    if (pair_modulate(l,r,a+at,b+at,m,NULL,NULL,packed+at/8,stride,1)!=SOX_DSD_OK)
-      return l->error;
-    at+=m;
+  if (!l || !r || l->profile!=r->profile || l->peak_only || r->peak_only) return 0;
+  return l->profile->sdm1024 ||
+      (l->profile->resonator && l->resonator.lanes && r->resonator.lanes) ||
+      (l->profile->sdm256_r5 && l->sdm256.lanes && r->sdm256.lanes) ||
+      (l->profile->sdm512_r15 && l->sdm512.lanes && r->sdm512.lanes);
+}
+/* 1 if two channels cost the pair kernel no more than one. */
+int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *p) {return !p->profile->sdm512_r15;}
+/* 1 if modulating long stretches of one channel after another cannot change
+ * which ordinary failure is reported: overshoot is clipped, there is only
+ * one channel, or the DSD1024 stereo controller stops both at once. */
+int lsx_pcmdsd_back_order_free(lsx_pcmdsd *const *p,unsigned channels)
+{
+  return channels==1 || (p[0]->profile->sdm1024?channels==2:p[0]->clip_overload);
+}
+/* Two R15 streams that hold the same number of words, block by block. Stops
+ * where the streams part; the caller finishes each one by itself. */
+static void r15_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,
+    size_t n,uint8_t *packed,size_t stride,size_t *at,size_t *made)
+{
+  while (!l->error && !r->error) {
+    int8_t bits[LSX_SDM512_BLOCK];
+    size_t nl=sizeof(bits),nr=sizeof(bits),space;
+    double x,y;
+    if (l->sdm512.output_n-l->sdm512.output_pos!=r->sdm512.output_n-r->sdm512.output_pos) return;
+    if (lsx_sdm512_read(&l->sdm512,bits,&nl)) return;
+    emit_int8(NULL,packed,*made,bits,nl);
+    if (lsx_sdm512_read(&r->sdm512,bits,&nr)) return; /* cannot fail after the first */
+    emit_int8(NULL,packed+stride,*made,bits,nr);
+    *made+=nl;l->sdm.frames+=nl;r->sdm.frames+=nr;
+    space=lsx_sdm512_space(&l->sdm512);
+    if (!space || space!=lsx_sdm512_space(&r->sdm512) || n-*at<space) return;
+    x=lsx_dsd_abs_max(a+*at,space,0.);y=lsx_dsd_abs_max(b+*at,space,0.);
+    if (!(x<=.5) || !(y<=.5)) return;
+    if (x>l->report.peak) l->report.peak=x;
+    if (y>r->report.peak) r->report.peak=y;
+    lsx_sdm512_push_pair(&l->sdm512,&r->sdm512,a+*at,b+*at,space);
+    *at+=space;
+    if (l->sdm512.status) predictive_failure(l,l->sdm512.status);
+    else l->modulated+=space;
+    if (r->sdm512.status) predictive_failure(r,r->sdm512.status);
+    else r->modulated+=space;
   }
-  l->modulated+=n;r->modulated+=n;
-  l->report.committed_frames+=n;r->report.committed_frames+=n;
-  return SOX_DSD_OK;
+}
+/* lsx_pcmdsd_back for two channels of one job, planes stride bytes apart.
+ * Every result except DSD1024's is that of two single calls; the DSD1024
+ * controller stops both channels at the first rejected frame, as pair_pump. */
+void lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,
+    size_t n,int last,uint8_t *packed,size_t stride,size_t made[2],sox_dsd_status_t status[2])
+{
+  size_t at=0,ml=0,mr=0;
+  made[0]=made[1]=0;
+  status[0]=l->error;status[1]=r->error;
+  if (!l->split || !r->split) {status[0]=status[1]=SOX_DSD_BAD_ARGUMENT;return;}
+  if (l->profile->sdm1024) {
+    if (l->error || r->error) return;
+    l->sdm1024_paired=r->sdm1024_paired=1;
+    for (;at<n;at+=min(n-at,(size_t)LSX_SDM1024_BATCH))
+      /* a multiple of eight except in the last step */
+      if (pair_modulate(l,r,a+at,b+at,min(n-at,(size_t)LSX_SDM1024_BATCH),NULL,NULL,packed+at/8,stride,1)!=SOX_DSD_OK) {
+        status[0]=status[1]=l->error;return;
+      }
+    ml=mr=n;
+  } else if (l->profile->sdm512_r15) {
+    size_t atr;
+    if (!l->error && !r->error) r15_back_pair(l,r,a,b,n,packed,stride,&at,&ml);
+    atr=at;mr=ml;
+    if (!l->error) predictive_back(l,a,n,last,packed,&at,&ml);
+    if (!r->error) predictive_back(r,b,n,last,packed+stride,&atr,&mr);
+  } else {
+    uint64_t w[2*LSX_SDM_LANES_BLOCK/64];
+    for (;at<n;at+=min(n-at,(size_t)LSX_SDM_LANES_BLOCK)) {
+      const size_t m=min(n-at,(size_t)LSX_SDM_LANES_BLOCK);
+      if (!l->error && !r->error && lane_block(l,r,a+at,b+at,m,w)) {
+        emit_words(NULL,packed,at,w,m);emit_words(NULL,packed+stride,at,w+1,m);
+        continue;
+      }
+      if (!l->error) modulate(l,a+at,NULL,packed,at,m);
+      if (!r->error) modulate(r,b+at,NULL,packed+stride,at,m);
+    }
+    ml=mr=n;
+  }
+  status[0]=l->error;status[1]=r->error;
+  if (!l->profile->sdm512_r15) {l->modulated+=n;r->modulated+=n;}
+  if (!l->error) {l->report.committed_frames+=ml;made[0]=ml;}
+  if (!r->error) {r->report.committed_frames+=mr;made[1]=mr;}
 }
 
 /* The ordinary native-precision coordinator serializes complete lane
