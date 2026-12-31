@@ -6491,6 +6491,7 @@ static int process(void)
        ofile->ft->signal.channels!=dsd_runtime_plan.output_channels ||
        ofile->ft->encoding.encoding!=dsd_runtime_plan.output_encoding ||
        ofile->ft->encoding.bits_per_sample!=dsd_runtime_plan.output_bits)) {
+    lsx_dsd_stage_refused();
     lsx_fail("P08: output handler disagrees with preflight domain/rate/channel/encoding");
     exit(2);
   }

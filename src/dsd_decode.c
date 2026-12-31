@@ -846,8 +846,9 @@ static size_t cascade_run(lsx_dsd_reconstruction *ctx, unsigned c, double *x, si
 
 /* Feed [*consumed, avail) until limit outputs exist, with the history. A
  * frame that has an invalid sample in any channel stops the stream there. */
-static sox_dsd_status_t stream(lsx_dsd_reconstruction *ctx, const native_span *in,
-    size_t avail, size_t *consumed, double *pcm, size_t *produced, size_t limit)
+static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
+    const native_span *in, size_t avail, size_t *consumed, double *pcm,
+    size_t *produced, size_t limit)
 {
   const unsigned channels = ctx->info.channels;
   while (*consumed < avail && *produced < limit) {
@@ -962,7 +963,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
   if (ctx->holding || ctx->replaying) goto record;
   {
     const native_span in = {bits, NULL, 0};
-    if (stream(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) {
+    if (stream_native(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) {
       *input_frames = consumed; *output_frames = produced;
       return ctx->error;
     }
@@ -1032,7 +1033,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
   if (ctx->holding || ctx->replaying) goto record;
   {
     const native_span in = {NULL, b, start};
-    if (stream(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) return ctx->error;
+    if (stream_native(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) return ctx->error;
   }
 record:
   {

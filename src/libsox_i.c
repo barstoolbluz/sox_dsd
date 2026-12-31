@@ -780,6 +780,7 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
       }
     }
     if (rc) {
+      lsx_dsd_stage_refused();
       lsx_fail("%s: disk reservation failed: %s",what,strerror(rc));
       errno=rc;
       return -1;
@@ -924,8 +925,9 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
 
 /* Replacement of an existing regular output of a ledger-controlled job.
  * The writer gets a new file in the directory of the resolved target, and
- * only a completed job renames it over the target. Every refusal or failure
- * after the open therefore leaves the previous file as it was. The new file
+ * only a completed job renames it over the target. A resource or preflight
+ * refusal after the open therefore leaves the previous file as it was. Any
+ * other failure removes it, as an in-place writer does. The new file
  * has no name until then where the filesystem supports that (O_TMPFILE), so
  * even a killed job leaves nothing behind. Where the target's owner, mode or
  * extended attributes cannot be reproduced, its directory is not writable,
@@ -936,7 +938,8 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
 #ifndef AT_SYMLINK_FOLLOW
 #define AT_SYMLINK_FOLLOW 0x400
 #endif
-static struct {char *target,*name;int fd,active;} dsd_stage={NULL,NULL,-1,0};
+static struct {char *target,*name;int fd,active,keep;dev_t device;ino_t inode;}
+    dsd_stage={NULL,NULL,-1,0,0,0,0};
 
 static int stage_attributes(int from,int to,const struct stat *want)
 {
@@ -1009,6 +1012,7 @@ int lsx_dsd_stage_output(const char *path)
     goto done;
   }
   dsd_stage.target=target;dsd_stage.name=name;dsd_stage.fd=keep;dsd_stage.active=1;
+  dsd_stage.keep=0;dsd_stage.device=st.st_dev;dsd_stage.inode=st.st_ino;
   target=name=NULL;
   lsx_debug("output is staged beside the existing file");
 done:
@@ -1018,6 +1022,10 @@ done:
 }
 
 int lsx_dsd_stage_active(void) {return dsd_stage.active;}
+
+/* The job was refused, not started and failed. A refused memory claim is
+ * known without this call. */
+void lsx_dsd_stage_refused(void) {dsd_stage.keep=1;}
 
 /* After the writer closed its stream. */
 int lsx_dsd_stage_finish(int success)
@@ -1045,6 +1053,12 @@ int lsx_dsd_stage_finish(int success)
     if (rc) lsx_fail("cannot replace `%s': %s; the existing file is unchanged",
         dsd_stage.target,strerror(saved));
   }
+  if (!success && !dsd_stage.keep && !lsx_dsd_memory_refused()) {
+    struct stat entry;
+    if (!lstat(dsd_stage.target,&entry) && entry.st_dev==dsd_stage.device &&
+        entry.st_ino==dsd_stage.inode && unlink(dsd_stage.target))
+      lsx_warn("cannot remove failed DSD output: %s",strerror(errno));
+  }
   if ((!success || rc) && dsd_stage.name && unlink(dsd_stage.name) && errno!=ENOENT)
     lsx_warn("cannot remove temporary output `%s': %s",dsd_stage.name,strerror(errno));
   close(dsd_stage.fd);
@@ -1055,6 +1069,7 @@ int lsx_dsd_stage_finish(int success)
 #else
 int lsx_dsd_stage_output(const char *path) {(void)path;return -1;}
 int lsx_dsd_stage_active(void) {return 0;}
+void lsx_dsd_stage_refused(void) {}
 int lsx_dsd_stage_finish(int success) {(void)success;return 0;}
 #endif
 

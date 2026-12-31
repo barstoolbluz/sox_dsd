@@ -1709,6 +1709,7 @@ static sox_format_t * open_write(
     lsx_dsd_output_target_capture(&target,ft);
   if (ft->handler.startwrite && (ft->handler.startwrite)(ft) != SOX_SUCCESS){
     lsx_fail("can't open output file `%s': %s", ft->filename, ft->sox_errstr);
+    if (lsx_dsd_codec_handler(&ft->handler)) lsx_dsd_stage_refused();
     lsx_dsd_output_target_release(&target,1);
     goto error;
   }
@@ -1841,7 +1842,7 @@ static int native_stage(const char *path,FILE *stream)
   if (fd<0) return 0;
   ok=dup3(fd,fileno(stream),O_CLOEXEC)>=0;
   close(fd);
-  if (!ok) lsx_dsd_stage_finish(0);
+  if (!ok) {lsx_dsd_stage_refused();lsx_dsd_stage_finish(0);}
   return ok;
 #else
   (void)path;(void)stream;
