@@ -125,9 +125,10 @@ def verify_frozen_encoder_frontend(source):
            'invalid predecessor reference schema')
     for name in FRONTEND_FROZEN_FILES:
         want=contract['source_file_sha256'].get(name)
-        # Amendment 11 approves only these two exact terminal file identities.
+        # Amendment 11 approves only these two exact terminal file identities;
+        # owner amendment 13 (2026-12-30) replaces the src/rate.c identity for 2.0.1.
         if name == 'src/rate.c':
-            want = '0d2d36cac03c0e94056145b08eef8fc5a27449f20cda0709f9c5acf352798768'
+            want = '602a850339e02731d80b3870c4b22953d5aeae31e2c851a0dce448c2e852b023'
         elif name == 'src/rate_internal.h':
             want = '7bde31fd0df97774eb055e8b2539b06e4cc31b2d90e3d4a033a7eda73a53eb2f'
         # AM1 changes only the DSD256+ encoder rows; AM2 changes the D6

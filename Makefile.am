@@ -860,6 +860,7 @@ EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/handoffs/P18.md docs/dsd/handoffs/P18_CHECKPOINT.md \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \
   docs/dsd/RELEASE_NOTES_2.0.0.md \
+  docs/dsd/RELEASE_NOTES_2.0.1.md \
   docs/dsd/P18_RELEASE_MANIFEST.json docs/dsd/P18_RELEASE_MANIFEST.schema.json \
   tests/dsd/reference/p18_fixture_matrix.json tests/dsd/seal_p18_manifest.py \
   tests/dsd/fixtures/p18/p18-22579200-dff-8-1-1.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-17.dff tests/dsd/fixtures/p18/p18-22579200-dff-8-1-32769.dff \
@@ -1207,6 +1208,11 @@ EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_9_2026-12-28.md \
   docs/dsd/amendments/P21_HIGH_RATE_ENABLEMENT_2026-10-23.md \
   docs/dsd/OUTSTANDING_ISSUES.md docs/dsd/ZERO_SPILL.md \
   docs/dsd/PHASE01_OWNER_LEVEL_POLICY_2026-11-09.md
+
+# SoX DSD 2.0.1: owner amendment 13 (read by the immutable guard) and its
+# pinned-source ledger.
+EXTRA_DIST += docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_13_2026-12-30.md \
+  docs/dsd/amendments/ledger-2.0.1.tsv
 
 # Owner-supplied immutable P07 raw controls for the public rate comparator.
 EXTRA_DIST += tests/dsd/results/P07/numeric/public-rate-goldens.json \

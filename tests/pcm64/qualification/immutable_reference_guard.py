@@ -340,6 +340,25 @@ RELEASE_200_SOURCE = {'configure.ac': ('a8d8ef7bee8dc912de1025998ba7d7b94658e58b
                                        '3bf479f74fb9b04b3b7e70194cde6514256e60f87ca4964cc4f628fc607634cd'),
  'src/sox_ng.c': ('b46544d31bc580f16ae4867d6813fee39ceb604e200990f054febc1a86b6c6eb',
                   'e870beeb63cadeae5247f61d4891744743b6e46aab1e1a90d2a615ba19176bc8')}
+# Owner amendment 13: SoX DSD 2.0.1 identities of seven guard-pinned files (src/rate.c is
+# pinned in reference_cascade.py). Each entry: 2.0.0 predecessor, then the approved identities.
+AMENDMENT13 = ROOT / 'docs/dsd/amendments/PHASE08_OWNER_AMENDMENT_13_2026-12-30.md'
+AMENDMENT13_SHA256 = '9fdd8d8e09290b4dd9cc94af0caf7a6eae04e7d6c55a4adf11931fa5a434edbf'
+RELEASE_201_SOURCE = {'configure.ac': ('3bf479f74fb9b04b3b7e70194cde6514256e60f87ca4964cc4f628fc607634cd',
+                                       '640722ae26eb4e13a538c2cbe2378ebd2c0314a3f18a919c451e867156cdaea0',
+                                       'bb55f794a8e6422e4504c7455cf9636e4e4c030e94f45bb1cf99503a1d33c7f2'),
+ 'src/Makefile.am': ('1fcd9b8db63beebb02451f4cf2c7e8658f7d8dcc5cbb00f47c3919bf5b5ac1f9',
+                     '89ded1a2203d753b54cd3c68a467c96e76f19ba074af2efdbae24d74dcec5333'),
+ 'src/dsd.h': ('1e65b5e664b64ab1d768d73212370b346013629cd94618e87e5d2925ecb66dca',
+               '93a05ef8d268477a8167b9d22dd5dd9bb246c915a0c83ec32c49c50789ff733b'),
+ 'src/dsd_f64.c': ('a078b85065bf8309faeb26c149302f54f9d751c477f7d3f615c9ebb134bd6dfe',
+                   'b119748e74a9b4b8fb4c703ce00b3e1a7ce23e7396c4a6b515f62c85a8ba84eb'),
+ 'src/pcmdsd.c': ('bfe3bf1e243a2423027b9c52750e89c4d783c29d2fe89dd639d47ed9da08aee5',
+                  'eb863a917784ad12cb867778034d3bb91519ea7eb7a81d9c8227f4df5d5cb0ac'),
+ 'src/sox_ng.c': ('e870beeb63cadeae5247f61d4891744743b6e46aab1e1a90d2a615ba19176bc8',
+                  'f1854c6f30ac339032815fbee73a68af6fb931a5196fd7f316116d0a9df0834c'),
+ 'src/effects.c': ('31882ef07379d7d70a479cdb1ac9567dda9d1d05d8bbd89220e3a30c2ceb8ca3',
+                   '1b60a43429ca0274d56b8e8b30ed377296fa1f25da751781933e0100ff9f7201')}
 P79_AM3_SOURCE = {'configure.ac': ('cad2eb34fcdc8b63d880f922d8938cba826bc6a66d96af0325577f502e8bfefa',
                   'a8d8ef7bee8dc912de1025998ba7d7b94658e58bc84228655b65805c659c72a9'),
  'src/Makefile.am': ('4024158731f60dc22f85947518c5ddc31498b2858c92aae323426d57a185530b',
@@ -437,6 +456,12 @@ def validate_am3_source(path: str, raw: bytes, predecessor: bytes | None = None)
             raise AssertionError(f'2.0.0 release source predecessor mismatch: {path}')
         approved = (*approved, final)
         amendments.append('Amendment 12 owner 2.0.0 release identity 2026-12-29')
+    if path in RELEASE_201_SOURCE:
+        prior, *finals = RELEASE_201_SOURCE[path]
+        if prior not in approved:
+            raise AssertionError(f'2.0.1 release source predecessor mismatch: {path}')
+        approved = (*approved, *finals)
+        amendments.append('Amendment 13 owner 2.0.1 identities 2026-12-30')
     actual = digest(raw)
     if actual not in approved:
         raise AssertionError(f'UNAUTHORIZED AM3 SOURCE CHANGE: {path}')
@@ -539,7 +564,8 @@ def owner_approvals() -> dict:
         digest(AMENDMENT9.read_bytes()) != AMENDMENT9_SHA256 or
         digest(AMENDMENT10.read_bytes()) != AMENDMENT10_SHA256 or
         digest(AMENDMENT11.read_bytes()) != AMENDMENT11_SHA256 or
-        digest(AMENDMENT12.read_bytes()) != AMENDMENT12_SHA256):
+        digest(AMENDMENT12.read_bytes()) != AMENDMENT12_SHA256 or
+        digest(AMENDMENT13.read_bytes()) != AMENDMENT13_SHA256):
         raise AssertionError('D13 owner approval record changed or missing')
     content = AMENDMENT.read_text()
     am1 = re.search(r'^## AM1\..*?(?=^## AM2\.)', content, re.M | re.S)
@@ -584,7 +610,8 @@ def owner_approvals() -> dict:
             'AM3-2026-12-28': 'exact 27 transitions',
             'AM10-2026-12-28': 'exact 58-commit ledger, scoped D2/D3 and R15 pin activation',
             'AM11-2026-12-29': 'exact 26-commit rate.c/rate_internal.h Phase 08 terminal pin',
-            'AM12-2026-12-29': 'SoX DSD 2.0.0 version and banner: configure.ac and src/sox_ng.c'}
+            'AM12-2026-12-29': 'SoX DSD 2.0.0 version and banner: configure.ac and src/sox_ng.c',
+            'AM13-2026-12-30': 'SoX DSD 2.0.1 identities: seven guard-pinned files and the rate.c front-end pin'}
 
 
 def substitute(raw: bytes, before: bytes, after: bytes, label: str) -> bytes:
