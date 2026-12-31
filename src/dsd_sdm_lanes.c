@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+
 #ifdef SDM_LANES_X86
 #include <emmintrin.h>
 #define TABLE(t,...) {lsx_sdm_lanes_##t##_dsd64,lsx_sdm_lanes_##t##_dsd128, \
@@ -40,6 +41,16 @@ void lsx_sdm_lanes_population(uint32_t before,const uint64_t *w,size_t n,
   size_t i=0;
 #ifdef SDM_LANES_X86
   __m128i a=_mm_set1_epi8(28),b=_mm_setzero_si128();
+  static int wide; /* 1: no, 2: AVX-512BW and what the tier needs */
+  int v=__atomic_load_n(&wide,__ATOMIC_RELAXED);
+  if (!v) {
+    v=(lsx_dsd_features_host()&LSX_DSD_CPU_AVX512F) && __builtin_cpu_supports("avx512bw")?2:1;
+    __atomic_store_n(&wide,v,__ATOMIC_RELAXED);
+  }
+  if (v==2) {
+    lsx_sdm_lanes_avx512_population(&past,w,n/64,&count,&lo,&hi);
+    i=n/64*64;w+=2*(n/64);
+  }
   for (;n-i>=64;i+=64,w+=2) {
     /* Bytes of ones among the first 1..8 decisions of a byte: spread the
      * bits, then a running sum. leave: decisions that leave the window. */
@@ -65,7 +76,7 @@ void lsx_sdm_lanes_population(uint32_t before,const uint64_t *w,size_t n,
   a=_mm_min_epu8(a,_mm_srli_si128(a,2));a=_mm_min_epu8(a,_mm_srli_si128(a,1));
   b=_mm_max_epu8(b,_mm_srli_si128(b,8));b=_mm_max_epu8(b,_mm_srli_si128(b,4));
   b=_mm_max_epu8(b,_mm_srli_si128(b,2));b=_mm_max_epu8(b,_mm_srli_si128(b,1));
-  lo=(unsigned)_mm_cvtsi128_si32(a)&255u;hi=(unsigned)_mm_cvtsi128_si32(b)&255u;
+  if (v!=2) {lo=(unsigned)_mm_cvtsi128_si32(a)&255u;hi=(unsigned)_mm_cvtsi128_si32(b)&255u;}
 #endif
   for (;i<n;++i) {
     const unsigned enter=(unsigned)(w[0]>>(63-i%64))&1u;

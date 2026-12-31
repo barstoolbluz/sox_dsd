@@ -42,6 +42,10 @@ int lsx_sdm_lanes_avx512_dsd1024_mono(double *, double *, const double *, size_t
  * (28 are used). w has the layout above, stride 2. */
 void lsx_sdm_lanes_population(uint32_t before, const uint64_t *w, size_t n,
     unsigned *least, unsigned *most);
+/* The same for whole words, n / 64 of them; *count is the number of ones in
+ * the window, updated, and *past the last word. Needs AVX-512BW. */
+void lsx_sdm_lanes_avx512_population(uint64_t *past, const uint64_t *w, size_t words,
+    unsigned *count, unsigned *least, unsigned *most);
 /* The last 28 of before followed by n new decisions, the latest in bit 0. */
 static inline uint32_t lsx_sdm_lanes_history(uint32_t before, const uint64_t *w, size_t n)
 {
