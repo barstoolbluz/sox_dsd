@@ -40,6 +40,14 @@ static inline uint8_t lsx_dsd_reverse_byte(uint8_t x)
   return (uint8_t)(((x & 0xaau) >> 1) | ((x & 0x55u) << 1));
 }
 
+/* Reverse the bits within each of eight bytes. */
+static inline uint64_t lsx_dsd_reverse_bytes(uint64_t x)
+{
+  x = ((x >> 4) & UINT64_C(0x0f0f0f0f0f0f0f0f)) | ((x & UINT64_C(0x0f0f0f0f0f0f0f0f)) << 4);
+  x = ((x >> 2) & UINT64_C(0x3333333333333333)) | ((x & UINT64_C(0x3333333333333333)) << 2);
+  return ((x >> 1) & UINT64_C(0x5555555555555555)) | ((x & UINT64_C(0x5555555555555555)) << 1);
+}
+
 /* Extract 1..8 valid decisions into the high bits, in chronological order.
  * Caller validated descriptor and requested span. Read a second byte only
  * if the requested valid span crosses the first byte boundary. */

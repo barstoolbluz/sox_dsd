@@ -4802,7 +4802,7 @@ static int dsd_run_native_pcm(void)
           (int)decode_status);
       goto done;
     }
-    team=dsd_native_team(channels);
+    team=dsd_native_team(UINT_MAX-1);
     dsd_native_team_report("DSD decode",team,lsx_dsd_f64_decode_threads(&decoder,team));
   }
   status=lsx_dsd_f64_init(&engine,&input_format,factors,factor_count,map);

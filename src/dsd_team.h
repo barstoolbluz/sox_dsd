@@ -24,7 +24,9 @@ unsigned lsx_dsd_team_threads(void);
  * start gives a smaller team; NULL means serial operation. Never refuses. */
 lsx_dsd_team *lsx_dsd_team_create(unsigned threads);
 unsigned lsx_dsd_team_size(const lsx_dsd_team *);
+/* A task may submit further jobs. submit_first goes ahead of waiting jobs. */
 void lsx_dsd_team_submit(lsx_dsd_team *, lsx_dsd_team_job *);
+void lsx_dsd_team_submit_first(lsx_dsd_team *, lsx_dsd_team_job *);
 void lsx_dsd_team_wait(lsx_dsd_team *, lsx_dsd_team_job *);
 void lsx_dsd_team_destroy(lsx_dsd_team *);
 #endif

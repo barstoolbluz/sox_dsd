@@ -45,7 +45,18 @@ sox_dsd_status_t lsx_dsd_reconstruction_reference_boundary(lsx_dsd_reconstructio
 int lsx_dsd_reconstruction_state_equal(const lsx_dsd_reconstruction *,
     const lsx_dsd_reconstruction *);
 sox_dsd_status_t lsx_dsd_reconstruction_copy_state(lsx_dsd_reconstruction *,
-    const lsx_dsd_reconstruction *);
+    lsx_dsd_reconstruction *);
+/* Cascade outputs between the edges, computed apart from the decoder: the
+ * filters have finite memory, so a stretch of decisions and what comes
+ * before it give the same words. See dsd_decode.c. */
+void lsx_dsd_reconstruction_ahead(lsx_dsd_reconstruction *, const double *out,
+    size_t from, size_t to);
+int lsx_dsd_reconstruction_ahead_shape(const lsx_dsd_reconstruction *,
+    size_t *factor, size_t *unit, size_t *before, size_t *scratch);
+void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *,
+    const uint8_t *bytes, size_t n, double *out, double *scratch);
+lsx_dsd_reconstruction *lsx_dsd_decoder_front(sox_dsd_decoder_t *);
+void lsx_dsd_decoder_ahead(sox_dsd_decoder_t *, const double *out, size_t from, size_t to);
 sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);
 /* Zero-spill pairing: a paired decoder runs a numeric-zero reference
  * reconstruction in lock step (always for a non-identity SRC). */

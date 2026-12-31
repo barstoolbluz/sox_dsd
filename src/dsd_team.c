@@ -127,18 +127,21 @@ no_lock:
 
 unsigned lsx_dsd_team_size(const lsx_dsd_team *t) {return t?t->workers+1:1;}
 
-void lsx_dsd_team_submit(lsx_dsd_team *t,lsx_dsd_team_job *j)
+static void submit(lsx_dsd_team *t,lsx_dsd_team_job *j,int first)
 {
-  lsx_dsd_team_job **at;
-  j->next=j->finished=0;j->link=NULL;
+  lsx_dsd_team_job **at=&t->head;
   if (!j->tasks) return;
   pthread_mutex_lock(&t->lock);
-  for (at=&t->head;*at;at=&(*at)->link) {}
+  j->next=j->finished=0;
+  if (!first) while (*at) at=&(*at)->link;
+  j->link=*at;
   *at=j;
   if (j->tasks>1) pthread_cond_broadcast(&t->work);
   else pthread_cond_signal(&t->work);
   pthread_mutex_unlock(&t->lock);
 }
+void lsx_dsd_team_submit(lsx_dsd_team *t,lsx_dsd_team_job *j) {submit(t,j,0);}
+void lsx_dsd_team_submit_first(lsx_dsd_team *t,lsx_dsd_team_job *j) {submit(t,j,1);}
 
 void lsx_dsd_team_wait(lsx_dsd_team *t,lsx_dsd_team_job *j)
 {
@@ -174,6 +177,7 @@ void lsx_dsd_team_destroy(lsx_dsd_team *t)
 lsx_dsd_team *lsx_dsd_team_create(unsigned threads) {(void)threads;return NULL;}
 unsigned lsx_dsd_team_size(const lsx_dsd_team *t) {(void)t;return 1;}
 void lsx_dsd_team_submit(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
+void lsx_dsd_team_submit_first(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
 void lsx_dsd_team_wait(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
 void lsx_dsd_team_destroy(lsx_dsd_team *t) {(void)t;}
 #endif

@@ -32,12 +32,16 @@
 
 #define DSD_QUEUE 64
 #define MID_BLOCK 128 /* intermediate frames per SRC call in the stream */
+#define MID_WIDE 2048 /* and per call of the reconstruction, if memory allows */
 struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
   lsx_rate_f64_t **src;
   double *queue, *intermediate, *tmp; /* queue: [c * qcap + i]; tmp: qcap */
   size_t mid_pos, mid_n; /* intermediate frames the SRCs have not taken yet */
+  size_t mid_cap;        /* frames in intermediate */
+  const double *ahead;   /* see lsx_dsd_decoder_ahead */
+  size_t ahead_from, ahead_to;
   size_t qcap;
   unsigned *qhead, *qlen; /* per channel: channels may run a few frames apart */
   unsigned front_done, src_done, finishing, done;
@@ -121,6 +125,20 @@ int lsx_dsd_decoder_parked(const sox_dsd_decoder_t *ctx, uint64_t *native_frame)
 {
   *native_frame = ctx->parked_at;
   return ctx->ref_parked != 0;
+}
+
+/* Single-channel decoders: the reconstruction outputs of the packed block
+ * given next are at out, as far as its frames from .. to - 1 complete them. */
+void lsx_dsd_decoder_ahead(sox_dsd_decoder_t *ctx, const double *out, size_t from, size_t to)
+{
+  ctx->ahead = out;
+  ctx->ahead_from = from;
+  ctx->ahead_to = to;
+}
+
+lsx_dsd_reconstruction *lsx_dsd_decoder_front(sox_dsd_decoder_t *ctx)
+{
+  return ctx->front;
 }
 
 int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *ctx)
@@ -356,7 +374,7 @@ static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, int real)
 static sox_dsd_status_t push_block(sox_dsd_decoder_t *ctx)
 {
   const unsigned channels = ctx->cfg.channels;
-  const size_t n = ctx->mid_n - ctx->mid_pos;
+  const size_t n = min(ctx->mid_n - ctx->mid_pos, MID_BLOCK);
   const double *x = ctx->intermediate + ctx->mid_pos * channels;
   size_t used = 0, progress = 0, i;
   unsigned c;
@@ -475,7 +493,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       const int block = (!ctx->paired || ctx->ref_parked) &&
           (!ctx->edge2 || ctx->mid_seen >= ctx->pre_frames) &&
           ctx->native_frames < ctx->native_limit;
-      size_t consumed = 1, produced = block ? MID_BLOCK : 1;
+      size_t consumed = 1, produced;
       sox_dsd_status_t st;
       /* With no held PCM, the first new intermediate output is the next
        * possible release event. Let the existing reconstruction consume up
@@ -489,6 +507,18 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         consumed = avail - used;
         if (consumed > remaining) consumed = (size_t)remaining;
       }
+      if (block && !ctx->mid_cap) {
+        const size_t bytes = (size_t)ctx->cfg.channels * MID_WIDE * sizeof(double);
+        double *wide = lsx_dsd_memory_fits(bytes) ? lsx_dsd_malloc(bytes) : NULL;
+        ctx->mid_cap = wide ? MID_WIDE : MID_BLOCK;
+        if (wide) {
+          lsx_dsd_free(ctx->intermediate);
+          ctx->intermediate = wide;
+        }
+      }
+      produced = block ? ctx->mid_cap : 1;
+      lsx_dsd_reconstruction_ahead(ctx->front, block && packed ? ctx->ahead : NULL,
+          ctx->ahead_from, ctx->ahead_to);
       st = packed ? lsx_dsd_reconstruction_process_packed(ctx->front,
           packed, start + used, &consumed, ctx->intermediate, &produced) :
           lsx_dsd_reconstruction_process(ctx->front,

@@ -24,6 +24,7 @@
 #include "dsd_kernels.h"
 #include "dsd_fir_batch.h"
 #include "dsd_edge.h"
+#include "dsd_cascade.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +78,18 @@ struct lsx_dsd_reconstruction {
   uint64_t pre_frames, post_frames, pre_len;
   double *pre;
   unsigned holding, replaying, reference_boundary;
+  /* Long spans between the edges (dsd_cascade.h). The scratch is optional:
+   * it is taken at the first span, if the budget has room for it. */
+  lsx_dsd_cascade_plan plan;
+  double *span; void *span_raw;
+  unsigned span_refused;
+  /* Cascade outputs computed elsewhere for the block given next, one for
+   * every D of its frames; those for frames [ahead_from, ahead_to) count.
+   * Taking them leaves the rings behind: they are rebuilt before their next
+   * use from the decision history. */
+  const double *ahead;
+  size_t ahead_from, ahead_to;
+  unsigned stale;
   uint64_t edge[];     /* one chronological 64-bit window per channel */
 };
 
@@ -152,6 +165,8 @@ static int edge_array_bytes(unsigned channels, uint64_t hist_bits,
       add_array_bytes(total, work_base, 1, sizeof(double), limit) &&
       add_array_bytes(total, nout, 1, sizeof(double), limit);
 }
+
+static void plan_spans(lsx_dsd_reconstruction *, const char *);
 
 sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     uint32_t rate, lsx_dsd_decode profile, unsigned channels,
@@ -266,6 +281,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
     }
   }
   ctx->info.allocated_bytes = total;
+  plan_spans(ctx, kernel_fir);
   *out = ctx;
   return SOX_DSD_OK;
 unsupported_kernel:
@@ -709,6 +725,12 @@ static int accept_padding(lsx_dsd_reconstruction *ctx, edge_feed feed,
 
 /* Streaming input: a block of native decisions per channel. */
 #define BLOCK 512u
+/* Doubles before the kernels' scratch in ctx->span: decisions, stage
+ * histories, and one channel's outputs (D is 8 or more). */
+#define SPAN_WORDS (LSX_DSD_CASCADE_SPAN / 64 + 8)
+#define SPAN_HISTORY (MAX_TAPS + 7)
+#define SPAN_HISTORIES (LSX_DSD_CASCADE_STAGES * SPAN_HISTORY)
+#define SPAN_EXTRA (SPAN_WORDS + SPAN_HISTORIES + LSX_DSD_CASCADE_SPAN / 8)
 typedef struct {
   const sox_sample_t *bits;            /* interleaved from frame 0, or */
   const sox_dsd_packed_block_t *packed; /* from frame start */
@@ -729,7 +751,15 @@ static size_t load_words(const native_span *in, unsigned channels, unsigned c,
     if (!(bit & 7u)) {
       const uint8_t *p = b->data + c * b->channel_stride + bit / 8 * b->byte_stride;
       const int msb = b->bit_order == SOX_DSD_PACKED_MSB;
-      for (i = 0; i < n; i += 8, p += b->byte_stride)
+      i = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+      if (b->byte_stride == 1) for (; i + 64 <= n; i += 64, p += 8) {
+        uint64_t v;
+        memcpy(&v, p, 8);
+        words[i / 64] = msb ? lsx_dsd_reverse_bytes(v) : v;
+      }
+#endif
+      for (; i < n; i += 8, p += b->byte_stride)
         words[i / 64] |= (uint64_t)(msb ? lsx_dsd_reverse_byte(*p) : *p) << (i % 64);
       if (n % 64) words[n / 64] &= (UINT64_C(1) << (n % 64)) - 1u;
     } else for (i = 0; i < n; i += 8)
@@ -791,17 +821,101 @@ static void hist_append(lsx_dsd_reconstruction *ctx, unsigned c,
   ctx->acc[c] = a;
 }
 
+/* The first odd or even input of a stage that gives an output. */
+static size_t first_output(const stage_state *st)
+{
+  return (size_t)((st->phase - st->samples) & 1u);
+}
+
+/* The kernel tier of the long spans. A named FIR kernel limits it. */
+static int span_tier(const lsx_dsd_kernel *fir, const char *requested)
+{
+  const int host = lsx_dsd_cascade_select(lsx_dsd_coeff_halfband);
+  if (!requested) requested = getenv("SOX_DSD_KERNEL_FIR");
+  if (!requested) requested = getenv("LSX_DSD_FIR_KERNEL");
+  if (!requested || !*requested || !strcmp(requested, "auto")) return host;
+  if (fir->required_features & LSX_DSD_CPU_AVX512F) return host;
+  if (fir->required_features & LSX_DSD_CPU_AVX2) return host > 2 ? 2 : host;
+  return 0;
+}
+
+static void plan_spans(lsx_dsd_reconstruction *ctx, const char *requested)
+{
+  const unsigned need = ctx->fir->required_features;
+  unsigned j;
+  ctx->plan.tier = ctx->direct ? span_tier(ctx->fir, requested) : 0;
+  ctx->plan.stages = ctx->info.stages;
+  ctx->plan.single = ctx->direct;
+  ctx->plan.sums = need & LSX_DSD_CPU_AVX512F ? 8 : need & (LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX1) ? 4 :
+      need & LSX_DSD_CPU_SSE2 ? 2 : 1;
+  for (j = 0; j < ctx->info.stages; ++j) {
+    ctx->plan.stage[j].h = ctx->stages[j].h;
+    ctx->plan.stage[j].taps = (unsigned)ctx->stages[j].taps;
+  }
+}
+
+/* Decisions that a long span may take: 0 if none is possible. */
+static size_t span_size(lsx_dsd_reconstruction *ctx, size_t avail, size_t room)
+{
+  size_t unit, n = LSX_DSD_CASCADE_SPAN;
+  if (!ctx->plan.tier || ctx->span_refused || ctx->raw_outputs < ctx->info.discard_frames ||
+      ctx->real_frames < ctx->stages[0].taps) return 0;
+  unit = lsx_dsd_cascade_unit(&ctx->plan);
+  if (n > avail) n = avail;
+  if (n / ctx->info.factor > room) n = room * ctx->info.factor;
+  n -= n % unit;
+  if (n && !ctx->span) {
+    const size_t bytes = (lsx_dsd_cascade_work(&ctx->plan) + SPAN_EXTRA) * sizeof(double);
+    if (!lsx_dsd_memory_fits(bytes + LSX_DSD_ALIGN) ||
+        !(ctx->span = allocate_aligned(bytes, &ctx->span_raw))) {
+      ctx->span_refused = 1;
+      return 0;
+    }
+    ctx->info.allocated_bytes += bytes + LSX_DSD_ALIGN - 1;
+  }
+  return n;
+}
+
+/* n decisions of channel c from words[0] through every stage; words[-1] is
+ * overwritten. Writes n / D outputs and leaves the rings as single feeds
+ * do, except for the oldest, unread sample of each. */
+static void span_run(lsx_dsd_reconstruction *ctx, unsigned c, uint64_t *words, size_t n, double *out)
+{
+  stage_state *const st = &ctx->stages[(size_t)c * ctx->info.stages];
+  double *hist[LSX_DSD_CASCADE_STAGES], *work = ctx->span + SPAN_EXTRA;
+  lsx_dsd_cascade_plan plan = ctx->plan;
+  uint64_t before = 0;
+  unsigned j;
+  size_t i;
+  for (j = 0; j < ctx->info.stages; ++j) {
+    const double *from = st[j].ring + st[j].head + 1;
+    plan.stage[j].first = (unsigned)first_output(&st[j]);
+    hist[j] = ctx->span + SPAN_WORDS + j * SPAN_HISTORY;
+    if (j) memcpy(hist[j], from, (st[j].taps - 1) * sizeof(*from));
+    else for (i = 0; i < st[j].taps - 1; ++i)
+      before |= (uint64_t)(from[i] > 0) << (64 - (st[j].taps - 1) + i);
+  }
+  words[-1] = before;
+  lsx_dsd_cascade_run(&plan, hist, words, n, out, work);
+  for (j = 0; j < ctx->info.stages; ++j) {
+    double *ring = st[j].ring;
+    const size_t taps = st[j].taps;
+    if (j) memcpy(ring + 1, hist[j], (taps - 1) * sizeof(*ring));
+    else for (i = 1; i < taps; ++i)
+      ring[i] = words[n / 64 - 1] >> (64 - taps + i) & 1u ? 1. : -1.;
+    ring[0] = 0.;
+    memcpy(ring + taps, ring, taps * sizeof(*ring));
+    st[j].head = 0;
+    st[j].samples += n >> j;
+  }
+  ctx->frame[c] = out[n / ctx->info.factor - 1];
+}
+
 static void hist_advance(lsx_dsd_reconstruction *ctx, size_t n)
 {
   const uint64_t end = ctx->acc_n + n;
   ctx->acc_n = (unsigned)(end & 63u);
   ctx->acc_word = (ctx->acc_word + (end >> 6)) % (ctx->hist_bits >> 6);
-}
-
-/* The first odd or even input of a stage that gives an output. */
-static size_t first_output(const stage_state *st)
-{
-  return (size_t)((st->phase - st->samples) & 1u);
 }
 
 /* Native decisions up to and including the one that completes the room-th
@@ -844,6 +958,128 @@ static size_t cascade_run(lsx_dsd_reconstruction *ctx, unsigned c, double *x, si
   return n;
 }
 
+/* Decisions that fill every ring: the last stage's oldest sample reaches
+ * back 2 G decisions. Whole words. */
+static size_t reach(const lsx_dsd_reconstruction *ctx)
+{
+  return (size_t)((2 * ctx->info.delay_native_frames + 2 * ctx->info.factor + 63) / 64 * 64);
+}
+
+/* The rings as the last accepted decisions leave them. */
+static void rebuild(lsx_dsd_reconstruction *ctx)
+{
+  const size_t back = reach(ctx);
+  uint64_t first = ctx->real_frames - back, inputs = ctx->pre_len + first, at;
+  double x[BLOCK];
+  unsigned c, j;
+  size_t i, n;
+  if (!ctx->stale) return;
+  ctx->stale = 0;
+  hist_flush(ctx);
+  for (c = 0; c < ctx->info.channels; ++c) {
+    stage_state *st = &ctx->stages[(size_t)c * ctx->info.stages];
+    uint64_t count = inputs;
+    for (j = 0; j < ctx->info.stages; ++j) {
+      st[j].samples = count;
+      count = (count + 1 - st[j].phase) / 2;
+    }
+    for (at = 0; at < back; at += n) {
+      n = back - at < BLOCK ? (size_t)(back - at) : BLOCK;
+      for (i = 0; i < n; ++i) x[i] = hist_bit(ctx, c, first + at + i) ? 1. : -1.;
+      cascade_run(ctx, c, x, n);
+    }
+  }
+}
+
+/* Take outputs computed ahead for decisions from frame f of the packed
+ * block, at most avail of them and room outputs. Returns the decisions. */
+static size_t take_ahead(lsx_dsd_reconstruction *ctx, const native_span *in, size_t at,
+    size_t avail, size_t room, double *pcm, size_t *made)
+{
+  const size_t f = in->start + at, D = ctx->info.factor;
+  size_t done = 0, n, last = 0, o, k;
+  unsigned c, j;
+  if (!ctx->ahead || f < ctx->ahead_from || f >= ctx->ahead_to || !room ||
+      ctx->raw_outputs < ctx->info.discard_frames || ctx->real_frames < reach(ctx)) return 0;
+  for (j = 0; j < ctx->info.stages; ++j) last |= (size_t)ctx->info.phases[j] << j;
+  /* output o is complete with frame last + o * D */
+  n = ctx->ahead_to - f;
+  if (n > avail) n = avail;
+  o = f <= last ? 0 : (f - last + D - 1) / D;
+  k = last + (o + room - 1) * D + 1; /* frames that give room outputs */
+  if (k - f < n) n = k - f;
+  *made = f + n <= last ? 0 : (f + n - last + D - 1) / D - o;
+  while (done < n) {
+    uint64_t words[BLOCK / 64];
+    const size_t m = n - done < BLOCK ? n - done : BLOCK;
+    for (c = 0; c < ctx->info.channels; ++c) {
+      load_words(in, ctx->info.channels, c, at + done, m, words);
+      hist_append(ctx, c, words, m);
+    }
+    hist_advance(ctx, m);
+    done += m;
+  }
+  memcpy(pcm, ctx->ahead + o, *made * sizeof(*pcm)); /* one channel */
+  ctx->stale = 1;
+  return n;
+}
+
+/* The next block is computed ahead (single-channel contexts). NULL: no. */
+void lsx_dsd_reconstruction_ahead(lsx_dsd_reconstruction *ctx, const double *out,
+    size_t from, size_t to)
+{
+  ctx->ahead = ctx->info.channels == 1 ? out : NULL;
+  ctx->ahead_from = from;
+  ctx->ahead_to = to;
+}
+
+/* Ahead spans: frames per output, least length, frames needed before one,
+ * and doubles of 64-byte aligned scratch. 0 if the tier has no kernels. */
+int lsx_dsd_reconstruction_ahead_shape(const lsx_dsd_reconstruction *ctx,
+    size_t *factor, size_t *unit, size_t *before, size_t *scratch)
+{
+  if (!ctx->plan.tier) return 0;
+  *factor = ctx->info.factor;
+  *unit = lsx_dsd_cascade_unit(&ctx->plan);
+  *before = (reach(ctx) + *unit - 1) / *unit * *unit;
+  *scratch = SPAN_EXTRA + lsx_dsd_cascade_work(&ctx->plan);
+  return *factor == (size_t)1 << ctx->plan.stages && *before + 64 <= ctx->hist_bits;
+}
+
+/* Outputs of n decisions, MSB-first bytes, that start a multiple of the
+ * factor after the stream's start; before + 8 bytes come before them. Reads
+ * only constant members, so any number of threads may run this. */
+void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *ctx,
+    const uint8_t *bytes, size_t n, double *out, double *scratch)
+{
+  lsx_dsd_cascade_plan plan = ctx->plan;
+  const size_t unit = lsx_dsd_cascade_unit(&plan), D = ctx->info.factor;
+  const size_t span = LSX_DSD_CASCADE_SPAN / unit * unit;
+  size_t before = (reach(ctx) + unit - 1) / unit * unit, left = before + n, m;
+  double *hist[LSX_DSD_CASCADE_STAGES], *drop = scratch + SPAN_WORDS + SPAN_HISTORIES;
+  uint64_t *words = (uint64_t *)(void *)scratch;
+  unsigned j;
+  bytes -= before / 8 + 8;
+  for (j = 0; j < plan.stages; ++j) {
+    plan.stage[j].first = ctx->info.phases[j];
+    hist[j] = scratch + SPAN_WORDS + j * SPAN_HISTORY;
+    memset(hist[j], 0, SPAN_HISTORY * sizeof(double));
+  }
+  for (; left; left -= m, bytes += m / 8) {
+    size_t i;
+    m = left < span ? left : span;
+    if (before && m > before) m = before;
+    for (i = 0; i <= m / 64; ++i) {
+      uint64_t v;
+      memcpy(&v, bytes + 8 * i, 8);
+      words[i] = lsx_dsd_reverse_bytes(v);
+    }
+    lsx_dsd_cascade_run(&plan, hist, words + 1, m, before ? drop : out, scratch + SPAN_EXTRA);
+    if (before) before -= m;
+    else out += m / D;
+  }
+}
+
 /* Feed [*consumed, avail) until limit outputs exist, with the history. A
  * frame that has an invalid sample in any channel stops the stream there. */
 static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
@@ -858,6 +1094,45 @@ static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
     double x[BLOCK];
     size_t n = avail - *consumed, room = limit - *produced, valid, made = 0, i;
     unsigned c;
+    if (ctx->ahead && in->packed &&
+        (n = take_ahead(ctx, in, *consumed, n, room, pcm + *produced, &made)) != 0) {
+      ctx->raw_outputs += made;
+      ctx->emitted += made;
+      *produced += made;
+      *consumed += n;
+      ctx->real_frames += n;
+      continue;
+    }
+    n = avail - *consumed;
+    rebuild(ctx);
+    if ((n = span_size(ctx, n, room)) != 0) {
+      uint64_t *w = (uint64_t *)(void *)ctx->span + 1;
+      made = n / ctx->info.factor;
+      if (!in->packed) for (c = 0; c < channels && n; ++c)
+        if (load_words(in, channels, c, *consumed, n, w) < n) n = 0;
+      for (c = 0; c < channels && n; ++c) {
+        double *to = pcm + *produced * channels;
+        load_words(in, channels, c, *consumed, n, w);
+        hist_append(ctx, c, w, n);
+        if (channels == 1) {span_run(ctx, c, w, n, to); break;}
+        {
+          double *y = ctx->span + SPAN_WORDS + SPAN_HISTORIES;
+          span_run(ctx, c, w, n, y);
+          for (i = 0; i < made; ++i) to[i * channels + c] = y[i];
+        }
+      }
+      if (n) {
+        hist_advance(ctx, n);
+        ctx->raw_outputs += made;
+        ctx->emitted += made;
+        *produced += made;
+        *consumed += n;
+        ctx->real_frames += n;
+        continue;
+      } /* else an invalid sample is near: find it below */
+      made = 0;
+    }
+    n = avail - *consumed;
     room = drop > BLOCK || room > BLOCK ? BLOCK + 1 : room + (size_t)drop;
     if (n > BLOCK) n = BLOCK;
     if (room <= BLOCK && (i = cascade_need(ctx, room)) < n) n = i;
@@ -1084,6 +1359,7 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
     unsigned c;
     edge_feed feed = select_feed(ctx);
     if (!feed) return SOX_DSD_UNSUPPORTED;
+    rebuild(ctx);
     hist_flush(ctx);
     if (ctx->holding) start_edges(ctx, feed); /* stream shorter than the hold */
     for (c = 0; c < ctx->info.channels; ++c) {
@@ -1170,7 +1446,7 @@ int lsx_dsd_reconstruction_state_equal(const lsx_dsd_reconstruction *a,
 {
   size_t i, n;
   unsigned c;
-  if (!a || !b || !same_configuration(a, b) || a->error || b->error ||
+  if (!a || !b || !same_configuration(a, b) || a->error || b->error || a->stale || b->stale ||
       a->holding || b->holding || a->replaying || b->replaying ||
       a->finish_started || b->finish_started ||
       a->real_frames != b->real_frames || a->emitted != b->emitted ||
@@ -1193,9 +1469,10 @@ int lsx_dsd_reconstruction_state_equal(const lsx_dsd_reconstruction *a,
 /* Make dst's mutable state a copy of src's (same configuration), keeping
  * dst's boundary mode and its zero leading continuation. */
 sox_dsd_status_t lsx_dsd_reconstruction_copy_state(lsx_dsd_reconstruction *dst,
-    const lsx_dsd_reconstruction *src)
+    lsx_dsd_reconstruction *src)
 {
   size_t i, n;
+  if (src) rebuild(src);
   if (!dst || !src || !same_configuration(dst, src) || src->error || dst->error ||
       src->holding || src->replaying || src->finish_started || dst->finish_started)
     return SOX_DSD_BAD_ARGUMENT;
@@ -1230,6 +1507,7 @@ void lsx_dsd_reconstruction_destroy(lsx_dsd_reconstruction *ctx)
 {
   if (!ctx) return;
   lsx_dsd_free(ctx->histories_raw);
+  lsx_dsd_free(ctx->span_raw);
   lsx_dsd_free(ctx->hist);
   lsx_dsd_free(ctx->lin);
   lsx_dsd_free(ctx->acc);

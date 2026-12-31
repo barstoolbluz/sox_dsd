@@ -40,133 +40,267 @@ static sox_dsd_status_t decode_init(lsx_dsd_f64_decode *d,
   }
 }
 
-/* Threaded decoder: one single-channel decoder per channel, as the ordinary
- * effect graph runs them. Every channel sees the same input counts, so all
- * run in lock step and give the words of the multichannel decoder. The
- * coordinator packs native decisions into a planar batch and interleaves
- * finished PCM; one round of one task per channel runs in between. */
-#define TEAM_NATIVE 65536u            /* native decisions per channel and round */
-#define TEAM_SPARE 4096u              /* PCM frames for late SRC blocks */
+/* Batched decoder. The coordinator collects the native decisions of a round
+ * for every channel; one single-channel decoder per channel, as the ordinary
+ * effect graph runs them, turns a round into PCM. Every channel sees the
+ * same input counts, so all run in lock step and give the words of the
+ * multichannel decoder.
+ *
+ * On a worker team the filters before the resampler, which hold most of the
+ * work and have a finite memory, are run apart from the decoders: a round is
+ * cut into segments, and each is filtered from the decisions in it and those
+ * just before (the front job). The decoders then take these outputs in order
+ * (the back job). Three rounds are under way at a time: one is filled, one
+ * in its front job, one in its back job or being read. Whichever task ends a
+ * job starts the next one that was waiting for it. */
+#define SERIAL_NATIVE 262144u         /* native decisions per channel and round */
+#define SEGMENT 65536u                /* least decisions of a front task */
+#define SPARE 4096u                   /* PCM frames for late SRC blocks */
+#define ROUNDS 3u
 typedef struct {
   sox_dsd_decoder_t *api;
-  size_t used,made;
-  sox_dsd_status_t status;
+  struct {
+    size_t used,made;
+    sox_dsd_status_t status;
+  } result[ROUNDS];                   /* of the latest back job, by round */
   char apart[64];
 } decode_lane;
+typedef struct {
+  struct lsx_dsd_f64_decode_team *owner;
+  uint8_t *in;                        /* planar, MSB first; pad bytes before each channel */
+  double *mid,*out,*ref;              /* planar per channel */
+  size_t n,at;                        /* decisions; those taken by the decoders */
+  size_t ahead;                       /* decisions that the front job covers */
+  size_t begin;                       /* the first of them: no history before it */
+  unsigned number;                    /* of the round, from 0 */
+  int final;                          /* nothing follows this round */
+  int whole,settled;                  /* it is decoded; its results are taken */
+  lsx_dsd_team_job front,back;
+  unsigned fronts,backs;              /* tasks done; atomic */
+} decode_round;
 struct lsx_dsd_f64_decode_team {
-  lsx_dsd_team *team;
-  lsx_dsd_team_job job;
-  unsigned channels,stage,out_w,paired;
-  size_t capacity;                    /* PCM frames per round */
-  uint8_t *in[2];                     /* planar, MSB first */
-  size_t in_n[2],in_at;
-  double *out[2],*ref[2];             /* planar per channel */
+  lsx_dsd_team *team;                 /* NULL: serial, one round */
+  unsigned channels,paired,rounds;
+  unsigned fill,drain;                /* round numbers, counted from 0 */
+  size_t native,capacity;             /* decisions and PCM frames per round */
+  size_t pad,stride;                  /* bytes before, and per channel */
+  size_t factor,segment,unit;
   size_t out_n,out_at;
-  int running,eof,final,done,parked;
+  int open,eof,done,parked;           /* open: the fill round takes input */
+  unsigned waits[ROUNDS+1];           /* by number: what the back job waits for; atomic */
+  unsigned scratches,*taken;          /* front scratch, one per thread */
+  double *scratch;void *scratch_raw;
+  size_t scratch_words;
+  decode_round round[ROUNDS];
   decode_lane lane[];
 };
 
-static void decode_task(void *opaque,unsigned c)
+static void start_back(decode_round *r)
 {
-  struct lsx_dsd_f64_decode_team *t=opaque;
+  __atomic_store_n(&r->backs,0,__ATOMIC_RELAXED);
+  lsx_dsd_team_submit_first(r->owner->team,&r->back);
+}
+/* A back job waits for its front job and for the previous round's back job. */
+static void release_back(struct lsx_dsd_f64_decode_team *t,unsigned number)
+{
+  if (!__atomic_sub_fetch(&t->waits[number%(ROUNDS+1)],1,__ATOMIC_ACQ_REL))
+    start_back(&t->round[number%ROUNDS]);
+}
+
+static void front_task(void *opaque,unsigned index)
+{
+  decode_round *r=opaque;
+  struct lsx_dsd_f64_decode_team *t=r->owner;
+  const unsigned c=index%t->channels;
+  const size_t from=index/t->channels*t->segment;
+  if (from>=r->begin && from<r->ahead) {
+    const size_t n=min(t->segment,r->ahead-from);
+    unsigned s=0;
+    while (__atomic_exchange_n(&t->taken[s],1,__ATOMIC_ACQUIRE)) s=(s+1)%t->scratches;
+    lsx_dsd_reconstruction_ahead_run(lsx_dsd_decoder_front(t->lane[0].api),
+        r->in+c*t->stride+t->pad+from/8,n,r->mid+(c*t->native+from)/t->factor,
+        t->scratch+s*t->scratch_words);
+    __atomic_store_n(&t->taken[s],0,__ATOMIC_RELEASE);
+  }
+  if (__atomic_add_fetch(&r->fronts,1,__ATOMIC_ACQ_REL)==r->front.tasks) release_back(t,r->number);
+}
+
+static void back_task(void *opaque,unsigned c)
+{
+  decode_round *r=opaque;
+  struct lsx_dsd_f64_decode_team *t=r->owner;
   decode_lane *l=&t->lane[c];
-  const size_t offered=t->in_n[!t->stage]-t->in_at;
-  double *out=t->out[t->out_w]+c*t->capacity;
-  double *ref=t->paired?t->ref[t->out_w]+c*t->capacity:NULL;
+  const size_t offered=r->n-r->at;
+  double *out=r->out+c*t->capacity;
+  double *ref=t->paired?r->ref+c*t->capacity:NULL;
   sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
   size_t used=0,made=0;
   if (offered) {
     sox_dsd_packed_block_t b;
     sox_dsd_packed_block_init(&b);
-    b.data=t->in[!t->stage]+c*(TEAM_NATIVE/8);b.bytes=TEAM_NATIVE/8;
-    b.frames=t->in_n[!t->stage];b.channels=1;
-    b.channel_stride=TEAM_NATIVE/8;b.byte_stride=1;
+    b.data=r->in+c*t->stride+t->pad;b.bytes=t->native/8;
+    b.frames=r->n;b.channels=1;
+    b.channel_stride=t->native/8;b.byte_stride=1;
     b.bit_order=SOX_DSD_PACKED_MSB;b.last_valid_bits=(unsigned)((b.frames-1)%8+1);
     used=offered;made=t->capacity;
-    rc=ref?lsx_dsd_decoder_process_packed_ref(l->api,&b,t->in_at,&used,out,ref,&made):
-        sox_dsd_decoder_process_packed(l->api,&b,t->in_at,&used,out,&made);
+    if (r->ahead) lsx_dsd_decoder_ahead(l->api,r->mid+c*t->native/t->factor,
+        r->begin,r->ahead);
+    rc=ref?lsx_dsd_decoder_process_packed_ref(l->api,&b,r->at,&used,out,ref,&made):
+        sox_dsd_decoder_process_packed(l->api,&b,r->at,&used,out,&made);
+    lsx_dsd_decoder_ahead(l->api,NULL,0,0);
   }
-  if (rc==SOX_DSD_NEED_INPUT && used==offered && t->final && made<t->capacity) {
+  if (rc==SOX_DSD_NEED_INPUT && used==offered && r->final && made<t->capacity) {
     size_t more=t->capacity-made;
     rc=ref?lsx_dsd_decoder_finish_ref(l->api,out+made,ref+made,&more):
         sox_dsd_decoder_finish(l->api,out+made,&more);
     made+=more;
   }
-  l->used=used;l->made=made;l->status=rc;
+  l->result[r-t->round].used=used;l->result[r-t->round].made=made;
+  l->result[r-t->round].status=rc;
+  if (!t->team) {
+    if (!c) r->whole=r->final?rc==SOX_DSD_DONE:used==offered && rc==SOX_DSD_NEED_INPUT;
+    return;
+  }
+  /* All lanes end alike, or the coordinator finds the error. A round that
+   * needs another call for its output is resumed by the coordinator. */
+  if (__atomic_add_fetch(&r->backs,1,__ATOMIC_ACQ_REL)==t->channels) {
+    r->whole=r->final?rc==SOX_DSD_DONE:used==offered && rc==SOX_DSD_NEED_INPUT;
+    if (r->whole && !r->final) release_back(t,r->number+1);
+  }
 }
 
+/* The fill round is full, or the stream ends: hand it on. */
+static void submit_round(struct lsx_dsd_f64_decode_team *t)
+{
+  decode_round *r=&t->round[t->fill%t->rounds];
+  size_t cover=0;
+  r->at=0;r->final=t->eof;r->whole=r->settled=0;
+  if (t->team && t->unit) cover=r->n-r->n%t->unit;
+  r->begin=r->number?0:t->segment;
+  r->ahead=cover>r->begin?cover:0;
+  ++t->fill;t->open=0;
+  if (!t->team) return;
+  __atomic_store_n(&t->waits[(r->number+1)%(ROUNDS+1)],2,__ATOMIC_RELAXED);
+  r->back.finished=0;r->back.tasks=t->channels;
+  r->fronts=0;
+  r->front.tasks=r->ahead?(unsigned)((r->ahead+t->segment-1)/t->segment)*t->channels:0;
+  if (r->ahead) lsx_dsd_team_submit(t->team,&r->front);
+  else release_back(t,r->number);
+}
+
+/* Prepare the next fill round; the caller has made sure that it is free. */
+static void open_round(struct lsx_dsd_f64_decode_team *t)
+{
+  decode_round *r=&t->round[t->fill%t->rounds];
+  const decode_round *last=&t->round[(t->fill+t->rounds-1)%t->rounds];
+  unsigned c;
+  if (t->fill && t->pad) for (c=0;c<t->channels;++c)
+    memcpy(r->in+c*t->stride,last->in+c*t->stride+t->native/8,t->pad);
+  r->n=0;r->number=t->fill;t->open=1;
+}
+
+/* Wait for the back job of the drain round and take its results. */
 static sox_dsd_status_t team_settle(lsx_dsd_f64_decode *d)
 {
   struct lsx_dsd_f64_decode_team *t=d->team;
+  const unsigned k=t->drain%t->rounds;
+  decode_round *r=&t->round[k];
   const decode_lane *l=t->lane;
   unsigned c;
-  if (!t->running) return d->error;
-  lsx_dsd_team_wait(t->team,&t->job);
-  t->running=0;
+  if (t->team) {
+    if (r->ahead) lsx_dsd_team_wait(t->team,&r->front);
+    lsx_dsd_team_wait(t->team,&r->back);
+  } else for (c=0;c<t->channels;++c) back_task(r,c);
+  r->settled=1;
   for (c=0;c<t->channels;++c)
-    if (l[c].status!=SOX_DSD_NEED_INPUT && l[c].status!=SOX_DSD_NEED_OUTPUT &&
-        l[c].status!=SOX_DSD_DONE) return latch(d,l[c].status);
+    if (l[c].result[k].status!=SOX_DSD_NEED_INPUT && l[c].result[k].status!=SOX_DSD_NEED_OUTPUT &&
+        l[c].result[k].status!=SOX_DSD_DONE) return latch(d,l[c].result[k].status);
   for (c=1;c<t->channels;++c)
-    if (l[c].used!=l->used || l[c].made!=l->made || l[c].status!=l->status)
-      return latch(d,SOX_DSD_NUMERIC_ERROR);
-  if (!t->parked) {
-    uint64_t at=0,last=0;
-    for (c=0;c<t->channels && lsx_dsd_decoder_parked(l[c].api,&at);++c)
-      if (at>last) last=at;
-    if (c==t->channels) {
-      t->parked=1;
-      lsx_debug("zero-spill reference parked after %" PRIu64 " native frames",last);
-    }
-  }
-  t->in_at+=l->used;
-  t->done=l->status==SOX_DSD_DONE;
-  t->out_n=l->made;t->out_at=0;t->out_w^=1u;
+    if (l[c].result[k].used!=l->result[k].used || l[c].result[k].made!=l->result[k].made ||
+        l[c].result[k].status!=l->result[k].status) return latch(d,SOX_DSD_NUMERIC_ERROR);
+  if (!r->whole && !l->result[k].used && !l->result[k].made) return latch(d,SOX_DSD_NUMERIC_ERROR);
+  r->at+=l->result[k].used;
+  t->out_n=l->result[k].made;t->out_at=0;
   return SOX_DSD_OK;
 }
 
-/* The caller has drained the previous PCM. */
+/* The drain round's PCM is taken: on to its rest or to the next round. */
+static void team_next(struct lsx_dsd_f64_decode_team *t)
+{
+  decode_round *r=&t->round[t->drain%t->rounds];
+  if (r->whole) {
+    if (r->final) {
+      uint64_t at=0,last=0;
+      unsigned c;
+      t->done=1;
+      for (c=0;c<t->channels && lsx_dsd_decoder_parked(t->lane[c].api,&at);++c)
+        if (at>last) last=at;
+      if (c==t->channels)
+        lsx_debug("zero-spill reference parked after %" PRIu64 " native frames",last);
+    }
+    ++t->drain;
+  } else {
+    r->settled=0;
+    if (t->team) start_back(r);
+  }
+}
+
+/* Make PCM available or a round free, the caller having taken all PCM. */
 static sox_dsd_status_t team_advance(lsx_dsd_f64_decode *d)
 {
-  struct lsx_dsd_f64_decode_team *t=d->team;
   if (team_settle(d)!=SOX_DSD_OK) return d->error;
-  if (t->done) return SOX_DSD_OK;
-  if (t->in_at==t->in_n[!t->stage] && (t->in_n[t->stage]==TEAM_NATIVE || t->eof)) {
-    t->in_n[!t->stage]=t->in_at=0;
-    t->stage^=1u;
-  }
-  t->final=t->eof && !t->in_n[t->stage];
-  if (t->in_at<t->in_n[!t->stage] || t->final) {
-    t->running=1;
-    lsx_dsd_team_submit(t->team,&t->job);
-  }
+  if (!d->team->out_n) team_next(d->team);
   return SOX_DSD_OK;
 }
 
 static size_t team_drain(struct lsx_dsd_f64_decode_team *t,double *pcm,double *ref,size_t capacity)
 {
-  const size_t n=min(capacity,t->out_n-t->out_at);
+  const decode_round *r=&t->round[t->drain%t->rounds];
+  const size_t n=min(capacity,t->out_n-t->out_at),channels=t->channels;
   size_t i;unsigned c;
-  for (c=0;c<t->channels;++c) {
-    const double *from=t->out[!t->out_w]+c*t->capacity+t->out_at;
-    for (i=0;i<n;++i) pcm[i*t->channels+c]=from[i];
+  if (!n) return 0;
+  for (c=0;c<channels;++c) {
+    const double *from=r->out+c*t->capacity+t->out_at;
+    for (i=0;i<n;++i) pcm[i*channels+c]=from[i];
     if (!ref) continue;
-    from=t->ref[!t->out_w]+c*t->capacity+t->out_at;
-    for (i=0;i<n;++i) ref[i*t->channels+c]=from[i];
+    from=r->ref+c*t->capacity+t->out_at;
+    for (i=0;i<n;++i) ref[i*channels+c]=from[i];
   }
   t->out_at+=n;
-  if (t->out_at==t->out_n) t->out_at=t->out_n=0;
+  if (t->out_at==t->out_n) {t->out_at=t->out_n=0;team_next(t);}
   return n;
 }
 
-/* Append n decisions of every channel to the staging batch. */
+/* Append n decisions of every channel to the fill round. */
 static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
     const sox_dsd_packed_block_t *packed,size_t start,size_t n)
 {
-  const size_t at=t->in_n[t->stage];
+  decode_round *r=&t->round[t->fill%t->rounds];
+  const size_t at=r->n;
   unsigned c;
   for (c=0;c<t->channels;++c) {
-    uint8_t *to=t->in[t->stage]+c*(TEAM_NATIVE/8);
+    uint8_t *to=r->in+c*t->stride+t->pad+at/8;
     size_t i=0;
+    if (packed && !(at&7u) && !((packed->bit_offset+start)&7u)) { /* whole bytes */
+      const size_t bytes=n/8;
+      const uint8_t *from=packed->data+c*packed->channel_stride+
+          (packed->bit_offset+start)/8*packed->byte_stride;
+      const int msb=packed->bit_order==SOX_DSD_PACKED_MSB;
+      size_t k=0;
+      if (packed->byte_stride==1) {
+        if (msb) {memcpy(to,from,bytes);k=bytes;}
+        else for (;k+8<=bytes;k+=8) {
+          uint64_t v;
+          memcpy(&v,from+k,8);v=lsx_dsd_reverse_bytes(v);memcpy(to+k,&v,8);
+        }
+      }
+      for (;k<bytes;++k) {
+        const uint8_t v=from[k*packed->byte_stride];
+        to[k]=msb?v:lsx_dsd_reverse_byte(v);
+      }
+      i=8*bytes;
+    }
+    to-=at/8;
     /* Bytes start zeroed: clear on the first decision of each. */
     while (i<n) {
       const unsigned bit=(unsigned)((at+i)&7u);
@@ -183,7 +317,7 @@ static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
       i+=take;
     }
   }
-  t->in_n[t->stage]+=n;
+  r->n+=n;
   return 1;
 }
 
@@ -199,9 +333,13 @@ static sox_dsd_status_t team_process(lsx_dsd_f64_decode *d,const sox_sample_t *i
       (packed && (!lsx_dsd_packed_validate(packed) || packed->channels!=t->channels ||
         start>packed->frames || offered>packed->frames-start))) return SOX_DSD_BAD_ARGUMENT;
   do {
-    if (t->in_n[t->stage]==TEAM_NATIVE && !t->out_n && team_advance(d)!=SOX_DSD_OK) return d->error;
+    if (t->open && t->round[t->fill%t->rounds].n==t->native) submit_round(t);
+    if (!t->open) {
+      if (t->fill-t->drain<t->rounds) open_round(t);
+      else if (!t->out_n && team_advance(d)!=SOX_DSD_OK) return d->error;
+    }
     if (!made) made=team_drain(t,pcm,ref,capacity);
-    used=min(offered,TEAM_NATIVE-t->in_n[t->stage]);
+    used=t->open?min(offered,t->native-t->round[t->fill%t->rounds].n):0;
     if (used && !team_stage(t,in,packed,start,used)) return SOX_DSD_NUMERIC_ERROR;
   } while (offered && !used && !made);
   *nf=used;*pf=made;
@@ -215,13 +353,31 @@ static sox_dsd_status_t team_finish(lsx_dsd_f64_decode *d,double *pcm,double *re
   *pf=0;
   if (!capacity) return SOX_DSD_NEED_OUTPUT;
   if (!pcm || (ref!=NULL)!=(t->paired!=0)) return SOX_DSD_BAD_ARGUMENT;
-  t->eof=1;
   while (!t->out_n) {
-    if (t->done && !t->running) return SOX_DSD_DONE;
+    if (t->done) return SOX_DSD_DONE;
+    if (!t->eof) {
+      if (!t->open && t->fill-t->drain<t->rounds) open_round(t);
+      if (t->open) {t->eof=1;submit_round(t);}
+    }
     if (team_advance(d)!=SOX_DSD_OK) return d->error;
   }
   *pf=team_drain(t,pcm,ref,capacity);
-  return !t->out_n && t->done && !t->running?SOX_DSD_DONE:SOX_DSD_NEED_OUTPUT;
+  return t->done?SOX_DSD_DONE:SOX_DSD_NEED_OUTPUT;
+}
+
+/* Wait for every task that runs or will run by itself. */
+static int team_stop(struct lsx_dsd_f64_decode_team *t)
+{
+  unsigned k;
+  int runs=1;
+  if (!t->team || t->drain==t->fill) return 0;
+  for (k=t->drain;k!=t->fill;++k) {
+    decode_round *r=&t->round[k%t->rounds];
+    if (r->ahead) lsx_dsd_team_wait(t->team,&r->front);
+    if (runs && !r->settled) lsx_dsd_team_wait(t->team,&r->back);
+    runs=runs && r->whole;
+  }
+  return 1;
 }
 
 static void decode_team_destroy(lsx_dsd_f64_decode *d)
@@ -229,54 +385,93 @@ static void decode_team_destroy(lsx_dsd_f64_decode *d)
   struct lsx_dsd_f64_decode_team *t=d->team;
   unsigned i;
   if (!t) return;
-  if (t->running) lsx_dsd_team_wait(t->team,&t->job);
+  team_stop(t);
   for (i=0;i<t->channels;++i)
     if (t->lane[i].api!=d->api) sox_dsd_decoder_destroy(t->lane[i].api);
-  for (i=0;i<2;++i) {lsx_dsd_free(t->in[i]);lsx_dsd_free(t->out[i]);lsx_dsd_free(t->ref[i]);}
+  for (i=0;i<ROUNDS;++i) {
+    lsx_dsd_free(t->round[i].in);lsx_dsd_free(t->round[i].mid);
+    lsx_dsd_free(t->round[i].out);lsx_dsd_free(t->round[i].ref);
+  }
+  lsx_dsd_free(t->taken);lsx_dsd_free(t->scratch_raw);
   lsx_dsd_free(t);
   d->team=NULL;
 }
 
 /* Replace a pristine decoder by one decoder per channel on a worker team
- * that outlives it. Returns 0 and keeps the serial decoder if the team or
- * the memory budget does not allow it; that is never an error. */
+ * that outlives it, or on none. Returns 0 for a decoder that works without
+ * a team: that is never an error, and the words are the same. */
 int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
 {
   struct lsx_dsd_f64_decode_team *t;
   const unsigned channels=d && d->api?d->options.channels:0;
+  const unsigned threads=lsx_dsd_team_size(team);
   sox_dsd_decode_options_t one;
-  uint64_t frames;
-  size_t out_bytes;
-  unsigned i;
-  if (!team || channels<2 || lsx_dsd_team_size(team)<2 || d->team || d->error ||
-      d->native_seen || d->pcm_seen || d->finishing) return 0;
-  if (!lsx_dsd_count_convert(TEAM_NATIVE,d->options.native_hz,d->options.output_hz,&frames) ||
-      frames>SIZE_MAX/channels/sizeof(double)-TEAM_SPARE) return 0;
-  frames+=TEAM_SPARE;
-  out_bytes=(size_t)frames*channels*sizeof(double);
-  /* A single-channel decoder is not larger than the present one. */
-  if (d->charge>UINT64_MAX/channels/4 ||
-      !lsx_dsd_memory_fits(d->charge*channels+2*(uint64_t)out_bytes*(d->paired?2u:1u)+
-          2*(uint64_t)channels*(TEAM_NATIVE/8)+sizeof(*t)+channels*sizeof(*t->lane))) return 0;
+  uint64_t frames,need;
+  size_t native=SERIAL_NATIVE,factor=1,unit=0,before=0,scratch=0,segment=SEGMENT,mid,stride;
+  unsigned i,parts=1;
+  if (!channels || d->team || d->error || d->native_seen || d->pcm_seen || d->finishing) return 0;
+  if (threads<2) team=NULL;
+  if (team && lsx_dsd_reconstruction_ahead_shape(lsx_dsd_decoder_front(d->api),
+        &factor,&unit,&before,&scratch)) {
+    /* The decisions before a segment are filtered twice: keep them few. */
+    segment=max((size_t)SEGMENT,16*before);
+    segment=(segment+unit-1)/unit*unit;
+    parts=(2*threads+channels-1)/channels;
+    if (parts<4) parts=4;
+  } else unit=0;
+  for (;;parts/=2) {
+    if (unit) native=segment*parts;
+    if (!lsx_dsd_count_convert(native,d->options.native_hz,d->options.output_hz,&frames) ||
+        frames>SIZE_MAX/channels/sizeof(double)/4-SPARE) return 0;
+    frames+=SPARE;
+    mid=unit?native/factor*channels:0;
+    stride=before/8+8+native/8;
+    /* A single-channel decoder is not larger than the present one. */
+    if (d->charge>UINT64_MAX/channels/4) return 0;
+    need=d->charge*channels+sizeof(*t)+channels*sizeof(*t->lane)+
+        (team?ROUNDS:1)*((uint64_t)stride*channels+mid*sizeof(double)+
+            frames*channels*sizeof(double)*(d->paired?2u:1u))+
+        (unit?(uint64_t)threads*(scratch*sizeof(double)+sizeof(*t->taken))+64:0);
+    if (lsx_dsd_memory_fits(need)) break;
+    if (parts<=2) {
+      if (!unit) return 0;
+      unit=before=0;native=SERIAL_NATIVE;parts=2;
+    }
+  }
   t=lsx_dsd_calloc(1,sizeof(*t)+channels*sizeof(*t->lane));
   if (!t) return 0;
   d->team=t;
-  t->team=team;t->job.task=decode_task;t->job.context=t;t->job.tasks=channels;
+  t->team=team;t->rounds=team?ROUNDS:1;
   t->channels=channels;t->capacity=(size_t)frames;t->paired=d->paired!=0;
+  t->native=native;t->pad=stride-native/8;t->stride=stride;
+  t->factor=factor;t->segment=segment;t->unit=unit;
   one=d->options;one.channels=1;
   for (i=0;i<channels;++i)
     if ((d->paired?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&one,&t->lane[i].api)!=SOX_DSD_OK) goto serial;
-  for (i=0;i<2;++i) {
-    t->in[i]=lsx_dsd_malloc((size_t)channels*(TEAM_NATIVE/8));
-    t->out[i]=lsx_dsd_malloc(out_bytes);
-    t->ref[i]=d->paired?lsx_dsd_malloc(out_bytes):NULL;
-    if (!t->in[i] || !t->out[i] || (d->paired && !t->ref[i])) goto serial;
+  for (i=0;i<t->rounds;++i) {
+    decode_round *r=&t->round[i];
+    r->owner=t;
+    r->front.task=front_task;r->back.task=back_task;
+    r->front.context=r->back.context=r;
+    r->in=lsx_dsd_malloc(stride*channels);
+    r->mid=mid?lsx_dsd_malloc(mid*sizeof(double)):NULL;
+    r->out=lsx_dsd_malloc((size_t)frames*channels*sizeof(double));
+    r->ref=d->paired?lsx_dsd_malloc((size_t)frames*channels*sizeof(double)):NULL;
+    if (!r->in || (mid && !r->mid) || !r->out || (d->paired && !r->ref)) goto serial;
   }
+  if (unit) {
+    t->scratches=threads;t->scratch_words=(scratch+7)&~(size_t)7;
+    t->taken=lsx_dsd_calloc(threads,sizeof(*t->taken));
+    t->scratch_raw=lsx_dsd_malloc(threads*t->scratch_words*sizeof(double)+64);
+    if (!t->taken || !t->scratch_raw) goto serial;
+    t->scratch=(double *)(((uintptr_t)t->scratch_raw+63)&~(uintptr_t)63);
+  }
+  t->waits[0]=1;
   /* The first channel's decoder stands for the job in reports. */
   for (i=0;i<channels;++i) lsx_dsd_decoder_set_member(t->lane[i].api,channels);
   sox_dsd_decoder_destroy(d->api);
   d->api=t->lane[0].api;
-  return 1;
+  return team!=NULL;
 serial:
   decode_team_destroy(d);
   return 0;
@@ -285,10 +480,8 @@ serial:
 /* Stop the team's use of the decoders, for reports after an early exit. */
 void lsx_dsd_f64_decode_quiesce(lsx_dsd_f64_decode *d)
 {
-  if (d && d->team && d->team->running) {
-    lsx_dsd_team_wait(d->team->team,&d->team->job);d->team->running=0;
-    if (!d->error) d->error=SOX_DSD_IO_ERROR; /* the round's results are dropped */
-  }
+  /* the rounds' results are dropped */
+  if (d && d->team && team_stop(d->team) && !d->error) d->error=SOX_DSD_IO_ERROR;
 }
 
 sox_dsd_status_t lsx_dsd_f64_decode_init(lsx_dsd_f64_decode *d,

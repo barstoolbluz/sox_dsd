@@ -338,11 +338,11 @@ endif
 # object with the strict arithmetic of the reference kernels; the dispatcher
 # has the baseline instruction set.
 noinst_LTLIBRARIES += libsdm_lanes.la
-libsdm_lanes_la_SOURCES = dsd_sdm_lanes.c dsd_sdm_lanes.h
+libsdm_lanes_la_SOURCES = dsd_sdm_lanes.c dsd_sdm_lanes.h dsd_cascade.c dsd_cascade.h
 libsdm_lanes_la_CPPFLAGS = $(AM_CPPFLAGS)
 libsdm_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM12_FLAGS)
 libsox_ng_la_LIBADD += libsdm_lanes.la
-SDM_LANES_BASE_OBJECTS = libsdm_lanes_la-dsd_sdm_lanes.lo
+SDM_LANES_BASE_OBJECTS = libsdm_lanes_la-dsd_sdm_lanes.lo libsdm_lanes_la-dsd_cascade.lo
 $(SDM_LANES_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS)
 if HAVE_SDM7_X86
 libsdm_lanes_la_CPPFLAGS += -DSDM_LANES_X86
@@ -361,6 +361,21 @@ librate_lanes_la_SOURCES = rate_lanes/avx2.c rate_lanes.h
 librate_lanes_la_CPPFLAGS = $(AM_CPPFLAGS)
 librate_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS)
 libsox_ng_la_LIBADD += librate_lanes.la
+# The reconstruction cascade over long spans. Scheduling and expression
+# replacement by the compiler spill its registers.
+noinst_LTLIBRARIES += libdsd_cascade_avx2.la libdsd_cascade_avx512.la
+CASCADE_FLAGS = $(SDM_LANES_FLAGS) -fno-tree-ter -fno-schedule-insns -fno-schedule-insns2
+libdsd_cascade_avx2_la_SOURCES = dsd_cascade/avx2.c
+libdsd_cascade_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
+libdsd_cascade_avx2_la_CFLAGS = $(WARN_CFLAGS) $(CASCADE_FLAGS)
+libdsd_cascade_avx512_la_SOURCES = dsd_cascade/avx512.c
+libdsd_cascade_avx512_la_CPPFLAGS = $(AM_CPPFLAGS)
+libdsd_cascade_avx512_la_CFLAGS = $(WARN_CFLAGS) $(CASCADE_FLAGS) -mavx512f -mavx512vl
+libsox_ng_la_LIBADD += libdsd_cascade_avx2.la libdsd_cascade_avx512.la
+CASCADE_AVX2_OBJECTS = dsd_cascade/libdsd_cascade_avx2_la-avx2.lo
+$(CASCADE_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(CASCADE_FLAGS)
+CASCADE_AVX512_OBJECTS = dsd_cascade/libdsd_cascade_avx512_la-avx512.lo
+$(CASCADE_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(CASCADE_FLAGS) -mavx512f -mavx512vl
 RATE_LANES_OBJECTS = rate_lanes/librate_lanes_la-avx2.lo
 $(RATE_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS)
 SDM_LANES_AVX2_OBJECTS = sdm_lanes/libsdm_lanes_avx2_la-avx2.lo
@@ -756,7 +771,7 @@ EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
 
-EXTRA_DIST += sdm_lanes/kernels.inc sdm512/lanes.inc rate_lanes/blocks.inc
+EXTRA_DIST += dsd_cascade/kernels.inc sdm_lanes/kernels.inc sdm512/lanes.inc rate_lanes/blocks.inc
 EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \
