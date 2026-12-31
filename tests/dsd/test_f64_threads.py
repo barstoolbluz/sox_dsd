@@ -12,8 +12,9 @@ presents 16 single-thread cores and accepts every affinity request.
 
 --tsan is for a ThreadSanitizer build: Clang with libomp, and Archer as the
 OpenMP tool, which gives the sanitizer the synchronization of the OpenMP
-locks around the shared FFT tables. Any report fails the case. The full matrix is DSD64..DSD1024 x 1, 2, 6 channels x
-1, 2, 3, 4, 8, 16 threads, encode and decode (both profiles)."""
+locks around the shared FFT tables and of the effects-chain workers. Any
+report fails the case. The full matrix is DSD64..DSD1024 x 1, 2, 6 channels
+x 1, 2, 3, 4, 8, 16 threads, encode and decode (both profiles)."""
 import argparse, hashlib, itertools, os, pathlib, random, re, struct, subprocess, sys, tempfile
 
 RATES = (1, 2, 4, 8, 16)
@@ -151,7 +152,7 @@ def main():
             return q.returncode, dig, int(m[1]) if m else None, err
 
         def check(name, args, out, tasks, threads, masks=(), cores=False):
-            """tasks: how many tasks can run at once; 0 means serial."""
+            """tasks: how many tasks can run at once; 0 means serial, None unknown."""
             nonlocal bad, cases
             if a.only not in name: return
             args = [*args[:-1], out] if args[-1] is None else [out if x is None else x for x in args]
@@ -166,7 +167,7 @@ def main():
             for n in threads:
                 rc, got, used, err = run(a.sox, args, out, n, cores=cores)
                 cases += 1
-                expect = min(n, tasks + 1) if tasks else 1
+                expect = used if tasks is None else min(n, tasks + 1) if tasks else 1
                 if rc or got != want or used != expect:
                     print(f'FAIL {name} threads={n} rc={rc} identical={got == want} '
                           f'team={used} expected={expect}\n{err if a.tsan else err[-400:]}'); bad += 1
@@ -216,7 +217,13 @@ def main():
                   t / 'o.dsf', 6, some)
         check('transcode auto headroom', ['--precision', '64', '--auto-headroom', dsd[1, 2], '-r', 5644800, None],
               t / 'o.dsf', 6, some)
-    print(f'{"FAIL" if bad else "PASS"} native binary64 threads: {cases} runs, {bad} failed')
+        # The standard route: OpenMP workers in the effects chain.
+        for ch in (2, 6):
+            check(f'standard encode {ch}ch', [pcm[ch, 44100], '-r', 2822400, None], t / 'o.dsf', None, some)
+            check(f'standard decode {ch}ch', [dsd[1, ch], '-b', 24, '-r', 48000, None], t / 'o.wav', None, some)
+            check(f'standard transcode {ch}ch', [dsd[1, ch], '-r', 5644800, None], t / 'o.dsf', None, some)
+            check(f'standard rate {ch}ch', ['-D', pcm[ch, 44100], '-r', 96000, None], t / 'o.wav', None, some)
+    print(f'{"FAIL" if bad else "PASS"} DSD threads: {cases} runs, {bad} failed')
     return bool(bad)
 
 
