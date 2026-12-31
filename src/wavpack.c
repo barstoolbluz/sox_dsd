@@ -41,6 +41,8 @@ typedef int32_t wavpack_reloff_t;
 typedef struct {
   WavpackContext * codec;
   size_t first_block_size;
+  uint32_t frames; /* read; UINT32_MAX if unknown */
+  sox_bool at_end; /* read: positioned by a seek to the exact end */
 } priv_t;
 
 static int32_t ft_read_b_buf(void * ft, void * buf, int32_t len) {
@@ -100,7 +102,8 @@ static int start_read(sox_format_t * ft)
     lsx_warn("`%s': overriding sample rate", ft->filename);
   else ft->signal.rate = WavpackGetSampleRate(p->codec);
 
-  ft->signal.length = (uint64_t)WavpackGetNumSamples(p->codec) * ft->signal.channels;
+  p->frames = WavpackGetNumSamples(p->codec);
+  ft->signal.length = (uint64_t)p->frames * ft->signal.channels;
   ft->encoding.encoding = (WavpackGetMode(p->codec) & MODE_FLOAT)?
     SOX_ENCODING_WAVPACKF : SOX_ENCODING_WAVPACK;
 
@@ -119,7 +122,7 @@ static size_t read_samples(sox_format_t * ft, sox_sample_t * buf, size_t len)
 {
   priv_t * p = (priv_t *)ft->priv;
   size_t i, actual;
-  if (ft->sox_errno)
+  if (ft->sox_errno || p->at_end)
     return 0;
   actual = WavpackUnpackSamples(p->codec, buf, (uint32_t) len / ft->signal.channels) * ft->signal.channels;
   for (i = 0; i < actual; ++i) switch (ft->encoding.bits_per_sample) {
@@ -255,8 +258,17 @@ static int seek(sox_format_t * ft, sox_uint64_t offset)
   sox_uint64_t frame = offset / ft->signal.channels;
   if (ft->sox_errno || frame > UINT32_MAX)
     return SOX_EOF;
-  return WavpackSeekSample(p->codec, (uint32_t)frame) ?
-    SOX_SUCCESS : SOX_EOF;
+  /* The end of the stream is a legal position, but libwavpack rejects every
+   * target that is not a sample. */
+  if (frame == p->frames && frame != UINT32_MAX) {
+    if (!ft->seekable) return SOX_EOF;
+    p->at_end = sox_true;
+    return SOX_SUCCESS;
+  }
+  if (!WavpackSeekSample(p->codec, (uint32_t)frame))
+    return SOX_EOF;
+  p->at_end = sox_false;
+  return SOX_SUCCESS;
 }
 
 LSX_FORMAT_HANDLER(wavpack)
