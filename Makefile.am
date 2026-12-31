@@ -274,6 +274,12 @@ check-dsd-transcode-pairing: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_transcode_pairing.py" \
 	  --sox "$(abs_builddir)/src/sox"
 
+# OI-PERF-01/02: block kernels against the scalar ones.
+.PHONY: check-dsd-fir-batch
+check-dsd-fir-batch: all
+	$(MAKE) -C test dsd_test_fir_batch$(EXEEXT)
+	"$(abs_builddir)/test/dsd_test_fir_batch$(EXEEXT)"
+
 # OI-W10-16: a memory refusal at any claim leaves an existing output alone.
 .PHONY: check-dsd-late-refusal
 check-dsd-late-refusal: all
@@ -872,6 +878,7 @@ EXTRA_DIST += src/sdm_p17_candidates.h tests/dsd/test_p17.c \
 # P18 closed capability release machinery and synthetic reference fixtures.
 EXTRA_DIST += tests/dsd/test_f64_threads.py
 EXTRA_DIST += tests/dsd/test_late_refusal.py
+EXTRA_DIST += tests/dsd/test_fir_batch.c
 EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/handoffs/P18.md docs/dsd/handoffs/P18_CHECKPOINT.md \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \

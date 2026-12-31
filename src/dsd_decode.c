@@ -22,12 +22,14 @@
 #include "dsd_coeffs.h"
 #include "dsd_coeffs_112.h"
 #include "dsd_kernels.h"
+#include "dsd_fir_batch.h"
 #include "dsd_edge.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define LSX_DSD_MAX_STAGES 8
+#define MAX_TAPS 257 /* the longest bank below */
 #define LSX_DSD_ALIGN 64
 #define LSX_DSD_EDGE_BITS 64u
 
@@ -48,6 +50,8 @@ typedef struct {
 struct lsx_dsd_reconstruction {
   lsx_dsd_reconstruction_info info;
   const lsx_dsd_kernel *fir; /* selected once, immutable until destroy */
+  lsx_dsd_fir_single_fn direct; /* the tier's own FIR, as feed_* call it */
+  int avx;
   stage_state *stages; /* stage count x channels, private mutable histories */
   double *histories;   /* single aligned allocation, each ring has a halo */
   void *histories_raw;
@@ -82,6 +86,23 @@ static const bank m128 = {lsx_dsd_coeff_master128, 153, 0};
 static const bank m112_256_1024 = {lsx_dsd112_decoder_master256_1024, 229, 0};
 static const bank m112_512 = {lsx_dsd112_decoder_master512, 153, 0};
 static const bank wide = {lsx_dsd_coeff_wideband, 257, 0};
+
+static lsx_dsd_fir_single_fn select_direct(const lsx_dsd_kernel *fir)
+{
+#if defined(HAVE_DSD_SSE2)
+  if (fir == &lsx_dsd_kernel_sse2) return lsx_dsd_fir_sse2_direct;
+#endif
+#if defined(HAVE_DSD_AVX1)
+  if (fir == &lsx_dsd_kernel_avx1) return lsx_dsd_fir_avx1_direct;
+#endif
+#if defined(HAVE_DSD_AVX2)
+  if (fir == &lsx_dsd_kernel_avx2) return lsx_dsd_fir_avx2_direct;
+#endif
+#if defined(HAVE_DSD_AVX512)
+  if (fir == &lsx_dsd_kernel_avx512) return lsx_dsd_fir_avx512_direct;
+#endif
+  return fir == &lsx_dsd_kernel_scalar ? lsx_dsd_fir_scalar : NULL;
+}
 
 /* Every individual channel/stage ring begins on a 64-byte boundary. The
  * mirrored halo occupies 2*L elements; only the end padding is unused. */
@@ -194,6 +215,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_create_kernel(
       history_bytes > SIZE_MAX - ctx_bytes - stage_bytes - frame_bytes)
     goto invalid_size;
   if (lsx_dsd_kernel_select(LSX_DSD_FIR,kernel_fir,&ctx->fir)) goto unsupported_kernel;
+  ctx->direct = select_direct(ctx->fir);
+  ctx->avx = (ctx->fir->required_features & (LSX_DSD_CPU_AVX1 | LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX512F)) != 0;
   ctx->info.delay_native_frames = G;
   ctx->info.discard_frames = G / ctx->info.factor;
   for (j = 0; j < depth; ++j)
@@ -546,8 +569,10 @@ static size_t suffix_start(const lsx_dsd_reconstruction *ctx, size_t consumed)
   return start;
 }
 
-/* scalar directly bound: feed one sample through a mono cascade.  Stage phases are common to all
- * channels, hence their output flags must agree for each interleaved frame. */
+/* Feed one sample through a mono cascade: held, continued and padding
+ * decisions at the two ends of the stream. Stage phases are common to all
+ * channels, hence their output flags must agree for each interleaved frame.
+ * One function per tier, with a direct call of its FIR. */
 static int feed_scalar(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
                 double x, double *result)
 {
@@ -566,33 +591,7 @@ static int feed_scalar(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j
   return feed_scalar(ctx, channel, j + 1, x, result);
 }
 
-static int accept_frame_scalar(lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
-                        int pad, double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    int got;
-    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
-    got = feed_scalar(ctx, c, 0, x, &ctx->frame[c]);
-    if (!c) produced = got;
-    /* Each channel shares stage clocks; no channel-specific phase drift. */
-  }
-  if (produced) {
-    uint64_t index = ctx->raw_outputs++;
-    if (index >= ctx->info.discard_frames) {
-      for (c = 0; c < ctx->info.channels; ++c)
-        pcm[destination * ctx->info.channels + c] = ctx->frame[c];
-      ++ctx->emitted;
-      return 1;
-    }
-  }
-  return 0;
-}
-
 #if defined(HAVE_DSD_SSE2)
-/* sse2 directly bound: feed one sample through a mono cascade.  Stage phases are common to all
- * channels, hence their output flags must agree for each interleaved frame. */
 static int feed_sse2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
                 double x, double *result)
 {
@@ -611,34 +610,8 @@ static int feed_sse2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
   return feed_sse2(ctx, channel, j + 1, x, result);
 }
 
-static int accept_frame_sse2(lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
-                        int pad, double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    int got;
-    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
-    got = feed_sse2(ctx, c, 0, x, &ctx->frame[c]);
-    if (!c) produced = got;
-    /* Each channel shares stage clocks; no channel-specific phase drift. */
-  }
-  if (produced) {
-    uint64_t index = ctx->raw_outputs++;
-    if (index >= ctx->info.discard_frames) {
-      for (c = 0; c < ctx->info.channels; ++c)
-        pcm[destination * ctx->info.channels + c] = ctx->frame[c];
-      ++ctx->emitted;
-      return 1;
-    }
-  }
-  return 0;
-}
-
 #endif
 #if defined(HAVE_DSD_AVX1)
-/* avx1 directly bound: feed one sample through a mono cascade.  Stage phases are common to all
- * channels, hence their output flags must agree for each interleaved frame. */
 static int feed_avx1(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
                 double x, double *result)
 {
@@ -657,34 +630,8 @@ static int feed_avx1(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
   return feed_avx1(ctx, channel, j + 1, x, result);
 }
 
-static int accept_frame_avx1(lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
-                        int pad, double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    int got;
-    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
-    got = feed_avx1(ctx, c, 0, x, &ctx->frame[c]);
-    if (!c) produced = got;
-    /* Each channel shares stage clocks; no channel-specific phase drift. */
-  }
-  if (produced) {
-    uint64_t index = ctx->raw_outputs++;
-    if (index >= ctx->info.discard_frames) {
-      for (c = 0; c < ctx->info.channels; ++c)
-        pcm[destination * ctx->info.channels + c] = ctx->frame[c];
-      ++ctx->emitted;
-      return 1;
-    }
-  }
-  return 0;
-}
-
 #endif
 #if defined(HAVE_DSD_AVX2)
-/* avx2 directly bound: feed one sample through a mono cascade.  Stage phases are common to all
- * channels, hence their output flags must agree for each interleaved frame. */
 static int feed_avx2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
                 double x, double *result)
 {
@@ -703,37 +650,8 @@ static int feed_avx2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
   return feed_avx2(ctx, channel, j + 1, x, result);
 }
 
-static int accept_frame_avx2(lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
-                        int pad, double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    int got;
-    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
-    got = feed_avx2(ctx, c, 0, x, &ctx->frame[c]);
-    if (!c) produced = got;
-    /* Each channel shares stage clocks; no channel-specific phase drift. */
-  }
-  if (produced) {
-    uint64_t index = ctx->raw_outputs++;
-    if (index >= ctx->info.discard_frames) {
-      for (c = 0; c < ctx->info.channels; ++c)
-        pcm[destination * ctx->info.channels + c] = ctx->frame[c];
-      ++ctx->emitted;
-      return 1;
-    }
-  }
-  return 0;
-}
-
 #endif
 #if defined(HAVE_DSD_AVX512)
-/* P13: the AVX-512F direct FIR belongs to the same stateful decimation
- * cascade as scalar/SSE2/AVX1/AVX2. Selecting the descriptor without this
- * graph binding would accept the forced tier at creation but reject every
- * input frame. Keep stage clocks, mirrored history, padding and emission
- * accounting identical to the existing optimized paths. */
 static int feed_avx512(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
                     double x, double *result)
 {
@@ -752,28 +670,6 @@ static int feed_avx512(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j
   return feed_avx512(ctx, channel, j + 1, x, result);
 }
 
-static int accept_frame_avx512(lsx_dsd_reconstruction *ctx, const sox_sample_t *bits,
-                             int pad, double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    int got;
-    double x = pad ? edge_padding(ctx, c) : (bits[c] == SOX_SAMPLE_MAX ? 1.0 : -1.0);
-    got = feed_avx512(ctx, c, 0, x, &ctx->frame[c]);
-    if (!c) produced = got;
-  }
-  if (produced) {
-    uint64_t index = ctx->raw_outputs++;
-    if (index >= ctx->info.discard_frames) {
-      for (c = 0; c < ctx->info.channels; ++c)
-        pcm[destination * ctx->info.channels + c] = ctx->frame[c];
-      ++ctx->emitted;
-      return 1;
-    }
-  }
-  return 0;
-}
 #endif
 static edge_feed select_feed(const lsx_dsd_reconstruction *ctx)
 {
@@ -793,7 +689,201 @@ static edge_feed select_feed(const lsx_dsd_reconstruction *ctx)
   return NULL;
 }
 
+/* One frame of trailing padding through every channel. */
+static int accept_padding(lsx_dsd_reconstruction *ctx, edge_feed feed,
+                          double *pcm, size_t destination)
+{
+  unsigned c;
+  int produced = 0;
+  for (c = 0; c < ctx->info.channels; ++c) {
+    const int got = feed(ctx, c, 0, edge_padding(ctx, c), &ctx->frame[c]);
+    if (!c) produced = got;
+    /* Each channel shares stage clocks; no channel-specific phase drift. */
+  }
+  if (!produced || ctx->raw_outputs++ < ctx->info.discard_frames) return 0;
+  memcpy(pcm + destination * ctx->info.channels, ctx->frame,
+      ctx->info.channels * sizeof(*pcm));
+  ++ctx->emitted;
+  return 1;
+}
 
+/* Streaming input: a block of native decisions per channel. */
+#define BLOCK 512u
+typedef struct {
+  const sox_sample_t *bits;            /* interleaved from frame 0, or */
+  const sox_dsd_packed_block_t *packed; /* from frame start */
+  size_t start;
+} native_span;
+
+/* Decisions [at, at + n) of channel c, chronological from bit 0; n <= BLOCK.
+ * Unused bits of the last word are zero. Returns the number of valid frames
+ * before the first invalid expanded sample. */
+static size_t load_words(const native_span *in, unsigned channels, unsigned c,
+    size_t at, size_t n, uint64_t *words)
+{
+  size_t i;
+  memset(words, 0, (n + 63) / 64 * sizeof(*words));
+  if (in->packed) {
+    const sox_dsd_packed_block_t *b = in->packed;
+    const size_t bit = b->bit_offset + in->start + at;
+    if (!(bit & 7u)) {
+      const uint8_t *p = b->data + c * b->channel_stride + bit / 8 * b->byte_stride;
+      const int msb = b->bit_order == SOX_DSD_PACKED_MSB;
+      for (i = 0; i < n; i += 8, p += b->byte_stride)
+        words[i / 64] |= (uint64_t)(msb ? lsx_dsd_reverse_byte(*p) : *p) << (i % 64);
+      if (n % 64) words[n / 64] &= (UINT64_C(1) << (n % 64)) - 1u;
+    } else for (i = 0; i < n; i += 8)
+      words[i / 64] |= (uint64_t)lsx_dsd_reverse_byte(lsx_dsd_packed_slice(b,
+          in->start + at + i, c, n - i < 8 ? (unsigned)(n - i) : 8u)) << (i % 64);
+    return n;
+  }
+  {
+    const sox_sample_t *s = in->bits + at * channels + c;
+    uint32_t bad = 0;
+    for (i = 0; i < n; ++i, s += channels) {
+      /* +/-SOX_SAMPLE_MAX: +MAX has a clear sign bit. */
+      const uint32_t v = (uint32_t)*s, sign = v >> 31;
+      bad |= ((v ^ (0u - sign)) + sign) ^ (uint32_t)SOX_SAMPLE_MAX;
+      words[i / 64] |= (uint64_t)(sign ^ 1u) << (i % 64);
+    }
+    if (!bad) return n;
+    for (i = 0; i < n; ++i) {
+      const sox_sample_t v = in->bits[(at + i) * channels + c];
+      if (v != SOX_SAMPLE_MAX && v != -SOX_SAMPLE_MAX) break;
+    }
+    return i;
+  }
+}
+
+static void expand_words(const uint64_t *words, size_t n, double *x)
+{
+#define P 1.0
+#define M -1.0
+  static const double level[16][4] = {
+    {M,M,M,M},{P,M,M,M},{M,P,M,M},{P,P,M,M},{M,M,P,M},{P,M,P,M},{M,P,P,M},{P,P,P,M},
+    {M,M,M,P},{P,M,M,P},{M,P,M,P},{P,P,M,P},{M,M,P,P},{P,M,P,P},{M,P,P,P},{P,P,P,P}};
+#undef P
+#undef M
+  size_t i;
+  for (i = 0; i + 4 <= n; i += 4)
+    memcpy(x + i, level[words[i / 64] >> (i % 64) & 15u], sizeof(level[0]));
+  if (i < n) memcpy(x + i, level[words[i / 64] >> (i % 64) & 15u], (n - i) * sizeof(*x));
+}
+
+/* Append n decisions of channel c to its history ring. The caller advances
+ * the common position once every channel is stored. */
+static void hist_append(lsx_dsd_reconstruction *ctx, unsigned c,
+    const uint64_t *words, size_t n)
+{
+  const uint64_t total = ctx->hist_bits >> 6;
+  uint64_t *h = ctx->hist + (size_t)c * ctx->hist_words, w = ctx->acc_word;
+  uint64_t a = ctx->acc[c];
+  const unsigned at = ctx->acc_n;
+  size_t i;
+  for (i = 0; i < n; i += 64) {
+    const unsigned take = n - i < 64 ? (unsigned)(n - i) : 64u;
+    a |= words[i / 64] << at;
+    if (at + take < 64) break;
+    h[w] = a;
+    if (++w == total) w = 0;
+    a = at ? words[i / 64] >> (64 - at) : 0;
+  }
+  ctx->acc[c] = a;
+}
+
+static void hist_advance(lsx_dsd_reconstruction *ctx, size_t n)
+{
+  const uint64_t end = ctx->acc_n + n;
+  ctx->acc_n = (unsigned)(end & 63u);
+  ctx->acc_word = (ctx->acc_word + (end >> 6)) % (ctx->hist_bits >> 6);
+}
+
+/* The first odd or even input of a stage that gives an output. */
+static size_t first_output(const stage_state *st)
+{
+  return (size_t)((st->phase - st->samples) & 1u);
+}
+
+/* Native decisions up to and including the one that completes the room-th
+ * next output of the cascade. */
+static size_t cascade_need(const lsx_dsd_reconstruction *ctx, size_t room)
+{
+  unsigned j = ctx->info.stages;
+  while (j--) {
+    if (room > BLOCK) return BLOCK;
+    room = first_output(&ctx->stages[j]) + 2 * (room - 1) + 1;
+  }
+  return room;
+}
+
+/* n <= BLOCK decisions x of channel c through every stage; x is overwritten
+ * with the outputs. The rings afterwards hold what single feeds leave. */
+static size_t cascade_run(lsx_dsd_reconstruction *ctx, unsigned c, double *x, size_t n)
+{
+  const lsx_dsd_fir_single_fn single = ctx->direct;
+  double w[MAX_TAPS + BLOCK];
+  unsigned j;
+  for (j = 0; n && j < ctx->info.stages; ++j) {
+    stage_state *st = &ctx->stages[(size_t)c * ctx->info.stages + j];
+    const size_t L = st->taps, first = first_output(st);
+    const size_t m = n > first ? (n - first + 1) / 2 : 0, keep = n < L ? n : L;
+    size_t i, at = (st->head + n - keep) % L;
+    memcpy(w, st->ring + st->head + 1, (L - 1) * sizeof(*w));
+    memcpy(w + L - 1, x, n * sizeof(*w));
+    for (i = n - keep; i < n; ++i) {
+      st->ring[at] = st->ring[at + L] = x[i]; /* mirrored halo */
+      if (++at == L) at = 0;
+    }
+    st->head = at;
+    st->samples += n;
+    if (st->halfband) lsx_dsd_fir_halfband57_run(st->h, w + first, m, x, ctx->avx);
+    else for (i = 0; i < m; ++i) x[i] = single(st->h, L, w + first + 2 * i, 0);
+    n = m;
+  }
+  if (n) ctx->frame[c] = x[n - 1];
+  return n;
+}
+
+/* Feed [*consumed, avail) until limit outputs exist, with the history. A
+ * frame that has an invalid sample in any channel stops the stream there. */
+static sox_dsd_status_t stream(lsx_dsd_reconstruction *ctx, const native_span *in,
+    size_t avail, size_t *consumed, double *pcm, size_t *produced, size_t limit)
+{
+  const unsigned channels = ctx->info.channels;
+  while (*consumed < avail && *produced < limit) {
+    const uint64_t drop = ctx->raw_outputs < ctx->info.discard_frames ?
+        ctx->info.discard_frames - ctx->raw_outputs : 0;
+    uint64_t words[BLOCK / 64];
+    double x[BLOCK];
+    size_t n = avail - *consumed, room = limit - *produced, valid, made = 0, i;
+    unsigned c;
+    room = drop > BLOCK || room > BLOCK ? BLOCK + 1 : room + (size_t)drop;
+    if (n > BLOCK) n = BLOCK;
+    if (room <= BLOCK && (i = cascade_need(ctx, room)) < n) n = i;
+    valid = n;
+    if (!in->packed) for (c = 0; c < channels; ++c)
+      if ((i = load_words(in, channels, c, *consumed, valid, words)) < valid) valid = i;
+    if (!valid) return ctx->error = SOX_DSD_BAD_ARGUMENT;
+    for (c = 0; c < channels; ++c) {
+      if (in->packed || channels > 1 || valid < n)
+        load_words(in, channels, c, *consumed, valid, words);
+      hist_append(ctx, c, words, valid);
+      expand_words(words, valid, x);
+      made = cascade_run(ctx, c, x, valid);
+      for (i = (size_t)(drop < made ? drop : made); i < made; ++i)
+        pcm[(*produced + i - (size_t)drop) * channels + c] = x[i];
+    }
+    hist_advance(ctx, valid);
+    ctx->raw_outputs += made;
+    if (made > drop) {
+      *produced += made - (size_t)drop;
+      ctx->emitted += made - drop;
+    }
+    *consumed += valid;
+    ctx->real_frames += valid;
+  }
+  return SOX_DSD_OK;
+}
 
 /* Include every continued native decision in the stage-0 clock bound.
  * The leading and trailing frame counts were bounded by set_edge_frames;
@@ -870,45 +960,12 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
   if (ctx->replaying) produced += replay_held(ctx, feed, pcm, limit - produced);
   from = consumed;
   if (ctx->holding || ctx->replaying) goto record;
-#define LSX_DSD_STREAM_FRAMES(ACCEPT) do {                                   \
-  while (consumed < avail && produced < limit) {                            \
-    unsigned c;                                                             \
-    const sox_sample_t *frame = bits + consumed * ctx->info.channels;       \
-    for (c = 0; c < ctx->info.channels; ++c) {                               \
-      if (frame[c] != SOX_SAMPLE_MAX && frame[c] != -SOX_SAMPLE_MAX) {       \
-        ctx->error = SOX_DSD_BAD_ARGUMENT;                                  \
-        *input_frames = consumed; *output_frames = produced;                \
-        return SOX_DSD_BAD_ARGUMENT;                                        \
-      }                                                                     \
-    }                                                                       \
-    produced += ACCEPT(ctx, frame, 0, pcm, produced);                       \
-    ++consumed; ++ctx->real_frames;                                         \
-  }                                                                         \
-} while (0)
-  if (ctx->fir == &lsx_dsd_kernel_scalar)
-    LSX_DSD_STREAM_FRAMES(accept_frame_scalar);
-#if defined(HAVE_DSD_SSE2)
-  else if (ctx->fir == &lsx_dsd_kernel_sse2)
-    LSX_DSD_STREAM_FRAMES(accept_frame_sse2);
-#endif
-#if defined(HAVE_DSD_AVX1)
-  else if (ctx->fir == &lsx_dsd_kernel_avx1)
-    LSX_DSD_STREAM_FRAMES(accept_frame_avx1);
-#endif
-#if defined(HAVE_DSD_AVX2)
-  else if (ctx->fir == &lsx_dsd_kernel_avx2)
-    LSX_DSD_STREAM_FRAMES(accept_frame_avx2);
-#endif
-#if defined(HAVE_DSD_AVX512)
-  else if (ctx->fir == &lsx_dsd_kernel_avx512)
-    LSX_DSD_STREAM_FRAMES(accept_frame_avx512);
-#endif
-  else return SOX_DSD_UNSUPPORTED;
-#undef LSX_DSD_STREAM_FRAMES
   {
-    const size_t to = consumed;
-    /* validated +/-SOX_SAMPLE_MAX: +MAX has a clear sign bit */
-    LSX_DSD_HIST_RECORD(((uint32_t)bits[i_ * ctx->info.channels + c_] >> 31) ^ 1u);
+    const native_span in = {bits, NULL, 0};
+    if (stream(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) {
+      *input_frames = consumed; *output_frames = produced;
+      return ctx->error;
+    }
   }
 record:
   {
@@ -973,51 +1030,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
   if (ctx->replaying) produced += replay_held(ctx, feed, pcm, limit - produced);
   from = consumed;
   if (ctx->holding || ctx->replaying) goto record;
-#define LSX_DSD_STREAM_PACKED(FEED) do {                                    \
-  while (consumed < avail && produced < limit) {                            \
-    unsigned c;                                                             \
-    int got = 0;                                                            \
-    for (c = 0; c < ctx->info.channels; ++c) {                               \
-      unsigned bit = lsx_dsd_packed_bit(b,start+consumed,c);                \
-      double x = bit ? 1.0 : -1.0;                                          \
-      int event = FEED(ctx,c,0,x,&ctx->frame[c]);                            \
-      if (!c) got = event;                                                  \
-    }                                                                       \
-    if (got) {                                                              \
-      uint64_t index = ctx->raw_outputs++;                                  \
-      if (index >= ctx->info.discard_frames) {                               \
-        for (c = 0; c < ctx->info.channels; ++c)                              \
-          pcm[produced * ctx->info.channels + c] = ctx->frame[c];            \
-        ++ctx->emitted;                                                     \
-        ++produced;                                                         \
-      }                                                                     \
-    }                                                                       \
-    ++consumed; ++ctx->real_frames;                                         \
-  }                                                                         \
-} while (0)
-  if (ctx->fir == &lsx_dsd_kernel_scalar)
-    LSX_DSD_STREAM_PACKED(feed_scalar);
-#if defined(HAVE_DSD_SSE2)
-  else if (ctx->fir == &lsx_dsd_kernel_sse2)
-    LSX_DSD_STREAM_PACKED(feed_sse2);
-#endif
-#if defined(HAVE_DSD_AVX1)
-  else if (ctx->fir == &lsx_dsd_kernel_avx1)
-    LSX_DSD_STREAM_PACKED(feed_avx1);
-#endif
-#if defined(HAVE_DSD_AVX2)
-  else if (ctx->fir == &lsx_dsd_kernel_avx2)
-    LSX_DSD_STREAM_PACKED(feed_avx2);
-#endif
-#if defined(HAVE_DSD_AVX512)
-  else if (ctx->fir == &lsx_dsd_kernel_avx512)
-    LSX_DSD_STREAM_PACKED(feed_avx512);
-#endif
-  else return SOX_DSD_UNSUPPORTED;
-#undef LSX_DSD_STREAM_PACKED
   {
-    const size_t to = consumed;
-    LSX_DSD_HIST_RECORD(lsx_dsd_packed_bit(b, start + i_, c_));
+    const native_span in = {NULL, b, start};
+    if (stream(ctx, &in, avail, &consumed, pcm, &produced, limit) != SOX_DSD_OK) return ctx->error;
   }
 record:
   {
@@ -1110,30 +1125,12 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
       return SOX_DSD_NEED_OUTPUT;
     }
   }
-#define LSX_DSD_FINISH_FRAMES(ACCEPT) do {                                   \
-  while (produced < capacity && ctx->emitted < ctx->wanted)                 \
-    produced += ACCEPT(ctx, NULL, 1, pcm, produced);                        \
-} while (0)
-  if (ctx->fir == &lsx_dsd_kernel_scalar)
-    LSX_DSD_FINISH_FRAMES(accept_frame_scalar);
-#if defined(HAVE_DSD_SSE2)
-  else if (ctx->fir == &lsx_dsd_kernel_sse2)
-    LSX_DSD_FINISH_FRAMES(accept_frame_sse2);
-#endif
-#if defined(HAVE_DSD_AVX1)
-  else if (ctx->fir == &lsx_dsd_kernel_avx1)
-    LSX_DSD_FINISH_FRAMES(accept_frame_avx1);
-#endif
-#if defined(HAVE_DSD_AVX2)
-  else if (ctx->fir == &lsx_dsd_kernel_avx2)
-    LSX_DSD_FINISH_FRAMES(accept_frame_avx2);
-#endif
-#if defined(HAVE_DSD_AVX512)
-  else if (ctx->fir == &lsx_dsd_kernel_avx512)
-    LSX_DSD_FINISH_FRAMES(accept_frame_avx512);
-#endif
-  else return SOX_DSD_UNSUPPORTED;
-#undef LSX_DSD_FINISH_FRAMES
+  {
+    const edge_feed feed = select_feed(ctx);
+    if (!feed) return SOX_DSD_UNSUPPORTED;
+    while (produced < capacity && ctx->emitted < ctx->wanted)
+      produced += accept_padding(ctx, feed, pcm, produced);
+  }
   *output_frames = produced;
   if (ctx->emitted == ctx->wanted) {
     ctx->done = 1;

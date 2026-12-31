@@ -839,11 +839,20 @@ static void makect(size_t nc, unsigned *ip, double *c)
 /* -------- child routines -------- */
 
 
+/* Swap two complex words, each as one unit. */
+static void complex_swap(double *x, double *y)
+{
+    struct {double re, im;} u, v;
+    memcpy(&u, x, sizeof(u));
+    memcpy(&v, y, sizeof(v));
+    memcpy(x, &v, sizeof(v));
+    memcpy(y, &u, sizeof(u));
+}
+
 static void bitrv2(size_t n, unsigned *ip0, double *a)
 {
     unsigned j, j1, k, k1, l, m, m2;
     unsigned ip[16384];
-    double xr, xi, yr, yi;
     
     (void)ip0;
     ip[0] = 0;
@@ -862,79 +871,30 @@ static void bitrv2(size_t n, unsigned *ip0, double *a)
             for (j = 0; j < k; j++) {
                 j1 = 2 * j + ip[k];
                 k1 = 2 * k + ip[j];
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
                 j1 += m2;
                 k1 += 2 * m2;
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
                 j1 += m2;
                 k1 -= m2;
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
                 j1 += m2;
                 k1 += 2 * m2;
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
             }
             j1 = 2 * k + m2 + ip[k];
             k1 = j1 + m2;
-            xr = a[j1];
-            xi = a[j1 + 1];
-            yr = a[k1];
-            yi = a[k1 + 1];
-            a[j1] = yr;
-            a[j1 + 1] = yi;
-            a[k1] = xr;
-            a[k1 + 1] = xi;
+            complex_swap(a + j1, a + k1);
         }
     } else {
         for (k = 1; k < m; k++) {
             for (j = 0; j < k; j++) {
                 j1 = 2 * j + ip[k];
                 k1 = 2 * k + ip[j];
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
                 j1 += m2;
                 k1 += m2;
-                xr = a[j1];
-                xi = a[j1 + 1];
-                yr = a[k1];
-                yi = a[k1 + 1];
-                a[j1] = yr;
-                a[j1 + 1] = yi;
-                a[k1] = xr;
-                a[k1 + 1] = xi;
+                complex_swap(a + j1, a + k1);
             }
         }
     }

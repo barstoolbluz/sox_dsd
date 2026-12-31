@@ -4585,6 +4585,14 @@ static void dsd_native_team_report(const char *kind,const lsx_dsd_team *team,int
     lsx_report("native %s: %u thread(s)",kind,active?lsx_dsd_team_size(team):1);
 }
 
+/* The native decoder reads packed decisions unless SOX_DSD_PACKED_INPUT=0:
+ * no expansion to one 32-bit word per decision, same output. */
+static int native_packed_input(void)
+{
+  const char *v=getenv("SOX_DSD_PACKED_INPUT");
+  return !v || strcmp(v,"0");
+}
+
 /* Phase 05A bridge: one input, an ordered finite PCM64 stream and one native
  * WAV sink. Preflight has proved the fixed graph shape and selected the
  * private runner; no legacy int32 effects-chain object is constructed. */
@@ -4696,8 +4704,7 @@ static int dsd_run_native_pcm(void)
   input=lsx_dsd_malloc(bytes);
   output=lsx_dsd_malloc(bytes);
   if (dsd_input) {
-    use_packed=getenv("SOX_DSD_PACKED_INPUT") &&
-        !strcmp(getenv("SOX_DSD_PACKED_INPUT"),"1") &&
+    use_packed=native_packed_input() &&
         sox_dsd_packed_supported(source) && !dsd_report_active &&
         source->signal.length!=0 &&
         source->signal.length!=SOX_UNSPEC &&
@@ -6032,8 +6039,7 @@ static int dsd_run_native_transcode(void)
     const int encode=lsx_dsd_f64_encode_threads(&pipeline.encoder,team);
     dsd_native_team_report("DSD transcode",team,decode || encode);
   }
-  use_packed=getenv("SOX_DSD_PACKED_INPUT") &&
-      !strcmp(getenv("SOX_DSD_PACKED_INPUT"),"1") &&
+  use_packed=native_packed_input() &&
       sox_dsd_packed_supported(source) && !dsd_report_active &&
       have_length && native_total!=0;
   sox_dsd_packed_block_init(&packed);

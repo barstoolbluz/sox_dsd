@@ -58,6 +58,11 @@ dsd_test_dop_capacity_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_dop_capacity_LDADD = $(TEST_LIBSOX)
 
 # P03 public seek contract probe: build on demand, not part of check_PROGRAMS.
+EXTRA_PROGRAMS += dsd_test_fir_batch
+dsd_test_fir_batch_SOURCES = ../tests/dsd/test_fir_batch.c
+dsd_test_fir_batch_CPPFLAGS = -I$(top_srcdir)/src
+dsd_test_fir_batch_LDADD = $(TEST_LIBSOX)
+
 EXTRA_PROGRAMS += dsd_test_seek_contract
 dsd_test_seek_contract_SOURCES = ../tests/dsd/test_seek_contract.c
 dsd_test_seek_contract_CPPFLAGS = -I$(top_srcdir)/src

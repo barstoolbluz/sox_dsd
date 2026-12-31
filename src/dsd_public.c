@@ -31,11 +31,13 @@
 #include <string.h>
 
 #define DSD_QUEUE 64
+#define MID_BLOCK 128 /* intermediate frames per SRC call in the stream */
 struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
   lsx_rate_f64_t **src;
   double *queue, *intermediate, *tmp; /* queue: [c * qcap + i]; tmp: qcap */
+  size_t mid_pos, mid_n; /* intermediate frames the SRCs have not taken yet */
   size_t qcap;
   unsigned *qhead, *qlen; /* per channel: channels may run a few frames apart */
   unsigned front_done, src_done, finishing, done;
@@ -194,7 +196,7 @@ static sox_dsd_status_t decoder_create(
       profile->intermediate_hz, resolved.output_hz);
   ctx->gain = resolved.level == SOX_DSD_LEVEL_SACD ? 2. : 1.;
   ctx->src = lsx_dsd_calloc(resolved.channels, sizeof(*ctx->src));
-  ctx->intermediate = lsx_dsd_calloc(resolved.channels, sizeof(double));
+  ctx->intermediate = lsx_dsd_calloc((size_t)resolved.channels * MID_BLOCK, sizeof(double));
   ctx->qhead = lsx_dsd_calloc(resolved.channels, sizeof(unsigned));
   ctx->qlen = lsx_dsd_calloc(resolved.channels, sizeof(unsigned));
   ctx->trim = lsx_dsd_calloc(resolved.channels, sizeof(uint64_t));
@@ -348,6 +350,40 @@ static sox_dsd_status_t push_mid(sox_dsd_decoder_t *ctx, int real)
   return SOX_DSD_OK;
 }
 
+/* Give the pending block of real frames to the SRCs, as far as the queues
+ * have room for the output. Used while the reference is parked, so both
+ * words of a pair are the continued one. */
+static sox_dsd_status_t push_block(sox_dsd_decoder_t *ctx)
+{
+  const unsigned channels = ctx->cfg.channels;
+  const size_t n = ctx->mid_n - ctx->mid_pos;
+  const double *x = ctx->intermediate + ctx->mid_pos * channels;
+  size_t used = 0, progress = 0, i;
+  unsigned c;
+  for (c = 0; c < channels; ++c) {
+    size_t consumed = n, produced = ctx->qcap - ctx->qlen[c];
+    sox_dsd_status_t st;
+    if (ctx->paired) {
+      lsx_rate_pair w[MID_BLOCK];
+      for (i = 0; i < n; ++i) w[i].reference = w[i].continued = x[i * channels + c];
+      st = lsx_rate_f64_process_pair(ctx->src[c], w, &consumed, ctx->ptmp, &produced);
+    } else {
+      double w[MID_BLOCK];
+      for (i = 0; i < n; ++i) w[i] = x[i * channels + c];
+      st = lsx_rate_f64_process(ctx->src[c], w, &consumed, ctx->tmp, &produced);
+    }
+    if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) || (c && consumed != used))
+      return ctx->error = SOX_DSD_NUMERIC_ERROR;
+    used = consumed;
+    progress |= consumed | produced;
+    if (enqueue(ctx, c, ctx->tmp, produced) != SOX_DSD_OK) return ctx->error;
+  }
+  if (!progress) return ctx->error = SOX_DSD_NUMERIC_ERROR;
+  ctx->mid_pos += used;
+  if (ctx->mid_pos == ctx->mid_n) ctx->mid_pos = ctx->mid_n = 0;
+  return SOX_DSD_OK;
+}
+
 /* A new intermediate frame from the reconstruction: one of the P leading
  * frames, a real frame, or, once finishing, one of the P trailing frames.
  * All go to every channel; only real frames are counted. */
@@ -428,9 +464,18 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       ++made;
       continue;
     }
+    if (ctx->mid_n) {
+      if (push_block(ctx) != SOX_DSD_OK) return ctx->error;
+      continue;
+    }
     if (used == avail) break;
     {
-      size_t consumed = 1, produced = 1;
+      /* Between the edges, once the reference is parked, all frames are
+       * real and one word per channel describes them: work in blocks. */
+      const int block = (!ctx->paired || ctx->ref_parked) &&
+          (!ctx->edge2 || ctx->mid_seen >= ctx->pre_frames) &&
+          ctx->native_frames < ctx->native_limit;
+      size_t consumed = 1, produced = block ? MID_BLOCK : 1;
       sox_dsd_status_t st;
       /* With no held PCM, the first new intermediate output is the next
        * possible release event. Let the existing reconstruction consume up
@@ -439,7 +484,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
        * prefix at the tail-reserve boundary instead of rejecting the whole
        * offered input span early. At the limit, the one-frame call below
        * triggers the reconstruction's unchanged sticky overflow error. */
-      if (!queued && ctx->native_frames < ctx->native_limit) {
+      if (block || (!queued && ctx->native_frames < ctx->native_limit)) {
         uint64_t remaining = ctx->native_limit - ctx->native_frames;
         consumed = avail - used;
         if (consumed > remaining) consumed = (size_t)remaining;
@@ -481,7 +526,11 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
        * consuming new input; a call must still make progress. */
       if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) ||
           (!consumed && !produced)) return ctx->error = SOX_DSD_NUMERIC_ERROR;
-      if (produced && accept_mid(ctx) != SOX_DSD_OK)
+      if (block) {
+        ctx->mid_n = produced;
+        ctx->mid_seen += produced;
+        ctx->intermediate_frames += produced;
+      } else if (produced && accept_mid(ctx) != SOX_DSD_OK)
         return ctx->error;
     }
   }
@@ -538,6 +587,8 @@ static sox_dsd_status_t decoder_finish(sox_dsd_decoder_t *ctx,
       pop(ctx, output + made * ctx->cfg.channels,
           output_ref ? output_ref + made * ctx->cfg.channels : NULL);
       ++made;
+    } else if (ctx->mid_n) {
+      if (push_block(ctx) != SOX_DSD_OK) return ctx->error;
     } else if (!ctx->front_done) {
       size_t produced = 1;
       sox_dsd_status_t st;

@@ -14,6 +14,8 @@
 #include "pcmdsd_p20_guards.h"
 #include "rate_internal.h"
 #include "dsd_kernels.h"
+#include "dsd_fir_batch.h"
+#include "dsd_packed.h"
 #include "dsd_resonator.h"
 #include "dsd_coremath_gain.h"
 
@@ -22,17 +24,19 @@
 #include "sdm10/sdm10.h"
 /* R4 qualified opt_auto exposes this read-only dispatch query. */
 extern const char *sdm10_perf_kernel(void);
+#include <float.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && FLT_EVAL_METHOD == 0
-#include <immintrin.h>
-#define R7_PAIR_PEAK_AVX2 1
+
+#ifdef __SSE2__
+#include <emmintrin.h>
 #endif
 
 #define PCMDSD_BATCH 256
+#define PCMDSD_MAX_TAPS 117 /* of the profiles below */
 #define PCMDSD_NATIVE_BATCH 512
 /* Level policy follows the selected, qualified modulator, not a blanket
  * DSD rate rule. DSD64/128 use certified switched resonators with an input
@@ -145,6 +149,7 @@ struct lsx_pcmdsd {
   double *ring;
   pcmdsd_edge_pair *edge_pair;
   size_t head;
+  int fir_avx;
   uint64_t fir_received, fir_produced, working_limit, native_limit;
   double working[PCMDSD_BATCH], filtered[PCMDSD_BATCH];
   size_t working_pos, working_n, filtered_pos, filtered_n;
@@ -158,9 +163,6 @@ struct lsx_pcmdsd {
   lsx_sdm512 sdm512;
   lsx_sdm1024 sdm1024;
   int sdm1024_paired;
-#ifdef R7_PAIR_PEAK_AVX2
-  unsigned sdm1024_pair_peak_avx2; /* immutable, VL dispatch only */
-#endif
   uint64_t native_received;
   /* Split operation (dsd_f64.c worker team): the front end up to the scaled
    * native words and the modulator run in different threads. The front end
@@ -332,6 +334,7 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   p->report.coordinate=UINT_MAX;
   p->report.effective_pass_hz=source_hz==profile->working_hz?profile->pass_hz:
       fmin(profile->pass_hz,.475*fmin(source_hz,profile->working_hz));
+  p->fir_avx=lsx_dsd_fir_run_avx();
   p->ring=lsx_dsd_calloc(2*profile->taps,sizeof(*p->ring));
   if (!p->ring) {lsx_pcmdsd_destroy(p);return SOX_DSD_NUMERIC_ERROR;}
   if (paired) {
@@ -356,9 +359,6 @@ static sox_dsd_status_t create_selected(uint32_t source_hz,
   if (rc!=SOX_DSD_OK) {lsx_pcmdsd_destroy(p);return rc;}
   if (profile->sdm1024) {
     if (lsx_sdm1024_init(&p->sdm1024)) {lsx_pcmdsd_destroy(p);return SOX_DSD_UNSUPPORTED;}
-#ifdef R7_PAIR_PEAK_AVX2
-    p->sdm1024_pair_peak_avx2=!strcmp(p->sdm1024.pair_backend,"sdm1024-pair-vl");
-#endif
     *out=p;return SOX_DSD_OK;
   }
   if (profile->sdm512_r15) {
@@ -511,6 +511,11 @@ static void emit_int8(sox_sample_t *out,uint8_t *packed,size_t at,
     packed[(at+i)/8]|=(uint8_t)((bits[i]>0)<<(7-((at+i)&7)));
     ++i;
   }
+#ifdef __SSE2__
+  for (;n-i>=8;i+=8)
+    packed[(at+i)/8]=lsx_dsd_reverse_byte((uint8_t)_mm_movemask_epi8(_mm_cmpgt_epi8(
+        _mm_loadl_epi64((const __m128i *)(const void *)(bits+i)),_mm_setzero_si128())));
+#endif
   while (n-i>=8) {
     packed[(at+i)/8]=(uint8_t)((bits[i]>0)<<7 | (bits[i+1]>0)<<6 |
         (bits[i+2]>0)<<5 | (bits[i+3]>0)<<4 | (bits[i+4]>0)<<3 |
@@ -538,7 +543,10 @@ static sox_dsd_status_t resonate(lsx_pcmdsd *p, const double *input,
 {
   size_t i,done=0,bad=n;
   int rc=LSX_DSD_RESONATOR_OK;
-  for (i=0;i<n;++i) {
+  const double top=lsx_dsd_abs_max(input,n,0.);
+  if (top<=p->envelope && top<=DBL_MAX) {
+    if (top>p->report.peak) p->report.peak=top;
+  } else for (i=0;i<n;++i) {
     double x=input[i];
     if (!isfinite(x)) {bad=i;break;}
     if (fabs(x)>p->report.peak) p->report.peak=fabs(x);
@@ -631,9 +639,7 @@ static sox_dsd_status_t modulate_sdm256(lsx_pcmdsd *p,const double *in,sox_sampl
       }
       return fail_stream(p,LSX_PCMDSD_SDM256_FAILURE,status,UINT_MAX);
     }
-    for (i=0;i<m;++i) {
-      if (fabs(in[done+i])>p->report.peak) p->report.peak=fabs(in[done+i]);
-    }
+    p->report.peak=lsx_dsd_abs_max(in+done,m,p->report.peak);
     emit_int8(out,packed,at+done,bits,m);
     done+=m;
   }
@@ -732,29 +738,55 @@ sox_dsd_status_t lsx_pcmdsd_modulate(lsx_pcmdsd *p,const double *input,
   return modulate(p,input,output,NULL,0,n);
 }
 
-static int feed_fir(lsx_pcmdsd *p, double x, double *out)
+/* Append n words (stride 1 or, in a pair, 2) to a mirrored history. */
+static void fir_history(double *ring,size_t L,size_t head,const double *x,size_t n)
 {
-  size_t L=p->profile->taps,head=p->head;
-  p->ring[head]=p->ring[head+L]=x;
-  p->head=head+1==L?0:head+1;
-  if (++p->fir_received<=L/2) return 0;
-  *out=lsx_dsd_fir_scalar(p->profile->prefilter,L,p->ring+head+1,0);
-  ++p->fir_produced;
-  return 1;
+  size_t i=n>L?n-L:0,at=(head+i)%L;
+  for (;i<n;++i) {
+    ring[at]=ring[at+L]=x[i];
+    if (++at==L) at=0;
+  }
 }
 
-/* Both histories use the original FIR reduction and the same index.
- * An unchanged window therefore produces the exact reference word. */
-static int feed_fir_pair(lsx_pcmdsd *p,lsx_rate_pair x)
+/* Prefilter n working words. Returns the number of filtered words; the first
+ * L/2 words of the stream only fill the centered window. */
+static size_t feed_fir(lsx_pcmdsd *p,const double *x,const lsx_rate_pair *pair,size_t n)
 {
-  size_t L=p->profile->taps,head=p->head;
-  double *ring=p->edge_pair->reference_ring;
-  lsx_rate_pair *out=&p->edge_pair->filtered[p->filtered_n];
-  ring[head]=ring[head+L]=x.reference;
-  if (!feed_fir(p,x.continued,&out->continued)) return 0;
-  out->reference=lsx_dsd_fir_scalar(p->profile->prefilter,L,ring+head+1,0);
-  p->filtered[p->filtered_n]=out->continued;
-  return 1;
+  const size_t L=p->profile->taps,head=p->head;
+  const size_t first=p->fir_received>=L/2?0:(size_t)min((uint64_t)n,L/2-p->fir_received);
+  const size_t made=n-first;
+  const double *h=p->profile->prefilter;
+  double w[PCMDSD_MAX_TAPS+PCMDSD_BATCH],v[PCMDSD_MAX_TAPS+PCMDSD_BATCH];
+  size_t i;
+  memcpy(w,p->ring+head+1,(L-1)*sizeof(*w));
+  if (pair) for (i=0;i<n;++i) w[L-1+i]=pair[i].continued;
+  else if (x) memcpy(w+L-1,x,n*sizeof(*w));
+  else memset(w+L-1,0,n*sizeof(*w));
+  lsx_dsd_fir_run(h,L,w+first,made,p->filtered,p->fir_avx);
+  fir_history(p->ring,L,head,w+L-1,n);
+  if (p->edge_pair) {
+    /* Both histories use the original FIR reduction and the same index. An
+     * unchanged window therefore produces the exact reference word: filter
+     * the reference only while the words differ. */
+    double *ring=p->edge_pair->reference_ring,reference[PCMDSD_BATCH];
+    const double *out=p->filtered;
+    memcpy(v,ring+head+1,(L-1)*sizeof(*v));
+    if (pair) for (i=0;i<n;++i) v[L-1+i]=pair[i].reference;
+    else memset(v+L-1,0,n*sizeof(*v));
+    if (memcmp(v,w,(L-1+n)*sizeof(*v))) {
+      lsx_dsd_fir_run(h,L,v+first,made,reference,p->fir_avx);
+      out=reference;
+    }
+    fir_history(ring,L,head,v+L-1,n);
+    for (i=0;i<made;++i) {
+      p->edge_pair->filtered[i].continued=p->filtered[i];
+      p->edge_pair->filtered[i].reference=out[i];
+    }
+  }
+  p->head=(head+n)%L;
+  p->fir_received+=n;
+  p->fir_produced+=made;
+  return made;
 }
 
 /* At EOF use ceil(N*R/Fsrc) for the finite working sequence. The native
@@ -794,7 +826,10 @@ static sox_dsd_status_t predictive_accept(lsx_pcmdsd *p,const double *in,size_t 
 {
   size_t j,take=n;
   uint64_t *received=p->split?&p->modulated:&p->native_received;
-  for (j=0;j<n;++j) {
+  const double top=lsx_dsd_abs_max(in,n,0.);
+  if (top<=.5) {
+    if (top>p->report.peak) p->report.peak=top;
+  } else for (j=0;j<n;++j) {
     if (!isfinite(in[j])) {
       fail_stream(p,LSX_PCMDSD_INPUT_NONFINITE,in[j],UINT_MAX);
       p->report.first_bad_frame=*received+j;return p->error;
@@ -896,12 +931,13 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
         if (edge) for (j=0;j<got;++j)
           native[j]=p->peak_only?edge->native[j].reference:edge->native[j].continued;
         observe(p,LSX_PCMDSD_STAGE_NATIVE,native,got);
-        for (j=0;j<got;++j) native[j]*=p->scale*p->gain;
+        lsx_dsd_scale_run(native,got,p->scale*p->gain);
         observe(p,LSX_PCMDSD_STAGE_SCALED,native,got);
         /* A clipped interpolated overshoot is a recoverable user-level
          * amplitude condition. Keep certified SDM state/nonfinite guards
          * fail-closed. Core clients stay strict unless the CLI enables it. */
-        if (p->clip_overload && !p->peak_only)
+        if (p->clip_overload && !p->peak_only &&
+            lsx_dsd_abs_max(native,got,0.)>p->clip_ceiling)
           for (j=0;j<got;++j) if (isfinite(native[j]) &&
               fabs(native[j])>p->clip_ceiling) {
             native[j]=copysign(p->clip_ceiling,native[j]);
@@ -926,17 +962,24 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
     }
     if (p->filtered_pos==p->filtered_n) {
       p->filtered_pos=p->filtered_n=0;
-      while (p->working_pos<p->working_n && p->filtered_n<PCMDSD_BATCH) {
-        size_t index=p->working_pos++;
-        double x=p->working[index];
-        if (!isfinite(x) || (edge && !isfinite(edge->working[index].reference))) {
-          pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,x);goto failed;
+      if (p->working_pos<p->working_n) {
+        size_t index=p->working_pos;
+        for (;index<p->working_n;++index) {
+          double x=p->working[index];
+          if (!isfinite(x) || (edge && !isfinite(edge->working[index].reference))) {
+            pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,x);goto failed;
+          }
         }
-        if (edge?feed_fir_pair(p,edge->working[index]):feed_fir(p,x,&p->filtered[p->filtered_n])) ++p->filtered_n;
+        index=p->working_pos;
+        p->filtered_n=feed_fir(p,p->working+index,edge?edge->working+index:NULL,p->working_n-index);
+        p->working_pos=p->working_n;
+        if (!p->filtered_n) continue;
+      } else if (finish && p->source_done && p->fir_produced<p->working_limit) {
+        /* Zeros complete the window: first the rest of its leading half. */
+        const uint64_t half=p->profile->taps/2,lead=p->fir_received<half?half-p->fir_received:0;
+        p->filtered_n=feed_fir(p,NULL,NULL,(size_t)min((uint64_t)PCMDSD_BATCH,
+            p->working_limit-p->fir_produced+lead));
       }
-      if (finish && p->source_done && p->working_pos==p->working_n)
-        while (p->fir_produced<p->working_limit && p->filtered_n<PCMDSD_BATCH)
-          if (edge?feed_fir_pair(p,(lsx_rate_pair){0.,0.}):feed_fir(p,0.,&p->filtered[p->filtered_n])) ++p->filtered_n;
       if (p->filtered_n) {
         observe(p,LSX_PCMDSD_STAGE_PREFILTER,p->filtered,p->filtered_n);
         continue;
@@ -1015,7 +1058,7 @@ sox_dsd_status_t lsx_pcmdsd_finish(lsx_pcmdsd *p,sox_sample_t *out,size_t *no)
 int lsx_pcmdsd_packed_supported(const lsx_pcmdsd *p)
 {
   return p && !p->peak_only && (p->profile->sdm1024 || p->profile->sdm256_r5 ||
-      p->profile->sdm10 || p->profile->resonator || p->sdm7 || p->sdm12);
+      p->profile->sdm10 || p->profile->resonator || p->profile->sdm512_r15 || p->sdm7 || p->sdm12);
 }
 
 /* Capacity is in frames, bounded to 512. Caller provides ceil(capacity/8)
@@ -1042,47 +1085,30 @@ int lsx_pcmdsd_sdm1024_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
 {
   return l && r && l->profile->sdm1024 && l->profile==r->profile && !l->peak_only && !r->peak_only;
 }
-#ifdef R7_PAIR_PEAK_AVX2
-/* The packed paired controller has accepted every word in this block. The
- * peak is an absolute finite maximum, not a floating-point sum. Evaluate the
- * planar buffers already available here, with no interleaved scalar rescan.
- * Do not use this shortcut on a rejected prefix or a different backend. */
-__attribute__((target("avx2"))) static void r7_pair_peak(lsx_pcmdsd *l,lsx_pcmdsd *r,
-    const double *a,const double *b,size_t n)
-{
-  const __m256d sign=_mm256_set1_pd(-0.);
-  __m256d pl=_mm256_setzero_pd(),pr=pl;
-  size_t i=0;
-  double vl[4],vr[4];
-  for(;i+4<=n;i+=4){
-    pl=_mm256_max_pd(pl,_mm256_andnot_pd(sign,_mm256_loadu_pd(a+i)));
-    pr=_mm256_max_pd(pr,_mm256_andnot_pd(sign,_mm256_loadu_pd(b+i)));
-  }
-  _mm256_storeu_pd(vl,pl);_mm256_storeu_pd(vr,pr);
-  for(unsigned j=0;j<4;++j){if(vl[j]>l->report.peak)l->report.peak=vl[j];if(vr[j]>r->report.peak)r->report.peak=vr[j];}
-  for(;i<n;++i){if(fabs(a[i])>l->report.peak)l->report.peak=fabs(a[i]);if(fabs(b[i])>r->report.peak)r->report.peak=fabs(b[i]);}
-  l->sdm.frames=l->sdm1024.state.frames;r->sdm.frames=r->sdm1024.state.frames;
-}
-#endif
 /* Modulate at most one shared block of both lanes. A failed block latches
  * both channels; l->error is then nonzero. */
 static sox_dsd_status_t pair_modulate(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,
     size_t n,sox_sample_t *ol,sox_sample_t *orr,uint8_t *bits,size_t stride,int packed)
 {
   double x[2*LSX_SDM1024_BATCH];
-  size_t i,k;
+  size_t i=0,k;
   if (!n) return SOX_DSD_OK;
-  for (i=0;i<n;++i) {x[2*i]=a[i];x[2*i+1]=b[i];}
-  k=lsx_sdm1024_process_pair(&l->sdm1024,&r->sdm1024,x,n,bits,stride);
-#ifdef R7_PAIR_PEAK_AVX2
-  if (packed && l->sdm1024_pair_peak_avx2 && r->sdm1024_pair_peak_avx2 &&
-      k==n && !l->sdm1024.state.status && !r->sdm1024.state.status)
-    r7_pair_peak(l,r,a,b,k);
-  else
+#ifdef __SSE2__
+  for (;i+2<=n;i+=2) {
+    const __m128d u=_mm_loadu_pd(a+i),v=_mm_loadu_pd(b+i);
+    _mm_storeu_pd(x+2*i,_mm_unpacklo_pd(u,v));_mm_storeu_pd(x+2*i+2,_mm_unpackhi_pd(u,v));
+  }
 #endif
-  {
-  sdm1024_output(l,x,2,bits,ol,k,k+(k<n && l->sdm1024.state.status && l->sdm1024.state.status!=6));
-  sdm1024_output(r,x+1,2,bits+stride,orr,k,k+(k<n && r->sdm1024.state.status && r->sdm1024.state.status!=6));
+  for (;i<n;++i) {x[2*i]=a[i];x[2*i+1]=b[i];}
+  k=lsx_sdm1024_process_pair(&l->sdm1024,&r->sdm1024,x,n,bits,stride);
+  if (packed && k==n && !l->sdm1024.state.status && !r->sdm1024.state.status) {
+    /* The controller accepted every word of this block. */
+    l->report.peak=lsx_dsd_abs_max(a,n,l->report.peak);
+    r->report.peak=lsx_dsd_abs_max(b,n,r->report.peak);
+    l->sdm.frames=l->sdm1024.state.frames;r->sdm.frames=r->sdm1024.state.frames;
+  } else {
+    sdm1024_output(l,x,2,bits,ol,k,k+(k<n && l->sdm1024.state.status && l->sdm1024.state.status!=6));
+    sdm1024_output(r,x+1,2,bits+stride,orr,k,k+(k<n && r->sdm1024.state.status && r->sdm1024.state.status!=6));
   }
   if (l->sdm1024.state.status || r->sdm1024.state.status || k!=n) {
     if (l->sdm1024.state.status) sdm1024_failure(l,k<n?a[k]:0.);

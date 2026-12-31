@@ -21,6 +21,9 @@
  * http://dsd-guide.com/sites/default/files/white-papers/DSFFileFormatSpec_E.pdf
  */
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include "sox_i.h"
 #include "dsd.h"
 #include "dsd_layout_i.h"
@@ -524,6 +527,35 @@ static void dsf_write_bits(struct dsf *dsf, const sox_sample_t *buf,
 	}
 }
 
+/* Eight frames into the zero byte at block_pos of every channel. */
+static void dsf_write_byte(struct dsf *dsf, const sox_sample_t *s)
+{
+	const unsigned n = dsf->chan_num;
+	uint8_t *dsd = dsf->block + dsf->block_pos;
+	unsigned c;
+#ifdef __SSE2__
+	const __m128i zero = _mm_setzero_si128();
+#define LOAD(i) _mm_castsi128_ps(_mm_cmpgt_epi32(_mm_loadu_si128((const __m128i *)(const void *)(s + 4 * (i))), zero))
+	if (n == 1) {
+		dsd[0] = (uint8_t)(_mm_movemask_ps(LOAD(0)) | _mm_movemask_ps(LOAD(1)) << 4);
+		return;
+	}
+	if (n == 2) {
+		const __m128 a = LOAD(0), b = LOAD(1), d = LOAD(2), e = LOAD(3);
+		dsd[0] = (uint8_t)(_mm_movemask_ps(_mm_shuffle_ps(a, b, 0x88)) |
+			_mm_movemask_ps(_mm_shuffle_ps(d, e, 0x88)) << 4);
+		dsd[dsf->block_size] = (uint8_t)(_mm_movemask_ps(_mm_shuffle_ps(a, b, 0xdd)) |
+			_mm_movemask_ps(_mm_shuffle_ps(d, e, 0xdd)) << 4);
+		return;
+	}
+#undef LOAD
+#endif
+	for (c = 0; c < n; c++, s++)
+		dsd[c * dsf->block_size] = (uint8_t)((s[0] > 0) | (s[n] > 0) << 1 |
+			(s[2 * n] > 0) << 2 | (s[3 * n] > 0) << 3 | (s[4 * n] > 0) << 4 |
+			(s[5 * n] > 0) << 5 | (s[6 * n] > 0) << 6 | (s[7 * n] > 0) << 7);
+}
+
 static size_t dsf_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 {
 	struct dsf *dsf = ft->priv;
@@ -554,7 +586,7 @@ static size_t dsf_write(sox_format_t *ft, const sox_sample_t *buf, size_t len)
 	}
 
 	while (len >= 8) {
-		dsf_write_bits(dsf, buf, 0, 8);
+		dsf_write_byte(dsf, buf);
 		buf += 8 * nchan;
 		dsf->block_pos++;
 		wsamp += 8;
