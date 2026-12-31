@@ -202,6 +202,19 @@ def main():
             command = invoke([args.sox, work/'pcm-2ch.wav', *options, target])
             if command['exit'] == 0 and target.exists():
                 check(f'optional-{name}-2ch', target, 2)
+                if name == 'wavpack':
+                    # Several WavPack blocks; the probe also seeks to the
+                    # exact end and back (OI-IO-05).
+                    long_source = work/'wavpack-long-stereo.wav'
+                    make_wav(long_source, 2, frames=100000)
+                    long_target = work/'optional-wavpack-long.wv'
+                    long_encode = invoke([args.sox, long_source, long_target])
+                    if long_encode['exit'] == 0 and long_target.exists():
+                        check('optional-wavpack-long-2ch', long_target, 2)
+                    else:
+                        unrun.append({'name': 'wavpack-long',
+                                      'reason': 'optional encoder could not produce long fixture',
+                                      'command': long_encode})
                 if name == 'opus':
                     # More than one internal 4096-byte decoded buffer.  The
                     # C probe compares alternating seeks, rewinds and exact
