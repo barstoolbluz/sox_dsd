@@ -376,6 +376,12 @@ CASCADE_AVX2_OBJECTS = dsd_cascade/libdsd_cascade_avx2_la-avx2.lo
 $(CASCADE_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(CASCADE_FLAGS)
 CASCADE_AVX512_OBJECTS = dsd_cascade/libdsd_cascade_avx512_la-avx512.lo
 $(CASCADE_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(CASCADE_FLAGS) -mavx512f -mavx512vl
+if HAVE_DSD_AVX512
+AM_CPPFLAGS += -DLSX_DSD_EDGE_LANES
+endif
+libdsd_cascade_avx512_la_SOURCES += dsd_edge_lanes.c dsd_edge_lanes.h
+EDGE_LANES_OBJECTS = libdsd_cascade_avx512_la-dsd_edge_lanes.lo
+$(EDGE_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS) -mavx512f -mavx512vl
 RATE_LANES_OBJECTS = rate_lanes/librate_lanes_la-avx2.lo
 $(RATE_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS)
 SDM_LANES_AVX2_OBJECTS = sdm_lanes/libsdm_lanes_avx2_la-avx2.lo

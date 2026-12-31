@@ -67,7 +67,7 @@ static void *worker(void *opaque)
     pthread_mutex_unlock(&t->lock);
     j->task(j->context,i);
     pthread_mutex_lock(&t->lock);
-    if (++j->finished==j->tasks) pthread_cond_signal(&t->idle);
+    if (++j->finished==j->tasks) pthread_cond_broadcast(&t->idle);
   }
   pthread_mutex_unlock(&t->lock);
   return NULL;
@@ -153,9 +153,28 @@ void lsx_dsd_team_wait(lsx_dsd_team *t,lsx_dsd_team_job *j)
       pthread_mutex_unlock(&t->lock);
       mine->task(mine->context,i);
       pthread_mutex_lock(&t->lock);
-      ++mine->finished;
+      if (++mine->finished==mine->tasks) pthread_cond_broadcast(&t->idle);
     } else pthread_cond_wait(&t->idle,&t->lock);
   }
+  pthread_mutex_unlock(&t->lock);
+}
+
+void lsx_dsd_team_join(lsx_dsd_team *t,lsx_dsd_team_job *j)
+{
+  pthread_mutex_lock(&t->lock);
+  while (j->next<j->tasks) {
+    const unsigned i=j->next++;
+    if (j->next==j->tasks) {
+      lsx_dsd_team_job **at=&t->head;
+      while (*at!=j) at=&(*at)->link;
+      *at=j->link;
+    }
+    pthread_mutex_unlock(&t->lock);
+    j->task(j->context,i);
+    pthread_mutex_lock(&t->lock);
+    if (++j->finished==j->tasks) pthread_cond_broadcast(&t->idle);
+  }
+  while (j->finished<j->tasks) pthread_cond_wait(&t->idle,&t->lock);
   pthread_mutex_unlock(&t->lock);
 }
 
@@ -179,5 +198,6 @@ unsigned lsx_dsd_team_size(const lsx_dsd_team *t) {(void)t;return 1;}
 void lsx_dsd_team_submit(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
 void lsx_dsd_team_submit_first(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
 void lsx_dsd_team_wait(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
+void lsx_dsd_team_join(lsx_dsd_team *t,lsx_dsd_team_job *j) {(void)t;(void)j;}
 void lsx_dsd_team_destroy(lsx_dsd_team *t) {(void)t;}
 #endif

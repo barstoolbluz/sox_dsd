@@ -10,6 +10,7 @@
 #include "dsd_decode.h"
 #include "dsd_packed.h"
 #include "dsd_team.h"
+#include "dsd_edge.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
@@ -58,7 +59,13 @@ static sox_dsd_status_t decode_init(lsx_dsd_f64_decode *d,
 #define SPARE 4096u                   /* PCM frames for late SRC blocks */
 #define ROUNDS 3u
 typedef struct {
+  lsx_dsd_edge_help help;             /* first member */
+  lsx_dsd_team *team;
+  lsx_dsd_team_job job;
+} edge_team;
+typedef struct {
   sox_dsd_decoder_t *api;
+  edge_team edge;
   struct {
     size_t used,made;
     sox_dsd_status_t status;
@@ -94,6 +101,19 @@ struct lsx_dsd_f64_decode_team {
   decode_round round[ROUNDS];
   decode_lane lane[];
 };
+
+static void edge_begin(lsx_dsd_edge_help *help,void (*task)(void *,unsigned),void *context,
+    unsigned tasks)
+{
+  edge_team *e=(edge_team *)(void *)help;
+  e->job.task=task;e->job.context=context;e->job.tasks=tasks;
+  lsx_dsd_team_submit_first(e->team,&e->job);
+}
+static void edge_end(lsx_dsd_edge_help *help)
+{
+  edge_team *e=(edge_team *)(void *)help;
+  lsx_dsd_team_join(e->team,&e->job);
+}
 
 static void start_back(decode_round *r)
 {
@@ -467,6 +487,12 @@ int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
     t->scratch=(double *)(((uintptr_t)t->scratch_raw+63)&~(uintptr_t)63);
   }
   t->waits[0]=1;
+  if (team) for (i=0;i<channels;++i) {
+    edge_team *e=&t->lane[i].edge;
+    e->team=team;e->help.threads=threads;
+    e->help.begin=edge_begin;e->help.end=edge_end;
+    lsx_dsd_reconstruction_help(lsx_dsd_decoder_front(t->lane[i].api),&e->help);
+  }
   /* The first channel's decoder stands for the job in reports. */
   for (i=0;i<channels;++i) lsx_dsd_decoder_set_member(t->lane[i].api,channels);
   sox_dsd_decoder_destroy(d->api);

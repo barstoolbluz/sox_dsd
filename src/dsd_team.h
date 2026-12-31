@@ -28,5 +28,8 @@ unsigned lsx_dsd_team_size(const lsx_dsd_team *);
 void lsx_dsd_team_submit(lsx_dsd_team *, lsx_dsd_team_job *);
 void lsx_dsd_team_submit_first(lsx_dsd_team *, lsx_dsd_team_job *);
 void lsx_dsd_team_wait(lsx_dsd_team *, lsx_dsd_team_job *);
+/* Wait for a job by running only its own tasks: for a task that has divided
+ * its work and must not take up another. */
+void lsx_dsd_team_join(lsx_dsd_team *, lsx_dsd_team_job *);
 void lsx_dsd_team_destroy(lsx_dsd_team *);
 #endif

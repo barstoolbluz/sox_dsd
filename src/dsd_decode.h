@@ -55,6 +55,8 @@ int lsx_dsd_reconstruction_ahead_shape(const lsx_dsd_reconstruction *,
     size_t *factor, size_t *unit, size_t *before, size_t *scratch);
 void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *,
     const uint8_t *bytes, size_t n, double *out, double *scratch);
+struct lsx_dsd_edge_help;
+void lsx_dsd_reconstruction_help(lsx_dsd_reconstruction *, struct lsx_dsd_edge_help *);
 lsx_dsd_reconstruction *lsx_dsd_decoder_front(sox_dsd_decoder_t *);
 void lsx_dsd_decoder_ahead(sox_dsd_decoder_t *, const double *out, size_t from, size_t to);
 sox_dsd_status_t lsx_dsd_decoder_reference_boundary(sox_dsd_decoder_t *);

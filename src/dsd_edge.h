@@ -45,6 +45,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Optional helpers for one prediction at a time. begin offers tasks to other
+ * threads; end runs those that no one took and waits for the rest. */
+typedef struct lsx_dsd_edge_help lsx_dsd_edge_help;
+struct lsx_dsd_edge_help {
+  unsigned threads;                    /* that could work, the caller included */
+  void (*begin)(lsx_dsd_edge_help *, void (*task)(void *, unsigned), void *context,
+      unsigned tasks);
+  void (*end)(lsx_dsd_edge_help *);
+};
+
 #define LSX_DSD_EDGE_ORDER 2048u  /* maximum LPC order */
 #define LSX_DSD_EDGE_MIN 64u      /* minimum history samples for a prediction */
 #define LSX_DSD_EDGE_BOUND 64.0   /* bitstream: reject any value beyond +/-64 */
@@ -69,6 +79,9 @@ static inline size_t lsx_dsd_edge_work_doubles(size_t nhist, size_t nout)
  * 0 -> -1.0. */
 int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
     lsx_dsd_edge_side side, double *out, size_t nout, double *work);
+/* The same values; help may be NULL. */
+int lsx_dsd_edge_predict_bits_help(const uint64_t *words, size_t n,
+    lsx_dsd_edge_side side, double *out, size_t nout, double *work, lsx_dsd_edge_help *help);
 
 /* History of n binary64 samples x[i * stride], i = 0 oldest (PCM, for the
  * rate effect's edge extension). Order at most LSX_DSD_EDGE_ORDER_PCM;

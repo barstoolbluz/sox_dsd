@@ -90,6 +90,7 @@ struct lsx_dsd_reconstruction {
   const double *ahead;
   size_t ahead_from, ahead_to;
   unsigned stale;
+  lsx_dsd_edge_help *help;
   uint64_t edge[];     /* one chronological 64-bit window per channel */
 };
 
@@ -383,8 +384,8 @@ static unsigned idle_cycle(uint64_t window)
   return ones == 4 ? cycle : 0;
 }
 
-typedef int (*edge_feed)(lsx_dsd_reconstruction *, unsigned, unsigned,
-                         double, double *);
+#define BLOCK 512u
+static size_t cascade_run(lsx_dsd_reconstruction *, unsigned, double *, size_t);
 
 static unsigned hist_bit(const lsx_dsd_reconstruction *ctx, unsigned c,
                          uint64_t index)
@@ -462,7 +463,7 @@ static void hist_linear(lsx_dsd_reconstruction *ctx, unsigned c,
  * with output accounting, before the held decisions, so pre_frames extra
  * samples (centered at native times -pre_len .. -D) precede the first
  * centered one. A channel without a continuation replays numeric zero. */
-static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
+static void start_edges(lsx_dsd_reconstruction *ctx)
 {
   const uint64_t n = ctx->real_frames, warm = ctx->warm_len, P = ctx->pre_len;
   const uint64_t L = warm + P;
@@ -495,8 +496,8 @@ static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
       have = 1;
     } else {
       hist_linear(ctx, c, 0, n);
-      have = lsx_dsd_edge_predict_bits(ctx->lin, (size_t)n, LSX_DSD_EDGE_START,
-                                       ctx->head, (size_t)L, ctx->work);
+      have = lsx_dsd_edge_predict_bits_help(ctx->lin, (size_t)n, LSX_DSD_EDGE_START,
+                                            ctx->head, (size_t)L, ctx->work, ctx->help);
     }
     if (!have) { /* numeric zero history: rings are still zero */
       if (P) memset(ctx->pre + (size_t)c * P, 0, (size_t)P * sizeof(double));
@@ -507,8 +508,12 @@ static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
       st[j].head = 0;
       st[j].samples = 0;
     }
-    for (i = 0; i < warm; ++i)  /* head[] is ordered outward from the edge */
-      (void)feed(ctx, c, 0, ctx->head[L - 1 - i], &ctx->frame[c]);
+    for (i = 0; i < warm;) {    /* head[] is ordered outward from the edge */
+      double x[BLOCK];
+      size_t k, m = warm - i < BLOCK ? (size_t)(warm - i) : BLOCK;
+      for (k = 0; k < m; ++k, ++i) x[k] = ctx->head[L - 1 - i];
+      cascade_run(ctx, c, x, m);
+    }
     for (j = 0; j < ctx->info.stages; ++j)
       st[j].samples = 0;
     for (i = 0; i < P; ++i)     /* the newest P, oldest first */
@@ -522,49 +527,14 @@ static void start_edges(lsx_dsd_reconstruction *ctx, edge_feed feed)
   ctx->replay_end = n ? P + n : 0;
 }
 
-/* Feed the continued decisions before the start (replay index < pre_len),
- * then the held decisions (index pre_len + k for decision k), with the
- * ordinary output accounting of the streaming paths, up to limit outputs. */
-static size_t replay_held(lsx_dsd_reconstruction *ctx, edge_feed feed,
-                          double *pcm, size_t limit)
-{
-  size_t produced = 0;
-  while (ctx->replay_pos < ctx->replay_end && produced < limit) {
-    unsigned c;
-    int got = 0;
-    for (c = 0; c < ctx->info.channels; ++c) {
-      const uint64_t k = ctx->replay_pos;
-      const double x = k < ctx->pre_len ? ctx->pre[(size_t)c * ctx->pre_len + k]
-          : hist_bit(ctx, c, k - ctx->pre_len) ? 1.0 : -1.0;
-      int event = feed(ctx, c, 0, x, &ctx->frame[c]);
-      if (!c) got = event;
-    }
-    if (got) {
-      uint64_t index = ctx->raw_outputs++;
-      if (index >= ctx->info.discard_frames) {
-        for (c = 0; c < ctx->info.channels; ++c)
-          pcm[produced * ctx->info.channels + c] = ctx->frame[c];
-        ++ctx->emitted;
-        ++produced;
-      }
-    }
-    ++ctx->replay_pos;
-  }
-  if (ctx->replay_pos == ctx->replay_end) ctx->replaying = 0;
-  return produced;
-}
-
 /* Once finish starts, edge[c] contains only a recognized trailing cycle,
  * or zero, in which case tail[] holds the forward linear prediction (or
  * numeric zero if it was unavailable). Stage 0's sample count is the
  * chronological native clock since the replay began, so it includes the
  * pre_len continued decisions and prior padding; subtract those and the
  * accepted real count to continue even across an interrupted finish call. */
-static double edge_padding(const lsx_dsd_reconstruction *ctx, unsigned c)
+static double edge_padding(const lsx_dsd_reconstruction *ctx, unsigned c, uint64_t k)
 {
-  uint64_t k;
-  k = ctx->stages[(size_t)c * ctx->info.stages].samples - ctx->pre_len -
-      ctx->real_frames;
   if (!ctx->edge[c])
     return k < ctx->tail_len ? ctx->tail[(size_t)c * ctx->tail_len + k] : 0.0;
   return (ctx->edge[c] >> (7u - (k & 7u))) & 1u ? 1.0 : -1.0;
@@ -585,146 +555,7 @@ static size_t suffix_start(const lsx_dsd_reconstruction *ctx, size_t consumed)
   return start;
 }
 
-/* Feed one sample through a mono cascade: held, continued and padding
- * decisions at the two ends of the stream. Stage phases are common to all
- * channels, hence their output flags must agree for each interleaved frame.
- * One function per tier, with a direct call of its FIR. */
-static int feed_scalar(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
-                double x, double *result)
-{
-  stage_state *st = &ctx->stages[(size_t)channel * ctx->info.stages + j];
-  const size_t head = st->head, L = st->taps;
-  st->ring[head] = x;
-  st->ring[head + L] = x; /* mirrored halo */
-  st->head = head + 1 == L ? 0 : head + 1;
-  if ((st->samples++ & 1u) != st->phase) return 0;
-  x = st->halfband ? lsx_dsd_fir_halfband57(st->h, st->ring + head + 1)
-      : lsx_dsd_fir_scalar(st->h, L, st->ring + head + 1, 0);
-  if (j + 1 == ctx->info.stages) {
-    *result = x;
-    return 1;
-  }
-  return feed_scalar(ctx, channel, j + 1, x, result);
-}
-
-#if defined(HAVE_DSD_SSE2)
-static int feed_sse2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
-                double x, double *result)
-{
-  stage_state *st = &ctx->stages[(size_t)channel * ctx->info.stages + j];
-  const size_t head = st->head, L = st->taps;
-  st->ring[head] = x;
-  st->ring[head + L] = x; /* mirrored halo */
-  st->head = head + 1 == L ? 0 : head + 1;
-  if ((st->samples++ & 1u) != st->phase) return 0;
-  x = st->halfband ? lsx_dsd_fir_halfband57(st->h, st->ring + head + 1)
-      : lsx_dsd_fir_sse2_direct(st->h, L, st->ring + head + 1, 0);
-  if (j + 1 == ctx->info.stages) {
-    *result = x;
-    return 1;
-  }
-  return feed_sse2(ctx, channel, j + 1, x, result);
-}
-
-#endif
-#if defined(HAVE_DSD_AVX1)
-static int feed_avx1(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
-                double x, double *result)
-{
-  stage_state *st = &ctx->stages[(size_t)channel * ctx->info.stages + j];
-  const size_t head = st->head, L = st->taps;
-  st->ring[head] = x;
-  st->ring[head + L] = x; /* mirrored halo */
-  st->head = head + 1 == L ? 0 : head + 1;
-  if ((st->samples++ & 1u) != st->phase) return 0;
-  x = st->halfband ? lsx_dsd_fir_halfband57(st->h, st->ring + head + 1)
-      : lsx_dsd_fir_avx1_direct(st->h, L, st->ring + head + 1, 0);
-  if (j + 1 == ctx->info.stages) {
-    *result = x;
-    return 1;
-  }
-  return feed_avx1(ctx, channel, j + 1, x, result);
-}
-
-#endif
-#if defined(HAVE_DSD_AVX2)
-static int feed_avx2(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
-                double x, double *result)
-{
-  stage_state *st = &ctx->stages[(size_t)channel * ctx->info.stages + j];
-  const size_t head = st->head, L = st->taps;
-  st->ring[head] = x;
-  st->ring[head + L] = x; /* mirrored halo */
-  st->head = head + 1 == L ? 0 : head + 1;
-  if ((st->samples++ & 1u) != st->phase) return 0;
-  x = st->halfband ? lsx_dsd_fir_halfband57(st->h, st->ring + head + 1)
-      : lsx_dsd_fir_avx2_direct(st->h, L, st->ring + head + 1, 0);
-  if (j + 1 == ctx->info.stages) {
-    *result = x;
-    return 1;
-  }
-  return feed_avx2(ctx, channel, j + 1, x, result);
-}
-
-#endif
-#if defined(HAVE_DSD_AVX512)
-static int feed_avx512(lsx_dsd_reconstruction *ctx, unsigned channel, unsigned j,
-                    double x, double *result)
-{
-  stage_state *st = &ctx->stages[(size_t)channel * ctx->info.stages + j];
-  const size_t head = st->head, L = st->taps;
-  st->ring[head] = x;
-  st->ring[head + L] = x;
-  st->head = head + 1 == L ? 0 : head + 1;
-  if ((st->samples++ & 1u) != st->phase) return 0;
-  x = st->halfband ? lsx_dsd_fir_halfband57(st->h, st->ring + head + 1)
-      : lsx_dsd_fir_avx512_direct(st->h, L, st->ring + head + 1, 0);
-  if (j + 1 == ctx->info.stages) {
-    *result = x;
-    return 1;
-  }
-  return feed_avx512(ctx, channel, j + 1, x, result);
-}
-
-#endif
-static edge_feed select_feed(const lsx_dsd_reconstruction *ctx)
-{
-  if (ctx->fir == &lsx_dsd_kernel_scalar) return feed_scalar;
-#if defined(HAVE_DSD_SSE2)
-  if (ctx->fir == &lsx_dsd_kernel_sse2) return feed_sse2;
-#endif
-#if defined(HAVE_DSD_AVX1)
-  if (ctx->fir == &lsx_dsd_kernel_avx1) return feed_avx1;
-#endif
-#if defined(HAVE_DSD_AVX2)
-  if (ctx->fir == &lsx_dsd_kernel_avx2) return feed_avx2;
-#endif
-#if defined(HAVE_DSD_AVX512)
-  if (ctx->fir == &lsx_dsd_kernel_avx512) return feed_avx512;
-#endif
-  return NULL;
-}
-
-/* One frame of trailing padding through every channel. */
-static int accept_padding(lsx_dsd_reconstruction *ctx, edge_feed feed,
-                          double *pcm, size_t destination)
-{
-  unsigned c;
-  int produced = 0;
-  for (c = 0; c < ctx->info.channels; ++c) {
-    const int got = feed(ctx, c, 0, edge_padding(ctx, c), &ctx->frame[c]);
-    if (!c) produced = got;
-    /* Each channel shares stage clocks; no channel-specific phase drift. */
-  }
-  if (!produced || ctx->raw_outputs++ < ctx->info.discard_frames) return 0;
-  memcpy(pcm + destination * ctx->info.channels, ctx->frame,
-      ctx->info.channels * sizeof(*pcm));
-  ++ctx->emitted;
-  return 1;
-}
-
 /* Streaming input: a block of native decisions per channel. */
-#define BLOCK 512u
 /* Doubles before the kernels' scratch in ctx->span: decisions, stage
  * histories, and one channel's outputs (D is 8 or more). */
 #define SPAN_WORDS (LSX_DSD_CASCADE_SPAN / 64 + 8)
@@ -1006,9 +837,15 @@ static size_t take_ahead(lsx_dsd_reconstruction *ctx, const native_span *in, siz
   n = ctx->ahead_to - f;
   if (n > avail) n = avail;
   o = f <= last ? 0 : (f - last + D - 1) / D;
-  k = last + (o + room - 1) * D + 1; /* frames that give room outputs */
-  if (k - f < n) n = k - f;
+  k = room * D; /* any such stretch has room outputs; f keeps its alignment */
+  if (k < n) n = k;
   *made = f + n <= last ? 0 : (f + n - last + D - 1) / D - o;
+  /* The history needs only the last decisions of what is taken ahead. */
+  if (ctx->ahead_to - f - n >= ctx->hist_bits + 64) {
+    hist_advance(ctx, n);
+    ctx->acc[0] = 0;
+    done = n;
+  }
   while (done < n) {
     uint64_t words[BLOCK / 64];
     const size_t m = n - done < BLOCK ? n - done : BLOCK;
@@ -1022,6 +859,11 @@ static size_t take_ahead(lsx_dsd_reconstruction *ctx, const native_span *in, siz
   memcpy(pcm, ctx->ahead + o, *made * sizeof(*pcm)); /* one channel */
   ctx->stale = 1;
   return n;
+}
+
+void lsx_dsd_reconstruction_help(lsx_dsd_reconstruction *ctx, struct lsx_dsd_edge_help *help)
+{
+  ctx->help = help;
 }
 
 /* The next block is computed ahead (single-channel contexts). NULL: no. */
@@ -1078,6 +920,50 @@ void lsx_dsd_reconstruction_ahead_run(const lsx_dsd_reconstruction *ctx,
     if (before) before -= m;
     else out += m / D;
   }
+}
+
+/* Feed values that are no new input, [*at, end), until limit outputs exist,
+ * with the ordinary output accounting: with held, the continued decisions
+ * before the start (index < pre_len) and then the held decisions (index
+ * pre_len + k for decision k); otherwise the padding after the end. */
+static void synthetic(lsx_dsd_reconstruction *ctx, int held, uint64_t *at, uint64_t end,
+    double *pcm, size_t *produced, size_t limit)
+{
+  const unsigned channels = ctx->info.channels;
+  while (*at < end && *produced < limit) {
+    const uint64_t drop = ctx->raw_outputs < ctx->info.discard_frames ?
+        ctx->info.discard_frames - ctx->raw_outputs : 0;
+    const size_t room = limit - *produced;
+    double x[BLOCK];
+    size_t n = drop > BLOCK || room > BLOCK ? BLOCK : cascade_need(ctx, room + (size_t)drop), made = 0, i;
+    unsigned c;
+    if (n > BLOCK) n = BLOCK;
+    if (n > end - *at) n = (size_t)(end - *at);
+    for (c = 0; c < channels; ++c) {
+      for (i = 0; i < n; ++i) {
+        const uint64_t k = *at + i;
+        x[i] = !held ? edge_padding(ctx, c, k) : k < ctx->pre_len ? ctx->pre[(size_t)c * ctx->pre_len + k] :
+            hist_bit(ctx, c, k - ctx->pre_len) ? 1. : -1.;
+      }
+      made = cascade_run(ctx, c, x, n);
+      for (i = (size_t)(drop < made ? drop : made); i < made; ++i)
+        pcm[(*produced + i - (size_t)drop) * channels + c] = x[i];
+    }
+    ctx->raw_outputs += made;
+    if (made > drop) {
+      *produced += made - (size_t)drop;
+      ctx->emitted += made - drop;
+    }
+    *at += n;
+  }
+}
+
+static size_t replay_held(lsx_dsd_reconstruction *ctx, double *pcm, size_t limit)
+{
+  size_t produced = 0;
+  synthetic(ctx, 1, &ctx->replay_pos, ctx->replay_end, pcm, &produced, limit);
+  if (ctx->replay_pos == ctx->replay_end) ctx->replaying = 0;
+  return produced;
 }
 
 /* Feed [*consumed, avail) until limit outputs exist, with the history. A
@@ -1205,8 +1091,6 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
     return ctx->error;
   }
   size_t from;
-  edge_feed feed = select_feed(ctx);
-  if (!feed) return SOX_DSD_UNSUPPORTED;
   /* Start hold: store, validate and count decisions; no cascade feed. */
   while (ctx->holding && consumed < avail && ctx->real_frames < ctx->hist_bits) {
     unsigned c;
@@ -1231,9 +1115,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_process(
   }
   if (ctx->holding && ctx->real_frames == ctx->hist_bits) {
     hist_flush(ctx);
-    start_edges(ctx, feed);
+    start_edges(ctx);
   }
-  if (ctx->replaying) produced += replay_held(ctx, feed, pcm, limit - produced);
+  if (ctx->replaying) produced += replay_held(ctx, pcm, limit - produced);
   from = consumed;
   if (ctx->holding || ctx->replaying) goto record;
   {
@@ -1285,8 +1169,6 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
       !frame_extent_valid(ctx, limit, sizeof(*pcm)))
     return ctx->error = SOX_DSD_NUMERIC_ERROR;
   size_t from;
-  edge_feed feed = select_feed(ctx);
-  if (!feed) return SOX_DSD_UNSUPPORTED;
   while (ctx->holding && consumed < avail && ctx->real_frames < ctx->hist_bits) {
     unsigned c;
     if (ctx->real_frames < LSX_DSD_EDGE_BITS)
@@ -1301,9 +1183,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_process_packed(
   }
   if (ctx->holding && ctx->real_frames == ctx->hist_bits) {
     hist_flush(ctx);
-    start_edges(ctx, feed);
+    start_edges(ctx);
   }
-  if (ctx->replaying) produced += replay_held(ctx, feed, pcm, limit - produced);
+  if (ctx->replaying) produced += replay_held(ctx, pcm, limit - produced);
   from = consumed;
   if (ctx->holding || ctx->replaying) goto record;
   {
@@ -1357,11 +1239,9 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
     /* Extra edge samples, if requested, exist only around a nonempty stream. */
     if (wanted) wanted += ctx->pre_frames + ctx->post_frames;
     unsigned c;
-    edge_feed feed = select_feed(ctx);
-    if (!feed) return SOX_DSD_UNSUPPORTED;
     rebuild(ctx);
     hist_flush(ctx);
-    if (ctx->holding) start_edges(ctx, feed); /* stream shorter than the hold */
+    if (ctx->holding) start_edges(ctx); /* stream shorter than the hold */
     for (c = 0; c < ctx->info.channels; ++c) {
       if (ctx->reference_boundary) {
         ctx->edge[c]=0;
@@ -1387,8 +1267,8 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
             ctx->real_frames : ctx->hist_bits;
         double *t = ctx->tail + (size_t)c * ctx->tail_len;
         hist_linear(ctx, c, ctx->real_frames - n, n);
-        if (!lsx_dsd_edge_predict_bits(ctx->lin, (size_t)n, LSX_DSD_EDGE_END,
-                                       t, (size_t)ctx->tail_len, ctx->work))
+        if (!lsx_dsd_edge_predict_bits_help(ctx->lin, (size_t)n, LSX_DSD_EDGE_END,
+                                            t, (size_t)ctx->tail_len, ctx->work, ctx->help))
           memset(t, 0, (size_t)ctx->tail_len * sizeof(double));
       }
     }
@@ -1396,17 +1276,17 @@ sox_dsd_status_t lsx_dsd_reconstruction_finish(
     ctx->finish_started = 1;
   }
   if (ctx->replaying) {
-    produced += replay_held(ctx, select_feed(ctx), pcm, capacity);
+    produced += replay_held(ctx, pcm, capacity);
     if (ctx->replaying) {
       *output_frames = produced;
       return SOX_DSD_NEED_OUTPUT;
     }
   }
-  {
-    const edge_feed feed = select_feed(ctx);
-    if (!feed) return SOX_DSD_UNSUPPORTED;
-    while (produced < capacity && ctx->emitted < ctx->wanted)
-      produced += accept_padding(ctx, feed, pcm, produced);
+  if (ctx->emitted < ctx->wanted) {
+    uint64_t at = ctx->stages[0].samples - ctx->pre_len - ctx->real_frames;
+    const uint64_t left = ctx->wanted - ctx->emitted;
+    synthetic(ctx, 0, &at, UINT64_MAX, pcm, &produced,
+        capacity - produced < left ? capacity : produced + (size_t)left);
   }
   *output_frames = produced;
   if (ctx->emitted == ctx->wanted) {

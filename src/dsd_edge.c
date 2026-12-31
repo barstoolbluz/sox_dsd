@@ -7,6 +7,9 @@
 #include "soxconfig.h"
 #include "dsd_edge.h"
 #include "dsd_kernels.h"
+#ifdef LSX_DSD_EDGE_LANES /* the build has dsd_edge_lanes.c */
+#include "dsd_edge_lanes.h"
+#endif
 #include <float.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,10 +158,38 @@ static double taper(size_t i, size_t n)
  * combined in a fixed order; the block sums are accumulated exactly enough
  * (double-double) that the total error stays near the block level. */
 #define LSX_DSD_EDGE_BLOCK 256u
+#ifdef LSX_DSD_EDGE_LANES
+#define EDGE_LAGS 64u /* per task */
+typedef struct { const double *y; size_t n; unsigned m; double *aut, *autl; } autocorr_job;
+static void autocorr_task(void *opaque, unsigned index)
+{
+  const autocorr_job *a = opaque;
+  const unsigned from = index * EDGE_LAGS, to = from + EDGE_LAGS - 1;
+  lsx_dsd_edge_lanes_autocorr(a->y, a->n, from, to < a->m ? to : a->m, a->aut, a->autl);
+}
+static void help_task(void *opaque, unsigned index)
+{
+  (void)index;
+  lsx_dsd_edge_lanes_help(opaque);
+}
+#endif
+
 static void autocorr(const double *y, size_t n, unsigned m, double *aut, double *autl,
-                     int simd)
+                     int simd, lsx_dsd_edge_help *help)
 {
   unsigned k;
+#ifdef LSX_DSD_EDGE_LANES
+  if (simd == 2) {
+    autocorr_job a;
+    a.y = y; a.n = n; a.m = m; a.aut = aut; a.autl = autl;
+    if (help && help->threads > 1 && m >= 2 * EDGE_LAGS) {
+      help->begin(help, autocorr_task, &a, m / EDGE_LAGS + 1);
+      help->end(help);
+    } else lsx_dsd_edge_lanes_autocorr(y, n, 0, m, aut, autl);
+    return;
+  }
+#endif
+  (void)help;
   for (k = 0; k <= m; ++k) {
     dd acc = {0.0, 0.0};
     size_t i = k;
@@ -252,6 +283,28 @@ static void levinson(const double *aut, const double *autl, double *ah, double *
   a0.hi = ah[0]; a0.lo = al[0];
   error = dd_add(a0, dd_mul_d(a0, ridge));
   epsilon = 1e-30 * a0.hi;
+#ifdef LSX_DSD_EDGE_LANES
+  if (simd == 2) {
+    /* The update of c and the next step's sum over it, in one pass. */
+    double qh[4] = {0, 0, 0, 0}, ql[4] = {0, 0, 0, 0};
+    unsigned summed = 0;
+    for (i = 0; i < m; ++i) {
+      const dd next = {ah[i + 1], al[i + 1]};
+      dd q[4], r;
+      if (!(error.hi > epsilon)) break;
+      for (j = 0; j < 4; ++j) { q[j].hi = qh[j]; q[j].lo = ql[j]; }
+      for (j = summed; j < i; ++j) {
+        const dd c = {ch[j], cl[j]}, a = {ah[i - j], al[i - j]};
+        q[0] = dd_add(q[0], dd_mul(c, a));
+      }
+      r = dd_neg(dd_add(next, dd_add(dd_add(q[0], q[1]), dd_add(q[2], q[3]))));
+      r = dd_div(r, error);
+      if (!(r.hi < 1.0 && r.hi > -1.0)) break;
+      summed = lsx_dsd_edge_lanes_step(ch, cl, ah, al, i, r.hi, r.lo, qh, ql);
+      error = dd_mul(error, dd_add(two_sum(1.0, 0.0), dd_neg(dd_mul(r, r))));
+    }
+  } else
+#endif
   for (i = 0; i < m; ++i) {
     dd r;
     if (!(error.hi > epsilon)) break;
@@ -314,7 +367,8 @@ static double dot16(const double *x, const double *r, unsigned m)
 }
 
 static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
-                       size_t nout, double hist_ms, double bound, int simd)
+                       size_t nout, double hist_ms, double bound, int simd,
+                       lsx_dsd_edge_help *help)
 {
   double energy = 0;
   size_t i;
@@ -324,6 +378,20 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
    * windows). */
   if (simd) {
     size_t done;
+#ifdef LSX_DSD_EDGE_LANES
+    if (simd == 2 && help && help->threads > 1 && m >= 512 && nout >= 4096) {
+      double room[LSX_DSD_EDGE_CHUNKS * LSX_DSD_EDGE_CHUNK * 16 + 8];
+      lsx_dsd_edge_share s;
+      memset(&s, 0, sizeof(s));
+      s.r = lpc; s.m = m;
+      s.state = (double *)(((uintptr_t)room + 63) & ~(uintptr_t)63);
+      s.ticket = 255; /* no block yet */
+      help->begin(help, help_task, &s,
+          (help->threads < LSX_DSD_EDGE_CHUNKS ? help->threads : LSX_DSD_EDGE_CHUNKS) - 1);
+      done = lsx_dsd_edge_lanes_extrapolate(&s, y, out, nout, bound, &energy);
+      help->end(help);
+    } else
+#endif
 #if defined(HAVE_DSD_AVX512)
     if (simd == 2) done = lsx_dsd_edge_extrapolate_avx512(lpc, m, y, out, nout, bound, &energy);
     else
@@ -335,6 +403,7 @@ static int extrapolate(const double *lpc, unsigned m, double *y, double *out,
 #else
   (void)simd;
 #endif
+  (void)help;
   for (i = 0; i < nout; ++i) {
     const double sum = dot16(y + i, lpc, m);
     if (!(sum <= bound && sum >= -bound)) return 0;
@@ -354,7 +423,7 @@ static unsigned order_for(size_t n, unsigned cap)
 /* Common tail: tapered history in y = work[0..n), seed[0..m). */
 static int predict(size_t n, unsigned m, const double *seed, double *out,
                    size_t nout, double *work, double hist_ms, double bound,
-                   const double *ridges, size_t nridges)
+                   const double *ridges, size_t nridges, lsx_dsd_edge_help *help)
 {
   double *y = work, *aut = y + n, *autl = aut + LSX_DSD_EDGE_ORDER + 1;
   double *ah = autl + LSX_DSD_EDGE_ORDER + 1, *al = ah + LSX_DSD_EDGE_ORDER + 1;
@@ -362,18 +431,24 @@ static int predict(size_t n, unsigned m, const double *seed, double *out,
   double *lpc = cl + LSX_DSD_EDGE_ORDER, *ext = lpc + LSX_DSD_EDGE_ORDER;
   size_t r;
   const int simd = simd_level();
-  autocorr(y, n, m, aut, autl, simd);
+  autocorr(y, n, m, aut, autl, simd, help);
   if (!(aut[0] > 0)) return 0; /* digital silence: numeric zero is exact */
   for (r = 0; r < nridges; ++r) {
     levinson(aut, autl, ah, al, ch, cl, lpc, m, ridges[r], simd);
     memcpy(ext, seed, m * sizeof(*ext));
-    if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound, simd)) return 1;
+    if (extrapolate(lpc, m, ext, out, nout, hist_ms, bound, simd, help)) return 1;
   }
   return 0;
 }
 
 int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
     lsx_dsd_edge_side side, double *out, size_t nout, double *work)
+{
+  return lsx_dsd_edge_predict_bits_help(words, n, side, out, nout, work, NULL);
+}
+
+int lsx_dsd_edge_predict_bits_help(const uint64_t *words, size_t n,
+    lsx_dsd_edge_side side, double *out, size_t nout, double *work, lsx_dsd_edge_help *help)
 {
   /* Noise-shaped bitstream: deep model first. */
   static const double ridges[] = {1e-18, 1e-15, 1e-12, 1e-9};
@@ -391,7 +466,7 @@ int lsx_dsd_edge_predict_bits(const uint64_t *words, size_t n,
     seed[k] = (words[i >> 6] >> (i & 63u)) & 1u ? 1.0 : -1.0;
   }
   return predict(n, m, seed, out, nout, work, 1.0, LSX_DSD_EDGE_BOUND, ridges,
-                 sizeof(ridges) / sizeof(ridges[0])); /* +/-1 history */
+                 sizeof(ridges) / sizeof(ridges[0]), help); /* +/-1 history */
 }
 
 int lsx_dsd_edge_predict_f64(const double *x, size_t n, size_t stride,
@@ -412,5 +487,5 @@ int lsx_dsd_edge_predict_f64(const double *x, size_t n, size_t stride,
   for (k = 0; k < m; ++k)
     seed[k] = x[(side == LSX_DSD_EDGE_END ? n - m + k : (size_t)(m - 1 - k)) * stride];
   return predict(n, m, seed, out, nout, work, ms, LSX_DSD_EDGE_BOUND_PCM, ridges,
-                 sizeof(ridges) / sizeof(ridges[0]));
+                 sizeof(ridges) / sizeof(ridges[0]), NULL);
 }
