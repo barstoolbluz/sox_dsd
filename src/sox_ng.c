@@ -4572,13 +4572,12 @@ static void dsd_report_early_success_exit(void)
   exit(0);
 }
 
-/* The native binary64 runners share one worker team per job. tasks is the
- * number of independent tasks that can be ready at the same time; the
- * coordinator is one more thread. NULL: serial, with the same output. */
-static lsx_dsd_team *dsd_native_team(unsigned tasks)
+/* The native binary64 runners share one worker team per job, the caller
+ * included: their work divides into more tasks than there are channels.
+ * NULL: serial, with the same output. */
+static lsx_dsd_team *dsd_native_team(void)
 {
-  const unsigned threads=lsx_dsd_team_threads();
-  return lsx_dsd_team_create(min(threads,tasks+1));
+  return lsx_dsd_team_create(lsx_dsd_team_threads());
 }
 static void dsd_native_team_report(const char *kind,const lsx_dsd_team *team,int active)
 {
@@ -4803,7 +4802,7 @@ static int dsd_run_native_pcm(void)
           (int)decode_status);
       goto done;
     }
-    team=dsd_native_team(UINT_MAX-1);
+    team=dsd_native_team();
     dsd_native_team_report("DSD decode",team,lsx_dsd_f64_decode_threads(&decoder,team));
   }
   status=lsx_dsd_f64_init(&engine,&input_format,factors,factor_count,map);
@@ -5577,7 +5576,7 @@ static int dsd_run_native_encode(void)
       goto done;
     }
   }
-  team=dsd_native_team(2*channels);
+  team=dsd_native_team();
   dsd_native_team_report("DSD encode",team,lsx_dsd_f64_encode_threads(&encoder,team));
   if (!auto_headroom) {
     sox_signalinfo_t signal=ofile->signal;
@@ -6042,7 +6041,7 @@ static int dsd_run_native_transcode(void)
     }
     lsx_dsd_f64_transcode_capture(&pipeline,&spool);
   }
-  team=dsd_native_team(3*channels);
+  team=dsd_native_team();
   {
     const int decode=lsx_dsd_f64_decode_threads(&pipeline.decoder,team);
     const int encode=lsx_dsd_f64_encode_threads(&pipeline.encoder,team);

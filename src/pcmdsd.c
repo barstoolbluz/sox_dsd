@@ -570,7 +570,14 @@ static void emit_words(sox_sample_t *out,uint8_t *packed,size_t at,const uint64_
     return;
   }
   packed+=at/8;
-  for (i=0;i<n;i+=64,packed+=8,w+=2) {
+  i=0;
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  if (!(at&7)) for (;i+64<=n;i+=64,packed+=8,w+=2) {
+    const uint64_t v=__builtin_bswap64(*w);
+    memcpy(packed,&v,8);
+  }
+#endif
+  for (;i<n;i+=64,packed+=8,w+=2) {
     const size_t bits=min(n-i,(size_t)64)+(at&7);
     uint64_t v=*w>>(at&7);
     packed[0]|=(uint8_t)(v>>56);
