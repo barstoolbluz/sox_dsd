@@ -32,6 +32,8 @@ static FILE *redirect(const char *p,const char *m,int wide) {
   else if (!strncmp(p,"/sys/fs/cgroup/",15)) p="/dev/null";
   return f(p,m);
 }
+/* Let the threaded jobs start their full team on any host. */
+int omp_get_num_procs(void){return 16;}
 FILE *fopen(const char *p,const char *m){return redirect(p,m,0);}
 FILE *fopen64(const char *p,const char *m){return redirect(p,m,1);}
 '''
@@ -65,7 +67,9 @@ def main():
     p.add_argument('--budget-kib',action='store_true',help='interpret budgets in KiB for boundary tests')
     p.add_argument('--systemd',action='store_true')
     p.add_argument('--scratch',type=pathlib.Path,help='disk-backed temporary directory (not tmpfs)')
-    p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode,vorbis-decode,wavpack-decode,w64-decode')
+    p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode,vorbis-decode,wavpack-decode,w64-decode,'
+                   'f64-threads-encode,f64-threads-encode-512,f64-threads-decode,f64-threads-transcode')
+    p.add_argument('--serial',action='store_true',help='run the threaded jobs without --multi-threaded')
     a=p.parse_args()
     inp=a.inputs.resolve()
     dsd=str(inp/'dsd/stereo-sines.dsd64.dsf')
@@ -79,7 +83,16 @@ def main():
           # Optional boundary reproducer: nonidentity paired SRC also makes
           # substantial allocations after the FLAC writer starts.
           ('flac-rate-decode',[dsd,'-b','24','-r','48000'],'flac',32),
-          ('flac-effect-decode',[dsd,'-b','24','-r','48000'],'flac',32)]
+          ('flac-effect-decode',[dsd,'-b','24','-r','48000'],'flac',32),
+          # Native binary64 with a worker team of up to 16 threads. The
+          # required budget is the lowest one that the same serial job needs
+          # at 2.0.1 (e97f5143, simulated, --serial), rounded up to 8 MiB:
+          # tight budgets must fall back to fewer threads, not refuse.
+          ('f64-threads-encode',['--multi-threaded','--precision','64',str(inp/'stereo-sines.wav'),'-r','dsd64'],'dsf',16),
+          ('f64-threads-encode-512',['--multi-threaded','--precision','64',str(inp/'stereo-sines.wav'),'-r','dsd512'],'dsf',32),
+          ('f64-threads-decode',['--multi-threaded','--precision','64','--decode','mastering',dsd,'-r','48000',
+                                 '-t','wav','-e','floating-point','-b','64'],'wav',16),
+          ('f64-threads-transcode',['--multi-threaded','--precision','64',dsd,'-r','dsd1024'],'dsf',32)]
     bad=0
     with tempfile.TemporaryDirectory(dir=a.scratch) as tmp:
         t=pathlib.Path(tmp)
@@ -90,6 +103,9 @@ def main():
         env=dict(os.environ,LC_ALL='C',OMP_NUM_THREADS='2')
         for name,args,ext,must in jobs:
             if name not in a.jobs.split(','):continue
+            threaded='--multi-threaded' in args
+            env['OMP_NUM_THREADS']='16' if threaded else '2'
+            if threaded and a.serial:args=[x for x in args if x!='--multi-threaded']
             out=t/('out.'+ext)
             cmd=[str(t/'runner'),str(a.sox.resolve()),*args,str(out)]
             if name=='flac-effect-decode':cmd+=['gain','-3']
@@ -133,6 +149,12 @@ def main():
                 return q.returncode,int(peak[1]) if peak else -1,dig,cg,q.stderr,created
             rc,rss,baseline,_,err,_=run(None)
             if rc or baseline=='-':raise RuntimeError((name,rc,err))
+            if threaded and not a.serial:
+                with_team=cmd
+                cmd=[x for x in cmd if x!='--multi-threaded']
+                rc,_,serial,_,err,_=run(None)
+                cmd=with_team
+                if rc or serial!=baseline:raise RuntimeError((name,'threads change the output',rc,err))
             print(f'BASE {name} peak={rss}KiB sha256={baseline}',flush=True)
             for m in map(int,a.budgets.split(',')):
                 kib=m if a.budget_kib else m*1024

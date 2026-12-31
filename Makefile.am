@@ -276,6 +276,11 @@ check-dsd-transcode-pairing: all
 
 # OI-W2-02 phase 2: reference lane admission per effect class and output
 # independence from --buffer, no external fixtures.
+.PHONY: check-dsd-f64-threads
+check-dsd-f64-threads: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_f64_threads.py" \
+	  --sox "$(abs_builddir)/src/sox"
+
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all
 	$(MAKE) -C test dsd_test_sdm_lane$(EXEEXT)
@@ -856,6 +861,7 @@ EXTRA_DIST += src/sdm_p17_candidates.h tests/dsd/test_p17.c \
   docs/dsd/handoffs/P17.md
 
 # P18 closed capability release machinery and synthetic reference fixtures.
+EXTRA_DIST += tests/dsd/test_f64_threads.py
 EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/handoffs/P18.md docs/dsd/handoffs/P18_CHECKPOINT.md \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \
