@@ -66,12 +66,13 @@ LANES_FN bitrv2(size_t n, V *a)
     }
 }
 
-LANES_FN cft1st(size_t n, V *a, double const *w)
+LANES_FN cft1st(size_t from, size_t n, V *a, double const *w)
 {
     unsigned j, k1, k2;
     double wk1r, wk1i, wk2r, wk2i, wk3r, wk3i;
     V x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
 
+    if (!from) {
     x0r = a[0] + a[2];
     x0i = a[1] + a[3];
     x1r = a[0] - a[2];
@@ -109,8 +110,10 @@ LANES_FN cft1st(size_t n, V *a, double const *w)
     x0i = x3r - x1i;
     a[14] = wk1r * (x0i - x0r);
     a[15] = wk1r * (x0i + x0r);
-    k1 = 0;
-    for (j = 16; j < n; j += 16) {
+    from = 16;
+    }
+    k1 = from / 16 * 2 - 2;
+    for (j = from; j < n; j += 16) {
         k1 += 2;
         k2 = 2 * k1;
         wk2r = w[k1];
@@ -170,13 +173,15 @@ LANES_FN cft1st(size_t n, V *a, double const *w)
     }
 }
 
-LANES_FN cftmdl(size_t n, unsigned l, V *a, double const *w)
+LANES_FN cftmdl(size_t from, size_t n, unsigned l, V *a, double const *w)
 {
     unsigned j, j1, j2, j3, k, k1, k2, m, m2;
     double wk1r, wk1i, wk2r, wk2i, wk3r, wk3i;
     V x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
 
     m = l << 2;
+    m2 = 2 * m;
+    if (!from) {
     for (j = 0; j < l; j += 2) {
         j1 = j + l;
         j2 = j1 + l;
@@ -224,9 +229,10 @@ LANES_FN cftmdl(size_t n, unsigned l, V *a, double const *w)
         a[j3] = wk1r * (x0i - x0r);
         a[j3 + 1] = wk1r * (x0i + x0r);
     }
-    k1 = 0;
-    m2 = 2 * m;
-    for (k = m2; k < n; k += m2) {
+    from = m2;
+    }
+    k1 = from / m2 * 2 - 2;
+    for (k = from; k < n; k += m2) {
         k1 += 2;
         k2 = 2 * k1;
         wk2r = w[k1];
@@ -296,20 +302,28 @@ LANES_FN cftmdl(size_t n, unsigned l, V *a, double const *w)
     }
 }
 
+/* All passes but the last. The first ones work inside stretches of 256
+ * words, which stay in the first-level cache from one pass to the next.
+ * Returns the distance of the last pass. */
+static unsigned passes(size_t n, V *a, double const *w)
+{
+    unsigned l = 2;
+    size_t at;
+    if (n <= 8) return l;
+    for (at = 0; at < n; at += 256) {
+        const size_t end = at + 256 < n ? at + 256 : n;
+        cft1st(at, end, a, w);
+        for (l = 8; (l << 2) < n && l <= 32; l <<= 2) cftmdl(at, end, l, a, w);
+    }
+    for (; (l << 2) < n; l <<= 2) cftmdl(0, n, l, a, w);
+    return l;
+}
 LANES_FN cftbsub(size_t n, V *a, double const *w)
 {
     unsigned j, j1, j2, j3, l;
     V x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
 
-    l = 2;
-    if (n > 8) {
-        cft1st(n, a, w);
-        l = 8;
-        while ((l << 2) < n) {
-            cftmdl(n, l, a, w);
-            l <<= 2;
-        }
-    }
+    l = passes(n, a, w);
     if ((l << 2) == n) {
         for (j = 0; j < l; j += 2) {
             j1 = j + l;
@@ -350,15 +364,7 @@ LANES_FN cftfsub(size_t n, V *a, double const *w)
     unsigned j, j1, j2, j3, l;
     V x0r, x0i, x1r, x1i, x2r, x2i, x3r, x3i;
 
-    l = 2;
-    if (n > 8) {
-        cft1st(n, a, w);
-        l = 8;
-        while ((l << 2) < n) {
-            cftmdl(n, l, a, w);
-            l <<= 2;
-        }
-    }
+    l = passes(n, a, w);
     if ((l << 2) == n) {
         for (j = 0; j < l; j += 2) {
             j1 = j + l;
