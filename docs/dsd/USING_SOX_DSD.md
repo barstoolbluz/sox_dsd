@@ -215,6 +215,14 @@ file only after verifying its identity; existing paths and links are not
 unlinked. This does not promise atomic replacement or full codec resource
 admission (see OI-W10-01 and OI-W10-09).
 
+On Linux, a DSD conversion that replaces an existing regular file writes a
+new file in the same directory and renames it over the old one at the end.
+If SoX refuses the job after it started (not enough memory or disk space),
+the old file stays as it was. Other failures and Ctrl-C still remove it.
+Both files need disk space until the end, and other hard links to the old
+file keep the old content. If SoX cannot do this (for example, no write
+permission in the directory), it writes into the old file directly.
+
 ## See what will happen without converting
 
 ```sh
