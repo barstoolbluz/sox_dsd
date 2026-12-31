@@ -15,6 +15,7 @@ typedef struct {
   uint32_t native_hz;
   union {dsd64_iq dsd64; dsd128_iq dsd128;} u;
   lsx_sdm_lanes_fn lanes; /* sdm_lanes/, or NULL */
+  lsx_sdm_mono_fn mono;   /* for one stream, or NULL */
 } lsx_dsd_resonator;
 
 /* Status codes are the kernels' own; both rates share one numbering. */

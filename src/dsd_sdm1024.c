@@ -51,7 +51,7 @@ int lsx_sdm1024_init(lsx_sdm1024 *p)
       /* A forced backend runs its reference kernel only. */
       {
         const lsx_sdm_lanes *lanes=lsx_sdm_lanes_select();
-        if (lanes) p->lanes=lanes->dsd1024;
+        if (lanes) {p->lanes=lanes->dsd1024;p->alone=lanes->dsd1024_mono;}
       }
       return 0;
     }
@@ -144,12 +144,19 @@ int lsx_sdm1024_block(lsx_sdm1024 *l,lsx_sdm1024 *r,const double *x,const double
   unsigned c,j,least[2],most[2];
   if (n>LSX_SDM_LANES_BLOCK || !ready(l,n) || !ready(p[1],n) || p[1]->lanes!=l->lanes ||
       pcm_f64_check_dsp_env()!=PCM_F64_OK) return 0;
-  for (c=0;c<2;++c) {
+  if (!r && l->alone) {
+    const lsx_sdm1024_state *s=&l->state;
+    double one[9],top[9];
+    memcpy(one,s->s,8*sizeof(*one));one[8]=s->prev;
+    memcpy(top,s->peak,8*sizeof(*top));top[8]=s->vpeak;
+    if (!l->alone(one,top,x,n,w)) return 0;
+    for (j=0;j<9;++j) {z[2*j]=one[j];peak[2*j]=top[j];}
+  } else for (c=0;c<2;++c) {
     const lsx_sdm1024_state *s=&p[c]->state;
     for (j=0;j<8;++j) {z[2*j+c]=s->s[j];peak[2*j+c]=s->peak[j];}
     z[16+c]=s->prev;peak[16+c]=s->vpeak;
   }
-  if (!l->lanes(z,peak,x,r?y:x,n,w)) return 0;
+  if ((r || !l->alone) && !l->lanes(z,peak,x,r?y:x,n,w)) return 0;
   for (c=0;c<channels;++c) {
     lsx_sdm_lanes_population(p[c]->state.hist,w+c,n,&least[c],&most[c]);
     if (least[c]<4 || most[c]>24) return 0;

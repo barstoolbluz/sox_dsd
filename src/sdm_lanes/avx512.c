@@ -2,3 +2,4 @@
 #define LANES_AVX512
 #define LANES_NAME(n) lsx_sdm_lanes_avx512_##n
 #include "kernels.inc"
+#include "mono.inc"

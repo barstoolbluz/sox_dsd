@@ -176,6 +176,7 @@ size_t lsx_pcmdsd_low_words(lsx_pcmdsd *,size_t words);
 size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *,const double *,size_t,int last,uint8_t *,size_t *);
 int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *,const lsx_pcmdsd *);
+int lsx_pcmdsd_back_single(const lsx_pcmdsd *);
 int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *);
 int lsx_pcmdsd_back_order_free(lsx_pcmdsd *const *,unsigned channels);
 void lsx_pcmdsd_back_pair(lsx_pcmdsd *,lsx_pcmdsd *,const double *,const double *,size_t,int last,

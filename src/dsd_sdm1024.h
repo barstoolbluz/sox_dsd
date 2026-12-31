@@ -22,6 +22,7 @@ typedef struct {
   lsx_sdm1024_pair pair;
   const char *backend, *pair_backend;
   lsx_sdm_lanes_fn lanes;
+  lsx_sdm_mono_fn alone;
 } lsx_sdm1024;
 /* Frozen tree-sum controller. Unknown forced ISA tier fails closed. */
 int lsx_sdm1024_init(lsx_sdm1024 *);

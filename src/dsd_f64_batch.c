@@ -327,7 +327,9 @@ lsx_dsd_f64_batch *lsx_dsd_f64_batch_create(lsx_pcmdsd *const *channel,unsigned 
   b->team=team;b->job.task=run;b->job.context=b;
   b->batch=batch;b->low_words=low;b->mid_words=mid;b->stride=stride;
   b->paired=channels>1 && lsx_pcmdsd_back_pair_supported(channel[0],channel[1]) &&
-      (lsx_pcmdsd_back_pair_free(channel[0]) || (channels%2==0 && channels/2%threads==0));
+      (lsx_pcmdsd_back_pair_free(channel[0]) || (channels%2==0 && channels/2%threads==0)) &&
+      /* one channel by itself is faster, but costs more processor time */
+      !(threads>=2*channels+2 && lsx_pcmdsd_back_single(channel[0]));
   b->scratch=lsx_dsd_malloc(scratch*sizeof(double));
   b->list=lsx_dsd_malloc(tasks*sizeof(task));
   for (i=0;i<sets;++i) {

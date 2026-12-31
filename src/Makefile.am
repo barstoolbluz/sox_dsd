@@ -347,7 +347,7 @@ $(SDM_LANES_BASE_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM12_FLAGS
 if HAVE_SDM7_X86
 libsdm_lanes_la_CPPFLAGS += -DSDM_LANES_X86
 noinst_LTLIBRARIES += libsdm_lanes_avx2.la libsdm_lanes_avx512.la
-SDM_LANES_FLAGS = $(SDM12_FLAGS) -fno-tree-slp-vectorize -mavx2
+SDM_LANES_FLAGS = $(SDM12_FLAGS) -fno-tree-slp-vectorize -fno-tree-ter -mavx2
 libsdm_lanes_avx2_la_SOURCES = sdm_lanes/avx2.c
 libsdm_lanes_avx2_la_CPPFLAGS = $(AM_CPPFLAGS)
 libsdm_lanes_avx2_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS)
@@ -777,7 +777,7 @@ EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
 
-EXTRA_DIST += dsd_cascade/kernels.inc sdm_lanes/kernels.inc sdm512/lanes.inc rate_lanes/blocks.inc
+EXTRA_DIST += dsd_cascade/kernels.inc sdm_lanes/kernels.inc sdm_lanes/mono.inc sdm512/lanes.inc rate_lanes/blocks.inc
 EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \

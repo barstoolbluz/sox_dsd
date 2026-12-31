@@ -15,8 +15,12 @@
  * channel, give both halves the same values. */
 typedef int (*lsx_sdm_lanes_fn)(double *z, double *peak, const double *x,
     const double *y, size_t n, uint64_t *w);
+/* One channel with a longer look-ahead: z[j] and, in every second word, w.
+ * Faster than its share of a pair, slower than a pair for two channels. */
+typedef int (*lsx_sdm_mono_fn)(double *z, double *peak, const double *x, size_t n, uint64_t *w);
 typedef struct {
   lsx_sdm_lanes_fn dsd64, dsd128, dsd256, dsd1024;
+  lsx_sdm_mono_fn dsd64_mono, dsd128_mono, dsd1024_mono; /* or NULL */
 } lsx_sdm_lanes;
 /* The best table for this processor, or NULL. SOX_DSD_SDM_LANES is a test
  * control: 0 (reference kernels only), avx2 or avx512; output is the same. */
@@ -29,6 +33,9 @@ const lsx_sdm_lanes *lsx_sdm_lanes_select(void);
   int lsx_sdm_lanes_##t##_dsd1024(double *, double *, const double *, const double *, size_t, uint64_t *);
 LSX_SDM_LANES_DECLARE(avx2)
 LSX_SDM_LANES_DECLARE(avx512)
+int lsx_sdm_lanes_avx512_dsd64_mono(double *, double *, const double *, size_t, uint64_t *);
+int lsx_sdm_lanes_avx512_dsd128_mono(double *, double *, const double *, size_t, uint64_t *);
+int lsx_sdm_lanes_avx512_dsd1024_mono(double *, double *, const double *, size_t, uint64_t *);
 
 /* Smallest and largest number of ones in the 28 decisions that end at each
  * of n new decisions. before: the previous decisions, the latest in bit 0

@@ -1463,6 +1463,12 @@ int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
       (l->profile->sdm512_r15 && l->sdm512.lanes && r->sdm512.lanes);
 }
 /* 1 if two channels cost the pair kernel no more than one. */
+/* Whether one stream alone has a kernel that is faster than a pair's. */
+int lsx_pcmdsd_back_single(const lsx_pcmdsd *p)
+{
+  return (p->profile->resonator && p->resonator.mono) || (p->profile->sdm1024 && p->sdm1024.alone);
+}
+
 int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *p) {return !p->profile->sdm512_r15;}
 /* 1 if modulating long stretches of one channel after another cannot change
  * which ordinary failure is reported: overshoot is clipped, there is only

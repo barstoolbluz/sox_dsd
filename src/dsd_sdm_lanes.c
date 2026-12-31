@@ -6,9 +6,11 @@
 
 #ifdef SDM_LANES_X86
 #include <emmintrin.h>
-#define TABLE(t) {lsx_sdm_lanes_##t##_dsd64,lsx_sdm_lanes_##t##_dsd128, \
-  lsx_sdm_lanes_##t##_dsd256,lsx_sdm_lanes_##t##_dsd1024}
-static const lsx_sdm_lanes avx2=TABLE(avx2),avx512=TABLE(avx512);
+#define TABLE(t,...) {lsx_sdm_lanes_##t##_dsd64,lsx_sdm_lanes_##t##_dsd128, \
+  lsx_sdm_lanes_##t##_dsd256,lsx_sdm_lanes_##t##_dsd1024,__VA_ARGS__}
+static const lsx_sdm_lanes avx2=TABLE(avx2,NULL,NULL,NULL),
+  avx512=TABLE(avx512,lsx_sdm_lanes_avx512_dsd64_mono,lsx_sdm_lanes_avx512_dsd128_mono,
+      lsx_sdm_lanes_avx512_dsd1024_mono);
 
 const lsx_sdm_lanes *lsx_sdm_lanes_select(void)
 {

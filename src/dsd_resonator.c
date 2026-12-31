@@ -26,7 +26,10 @@ int lsx_dsd_resonator_init(lsx_dsd_resonator *r, uint32_t native_hz)
   r->native_hz=native_hz;
   {
     const lsx_sdm_lanes *lanes=lsx_sdm_lanes_select();
-    if (lanes) r->lanes=native_hz==DSD64_IQ_RATE?lanes->dsd64:lanes->dsd128;
+    if (lanes) {
+      r->lanes=native_hz==DSD64_IQ_RATE?lanes->dsd64:lanes->dsd128;
+      r->mono=native_hz==DSD64_IQ_RATE?lanes->dsd64_mono:lanes->dsd128_mono;
+    }
   }
   if (native_hz==DSD64_IQ_RATE) return dsd64_iq_init(&r->u.dsd64);
   if (native_hz==DSD128_IQ_RATE) return dsd128_iq_init(&r->u.dsd128);
@@ -68,6 +71,14 @@ int lsx_dsd_resonator_block(lsx_dsd_resonator *l, lsx_dsd_resonator *r,
   uint64_t *na,*nb;
   unsigned j;
   if (!l->lanes || n>LSX_SDM_LANES_BLOCK) return 0;
+  if (!r && l->mono) {
+    if (!(a=ordinary(l,n,&na))) return 0;
+    memcpy(z,a,8*sizeof(*z));
+    if (!l->mono(z,NULL,x,n,w)) return 0;
+    memcpy(a,z,8*sizeof(*z));
+    *na+=n;
+    return 1;
+  }
   if (!r) {r=l;y=x;}
   if (r->native_hz!=l->native_hz || !(a=ordinary(l,n,&na)) || !(b=ordinary(r,n,&nb))) return 0;
   for (j=0;j<8;++j) {z[2*j]=a[j];z[2*j+1]=b[j];}
