@@ -3,7 +3,12 @@
 
 Every encode, decode and transcode must give the bytes of the one-thread run
 for every thread count and CPU mask, and with --reference also the bytes of
-that SoX binary (for example the 2.0.1 release). -V3 states the team size.
+that SoX binary (for example the 2.0.2 release). -V3 states the team size.
+
+The tier cases repeat encodes and decodes with the fast paths limited by
+SOX_DSD_SDM_LANES (modulators) and SOX_DSD_CASCADE (decoder filters), and for
+every SOX_DSD_KERNEL_FIR tier: 0 selects the one-sample reference kernels, so
+these cases compare the fast kernels with them on any host.
 
 A small library replaces omp_get_num_procs() (needs a dynamic OpenMP
 runtime), so that all thread counts really start on any host; the CPU mask
@@ -129,8 +134,9 @@ def main():
         (t / 'procs.c').write_text(SHIM)
         subprocess.run(['cc', '-shared', '-fPIC', '-o', str(t / 'procs.so'), str(t / 'procs.c'), '-ldl'], check=True)
 
-        def run(sox, args, out, threads=None, mask=None, cores=False):
+        def run(sox, args, out, threads=None, mask=None, cores=False, tier={}):
             env = {k: v for k, v in os.environ.items() if not k.startswith(('OMP_', 'SOX_'))}
+            env.update(tier)
             env['LC_ALL'] = 'C'
             cmd = [str(sox)]
             if threads is not None:
@@ -152,7 +158,7 @@ def main():
             return q.returncode, dig, int(m[1]) if m else None, err
 
         def check(name, args, out, tasks, threads, masks=(), cores=False):
-            """tasks: how many tasks can run at once; 0 means serial, None unknown."""
+            """tasks: 0 means serial, None unknown; otherwise all threads are used."""
             nonlocal bad, cases
             if a.only not in name: return
             args = [*args[:-1], out] if args[-1] is None else [out if x is None else x for x in args]
@@ -167,14 +173,14 @@ def main():
             for n in threads:
                 rc, got, used, err = run(a.sox, args, out, n, cores=cores)
                 cases += 1
-                expect = used if tasks is None else min(n, tasks + 1) if tasks else 1
+                expect = used if tasks is None else n if tasks else 1
                 if rc or got != want or used != expect:
                     print(f'FAIL {name} threads={n} rc={rc} identical={got == want} '
                           f'team={used} expected={expect}\n{err if a.tsan else err[-400:]}'); bad += 1
             for mask in masks:
                 rc, got, used, err = run(a.sox, args, out, 16, mask)
                 cases += 1
-                expect = min(16, len(mask), tasks + 1)
+                expect = min(16, len(mask))
                 if rc or got != want or used != expect:
                     print(f'FAIL {name} mask={sorted(mask)} rc={rc} identical={got == want} '
                           f'team={used} expected={expect}\n{err if a.tsan else err[-400:]}'); bad += 1
@@ -210,13 +216,40 @@ def main():
         for r, ch, prof in itertools.product(RATES, (1, 2, 6), ('mastering', 'wideband')):
             if not a.full and (ch == 6 and r > 2 or prof == 'wideband' and r != 1): continue
             check(f'decode {prof} dsd{64*r} {ch}ch', ['--precision', '64', '--decode', prof, dsd[r, ch],
-                  '-r', 48000, *F64, None], t / 'o.wav', ch if ch > 1 else 0, some, masks if ch == 2 else ())
+                  '-r', 48000, *F64, None], t / 'o.wav', ch, some, masks if ch == 2 else ())
         check('decode identity SRC', ['--precision', '64', dsd[1, 2], '-r', 88200, *F64, None], t / 'o.wav', 2, some)
         for r, s in ((1, 4), (4, 1), (1, 16), (8, 2)):
             check(f'transcode dsd{64*r} to dsd{64*s}', ['--precision', '64', dsd[r, 2], '-r', 2822400 * s, None],
                   t / 'o.dsf', 6, some)
         check('transcode auto headroom', ['--precision', '64', '--auto-headroom', dsd[1, 2], '-r', 5644800, None],
               t / 'o.dsf', 6, some)
+        def tiers(name, args, out, base, others):
+            """The same bytes with every setting in others, serial and threaded."""
+            nonlocal bad, cases
+            if a.only not in name: return
+            rc, want, _, err = run(a.sox, args, out, tier=base)
+            if rc:
+                print(f'SKIP {name}: {err.strip()[-200:]}'); return
+            if a.reference:
+                cases += 1
+                rc, got, _, err = run(a.reference, args, out, tier=base)
+                if rc or got != want: print(f'FAIL {name} differs from the reference'); bad += 1
+            for tier, n in itertools.product(others, (None, 16)):
+                rc, got, _, err = run(a.sox, args, out, n, tier={**base, **tier})
+                cases += 1
+                if rc or got != want:
+                    print(f'FAIL {name} {tier} threads={n} rc={rc}\n{err[-400:]}'); bad += 1
+        lanes = [{'SOX_DSD_SDM_LANES': v} for v in ('avx2', 'avx512')]
+        cascade = [{'SOX_DSD_CASCADE': v} for v in ('avx2', 'avx512')]
+        for r, ch in itertools.product(RATES, (1, 2, 6) if a.full else (1, 2)):
+            tiers(f'tiers encode dsd{64*r} {ch}ch', ['--precision', '64', pcm[ch, 44100], '-r', 2822400 * r,
+                  t / 'o.dsf'], t / 'o.dsf', {'SOX_DSD_SDM_LANES': '0'}, lanes)
+        for r, prof, fir in itertools.product(RATES, ('mastering', 'wideband'),
+                                              (None, 'scalar', 'sse2', 'avx1', 'avx2', 'avx512')):
+            if not a.full and prof == 'wideband' and r not in (1, 16): continue
+            base = {'SOX_DSD_CASCADE': '0', **({'SOX_DSD_KERNEL_FIR': fir} if fir else {})}
+            tiers(f'tiers decode {prof} dsd{64*r} fir={fir}', ['--precision', '64', '--decode', prof, dsd[r, 2],
+                  '-r', 48000, *F64, t / 'o.wav'], t / 'o.wav', base, cascade)
         # The standard route: OpenMP workers in the effects chain.
         # Long enough for every worker to end its start edge.
         wav24(t / 'long.wav', 6, 4410, 44100, 5)
