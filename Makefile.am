@@ -274,6 +274,12 @@ check-dsd-transcode-pairing: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_transcode_pairing.py" \
 	  --sox "$(abs_builddir)/src/sox"
 
+# OI-W10-16: a memory refusal at any claim leaves an existing output alone.
+.PHONY: check-dsd-late-refusal
+check-dsd-late-refusal: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_late_refusal.py" \
+	  --source "$(abs_srcdir)" --build "$(abs_builddir)"
+
 # OI-W2-02 phase 2: reference lane admission per effect class and output
 # independence from --buffer, no external fixtures.
 .PHONY: check-dsd-f64-threads
@@ -862,6 +868,7 @@ EXTRA_DIST += src/sdm_p17_candidates.h tests/dsd/test_p17.c \
 
 # P18 closed capability release machinery and synthetic reference fixtures.
 EXTRA_DIST += tests/dsd/test_f64_threads.py
+EXTRA_DIST += tests/dsd/test_late_refusal.py
 EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \
   docs/dsd/handoffs/P18.md docs/dsd/handoffs/P18_CHECKPOINT.md \
   docs/dsd/P18_COMPATIBILITY_LEDGER.md docs/dsd/P18_RELEASE_NOTES.md \
