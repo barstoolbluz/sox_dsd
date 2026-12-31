@@ -922,6 +922,142 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
   memset(target,0,sizeof(*target));
 }
 
+/* Replacement of an existing regular output of a ledger-controlled job.
+ * The writer gets a new file in the directory of the resolved target, and
+ * only a completed job renames it over the target. Every refusal or failure
+ * after the open therefore leaves the previous file as it was. The new file
+ * has no name until then where the filesystem supports that (O_TMPFILE), so
+ * even a killed job leaves nothing behind. Where the target's owner, mode or
+ * extended attributes cannot be reproduced, its directory is not writable,
+ * or the filesystem has less free space than the existing file occupies,
+ * the caller overwrites in place, as before 2.0.2. */
+#if defined(__linux__)
+#include <sys/xattr.h>
+#ifndef AT_SYMLINK_FOLLOW
+#define AT_SYMLINK_FOLLOW 0x400
+#endif
+static struct {char *target,*name;int fd,active;} dsd_stage={NULL,NULL,-1,0};
+
+static int stage_attributes(int from,int to,const struct stat *want)
+{
+  struct stat have;
+  char *names=NULL,*value=NULL,*n;
+  ssize_t list,size;
+  int ok=0;
+  if (fstat(to,&have)) return 0;
+  if ((have.st_uid!=want->st_uid || have.st_gid!=want->st_gid) &&
+      fchown(to,want->st_uid,want->st_gid)) return 0;
+  list=flistxattr(from,NULL,0);
+  if (list>0) {
+    names=malloc((size_t)list);
+    if (!names || (list=flistxattr(from,names,(size_t)list))<0) goto done;
+    for (n=names;n<names+list;n+=strlen(n)+1) {
+      char *fresh;
+      size=fgetxattr(from,n,NULL,0);
+      if (size<0) goto done;
+      fresh=realloc(value,(size_t)size+1);
+      if (!fresh) goto done;
+      value=fresh;
+      size=fgetxattr(from,n,value,(size_t)size);
+      /* Security labels follow the directory policy when not settable. */
+      if (size<0 || (fsetxattr(to,n,value,(size_t)size,0) &&
+          strncmp(n,"security.",9))) goto done;
+    }
+  } else if (list<0 && errno!=ENOTSUP) goto done;
+  ok=!fchmod(to,want->st_mode&07777);
+done:
+  free(names);free(value);
+  return ok;
+}
+
+int lsx_dsd_stage_output(const char *path)
+{
+  struct stat st;
+  struct statvfs fs;
+  char *target=NULL,*name=NULL,*slash,link[64];
+  size_t dir;
+  int from=-1,fd=-1,keep=-1;
+  if (!lsx_dsd_memory_active() || dsd_stage.active || !path || !*path ||
+      !(target=realpath(path,NULL))) return -1;
+  /* The access that opening the file itself for writing needs. */
+  from=open(target,O_RDWR|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+  if (from<0 || fstat(from,&st) || !S_ISREG(st.st_mode) || fstatvfs(from,&fs) ||
+      (uint64_t)fs.f_bavail*(fs.f_frsize?fs.f_frsize:fs.f_bsize)<
+          (uint64_t)st.st_blocks*512+UINT64_C(1048576)) goto done;
+  slash=strrchr(target,'/');
+  dir=(size_t)(slash-target)+1;
+  name=malloc(strlen(target)+16);
+  if (!name) goto done;
+  memcpy(name,target,dir);name[dir]='\0';
+#ifdef O_TMPFILE
+  fd=open(name,O_TMPFILE|O_RDWR|O_CLOEXEC,0600);
+  if (fd>=0) {
+    snprintf(link,sizeof(link),"/proc/self/fd/%d",fd);
+    if (access(link,F_OK)) {close(fd);fd=-1;}
+    else {free(name);name=NULL;}
+  }
+#endif
+  if (fd<0) {
+    sprintf(name+dir,".sox-XXXXXX");
+    fd=mkstemp(name);
+    if (fd<0) goto done;
+  }
+  keep=stage_attributes(from,fd,&st)?fcntl(fd,F_DUPFD_CLOEXEC,3):-1;
+  if (keep<0) {
+    if (name) unlink(name);
+    close(fd);fd=-1;
+    goto done;
+  }
+  dsd_stage.target=target;dsd_stage.name=name;dsd_stage.fd=keep;dsd_stage.active=1;
+  target=name=NULL;
+  lsx_debug("output is staged beside the existing file");
+done:
+  if (from>=0) close(from);
+  free(target);free(name);
+  return fd;
+}
+
+int lsx_dsd_stage_active(void) {return dsd_stage.active;}
+
+/* After the writer closed its stream. */
+int lsx_dsd_stage_finish(int success)
+{
+  int rc=0,saved=0;
+  if (!dsd_stage.active) return 0;
+  if (success) {
+    if (!dsd_stage.name) {
+      const char *slash=strrchr(dsd_stage.target,'/');
+      const size_t dir=(size_t)(slash-dsd_stage.target)+1;
+      char from[64];
+      unsigned i;
+      rc=-1;
+      dsd_stage.name=malloc(dir+48);
+      snprintf(from,sizeof(from),"/proc/self/fd/%d",dsd_stage.fd);
+      for (i=0;dsd_stage.name && rc && i<1000;++i) {
+        memcpy(dsd_stage.name,dsd_stage.target,dir);
+        sprintf(dsd_stage.name+dir,".sox-%ld-%u",(long)getpid(),i);
+        rc=linkat(AT_FDCWD,from,AT_FDCWD,dsd_stage.name,AT_SYMLINK_FOLLOW);
+        if (rc && errno!=EEXIST) break;
+      }
+      if (rc) {saved=errno;free(dsd_stage.name);dsd_stage.name=NULL;}
+    }
+    if (!rc && rename(dsd_stage.name,dsd_stage.target)) {rc=-1;saved=errno;}
+    if (rc) lsx_fail("cannot replace `%s': %s; the existing file is unchanged",
+        dsd_stage.target,strerror(saved));
+  }
+  if ((!success || rc) && dsd_stage.name && unlink(dsd_stage.name) && errno!=ENOENT)
+    lsx_warn("cannot remove temporary output `%s': %s",dsd_stage.name,strerror(errno));
+  close(dsd_stage.fd);
+  free(dsd_stage.target);free(dsd_stage.name);
+  dsd_stage.target=dsd_stage.name=NULL;dsd_stage.fd=-1;dsd_stage.active=0;
+  return rc;
+}
+#else
+int lsx_dsd_stage_output(const char *path) {(void)path;return -1;}
+int lsx_dsd_stage_active(void) {return 0;}
+int lsx_dsd_stage_finish(int success) {(void)success;return 0;}
+#endif
+
 int lsx_dsd_output_reserve(sox_format_t *ft, uint64_t bytes,uint64_t *charged)
 {
 #if defined(__linux__)

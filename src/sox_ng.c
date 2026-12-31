@@ -426,7 +426,8 @@ static int close_output_checked(void)
 {
   sox_format_t *ft = ofile->ft;
   struct stat st;
-  char *regular_path = !dsd_cleanup_target.active && ft->io_type == lsx_io_file &&
+  char *regular_path = !dsd_cleanup_target.active && !lsx_dsd_stage_active() &&
+      ft->io_type == lsx_io_file &&
       !lsx_stat(ft->filename, &st) && IS_REGULAR_FILE(st) ?
       lsx_strdup(ft->filename) : NULL;
   dsd_output_clip_total=ft->clips;
@@ -437,6 +438,7 @@ static int close_output_checked(void)
     if (regular_path) lsx_unlink(regular_path);
   }
   free(regular_path);
+  if (lsx_dsd_stage_finish(result==SOX_SUCCESS)) result=SOX_EOF;
   lsx_dsd_output_target_release(&dsd_cleanup_target,result!=SOX_SUCCESS);
   lsx_dsd_job_memory_end();
   return result;
@@ -516,7 +518,8 @@ static void cleanup(void)
 
   if (file_count) {
     if (ofile->ft) {
-      if (!success && !dsd_cleanup_target.active && ofile->ft->io_type == lsx_io_file) {   /* If we failed part way through */
+      if (!success && !dsd_cleanup_target.active && !lsx_dsd_stage_active() &&
+          ofile->ft->io_type == lsx_io_file) {   /* If we failed part way through */
         struct stat st;                  /* writing a normal file, remove it. */
         if (!lsx_stat(ofile->ft->filename, &st) && IS_REGULAR_FILE(st)) {
           /* Don't assume we can unlink a file before closing it
@@ -533,6 +536,7 @@ static void cleanup(void)
     }
 already_closed:
     lsx_dsd_output_target_release(&dsd_cleanup_target,!success);
+    lsx_dsd_stage_finish(success);
     free(ofile->filename);
     free(ofile);
   }
@@ -2950,8 +2954,10 @@ static void prepare_output_file(void)
   else
     expand_fn = lsx_strdup(ofile->filename);
   pending_output.layout=dsd_plan_output(expand_fn,ofile->filetype);
-  if (legacy_dsd_disk_admission(expand_fn,pending_output.layout)) {
-    lsx_fail("legacy PCM-to-DSD: disk admission before output open: %s",strerror(errno));
+  if (lsx_dsd_memory_refused() || /* not the same as no layout */
+      legacy_dsd_disk_admission(expand_fn,pending_output.layout)) {
+    if (!lsx_dsd_memory_refused())
+      lsx_fail("legacy PCM-to-DSD: disk admission before output open: %s",strerror(errno));
     sox_dsd_layout_free(pending_output.layout);
     pending_output.layout=NULL;
     sox_delete_comments(&oob.comments);
@@ -4747,6 +4753,7 @@ static int dsd_run_native_pcm(void)
    * coordinator. Changing role_map after init bypasses its permuted flag,
    * leaving the samples in their original order under --dsd-layout. */
   layout=dsd_plan_output(ofile->filename,ofile->filetype);
+  if (lsx_dsd_memory_refused()) goto done; /* not the same as no layout */
   if (dsd_output_permutation_count) {
     if (dsd_output_permutation_count!=channels) {
       lsx_fail("native PCM64: output role map length mismatch"); goto done;

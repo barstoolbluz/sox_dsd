@@ -1504,9 +1504,11 @@ static sox_format_t * open_write(
   sox_format_t * ft;
   sox_format_handler_t const * handler;
   lsx_dsd_output_target target={0};
+  sox_dsd_layout_t *own_layout=NULL;
 #if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
   struct stat created_identity;
   sox_bool created_empty_candidate=sox_false;
+  int staged;
 #endif
 
   if (!format_claim(sizeof(*ft))) return NULL;
@@ -1584,6 +1586,8 @@ static sox_format_t * open_write(
 
   if (!format_claim_metadata(path,filetype,ft->handler.priv_size) ||
       !lsx_dsd_codec_admit(&ft->handler,signal,0)) goto error;
+  /* Copied before the open: a refusal must not leave a new, empty file. */
+  if (layout && !(own_layout=sox_dsd_layout_copy(layout))) goto error;
   if (!(ft->handler.flags & SOX_FILE_NOSTDIO)) {
     if (!format_claim_stream(sox_globals.bufsiz)) goto error;
     if (!strcmp(path, "-")) { /* Use stdout if the filename is "-" */
@@ -1616,6 +1620,11 @@ static sox_format_t * open_write(
           ft->fp=fdopen(fd,"w+b");
           if (!ft->fp) close(fd);
         }
+      } else if (!buffer && !buffer_ptr && lsx_dsd_memory_active() &&
+          !stat(path,&st) && S_ISREG(st.st_mode) &&
+          (staged=lsx_dsd_stage_output(path))>=0) {
+        ft->fp=fdopen(staged,"w+b");
+        if (!ft->fp) close(staged);
       } else
 #endif
       ft->fp =
@@ -1686,7 +1695,8 @@ static sox_format_t * open_write(
   ft->priv = lsx_calloc(1, ft->handler.priv_size);
   if (layout) {
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
-    if (!state || !(state->layout=sox_dsd_layout_copy(layout))) goto error;
+    if (!state) goto error;
+    state->layout=own_layout;own_layout=NULL;
   }
   /* Read and write starters can change their formats. Codec startup
    * cleanup owns only a path actually created exclusively by this call.
@@ -1732,6 +1742,7 @@ error:
     lsx_dsd_layout_state_t *state = lsx_dsd_layout_state(ft);
     if (state) sox_dsd_layout_free(state->layout);
   }
+  sox_dsd_layout_free(own_layout);
   free(ft->priv);
   free(ft->filename);
   free(ft->filetype);
@@ -1742,8 +1753,8 @@ error:
 
 /* The strict native WAV path is distinct from legacy open_write(): the
  * selected WAV handler receives the exact same FILE* whose descriptor was
- * validated, and an existing regular destination is truncated only at the
- * explicit, post-validation commit point. POSIX-only on purpose. */
+ * validated, and an existing regular destination is staged or truncated
+ * only at the explicit, post-validation commit point. POSIX-only on purpose. */
 #if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
 static sox_bool same_object(const struct stat *a, const struct stat *b)
 {
@@ -1819,6 +1830,23 @@ static sox_bool aliases_report(const struct stat *output,
     return fileno(stdout) >= 0 && !fstat(fileno(stdout),&report) &&
         same_object(output,&report);
   return !stat(report_path,&report) && same_object(output,&report);
+}
+
+/* The commit of a validated, still unwritten stream on an existing file:
+ * give the stream the staged replacement instead of truncating the file. */
+static int native_stage(const char *path,FILE *stream)
+{
+#if defined(__linux__)
+  int fd=lsx_dsd_stage_output(path),ok;
+  if (fd<0) return 0;
+  ok=dup3(fd,fileno(stream),O_CLOEXEC)>=0;
+  close(fd);
+  if (!ok) lsx_dsd_stage_finish(0);
+  return ok;
+#else
+  (void)path;(void)stream;
+  return 0;
+#endif
 }
 
 sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
@@ -2112,7 +2140,7 @@ sox_format_t *lsx_pcm_f64_wav_open_write(const char *path,
   /* COMMIT boundary: no pre-commit failure above can destroy existing bytes.
    * Shell > redirection may already have truncated stdout's target. */
   if (!stdout_path && existed) {
-    if (ftruncate(fileno(stream),0)) {
+    if (!native_stage(path,stream) && ftruncate(fileno(stream),0)) {
       lsx_fail("native WAV: checked truncate failed: %s",strerror(errno));
       goto failure;
     }
@@ -2365,9 +2393,10 @@ sox_format_t *lsx_pcm_f64_dsd_open_write(const char *path,
     }
   }
   /* DESTRUCTIVE COMMIT: all metadata, alias, descriptor and seek checks
-   * above have succeeded. Existing regular files are truncated via exactly
-   * the descriptor that the DSF/DFF writer will use. */
-  if (!stdout_path && existed && ftruncate(fileno(stream),0)) {
+   * above have succeeded. Existing regular files are staged, or truncated
+   * via exactly the descriptor that the DSF/DFF writer will use. */
+  if (!stdout_path && existed && !native_stage(path,stream) &&
+      ftruncate(fileno(stream),0)) {
     lsx_fail("native DSD: checked truncate failed: %s",strerror(errno));
     goto fail;
   }
