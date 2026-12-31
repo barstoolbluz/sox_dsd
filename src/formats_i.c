@@ -545,8 +545,9 @@ static uint8_t const cswap[256] = {
     sox_uint8_t *rawbuf = (sox_uint8_t*)buf; \
     bytesread = lsx_readbuf(ft, rawbuf, len * size); \
     nread = bytesread / size; \
-    for (n = 0; n < nread; n++) \
-      twiddle(buf[n], type); \
+    if (ft->encoding.reverse_bits || ft->encoding.reverse_nibbles || ft->encoding.reverse_bytes) \
+      for (n = 0; n < nread; n++) \
+        twiddle(buf[n], type); \
     if (bytesread > nread * size) \
       lsx_unreadbuf(ft, rawbuf + nread * size, bytesread - nread * size); \
     return nread; \

@@ -94,6 +94,7 @@ pcm_f64_status pcm_f64_check_ieee_storage(void);
  * source/destination overlap is not. */
 pcm_f64_status pcm_f64_classify(const double *value,
     pcm_f64_word_class *kind);
+bool pcm_f64_all_finite(const double *src, size_t count);
 pcm_f64_status pcm_f64_copy_finite(double *dst, const double *src,
     size_t scalar_count, size_t *bad_index);
 

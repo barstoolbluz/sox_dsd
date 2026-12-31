@@ -33,6 +33,8 @@
 #define DSD_QUEUE 64
 #define MID_BLOCK 128 /* intermediate frames per SRC call in the stream */
 #define MID_WIDE 2048 /* and per call of the reconstruction, if memory allows */
+#define MID_STRAIGHT 1024 /* and per SRC call without the queue */
+#define OUT_STRAIGHT 512
 struct sox_dsd_decoder {
   sox_dsd_decode_options_t cfg;
   lsx_dsd_reconstruction *front;
@@ -402,6 +404,39 @@ static sox_dsd_status_t push_block(sox_dsd_decoder_t *ctx)
   return SOX_DSD_OK;
 }
 
+/* The same for a single channel whose queue is empty, straight to the
+ * caller's output; room is not 0. */
+static sox_dsd_status_t push_straight(sox_dsd_decoder_t *ctx, double *output, double *output_ref,
+    size_t room, size_t *made)
+{
+  size_t n = min(ctx->mid_n - ctx->mid_pos, MID_STRAIGHT), i, k = 0;
+  const double *x = ctx->intermediate + ctx->mid_pos;
+  const uint64_t left = ctx->target - ctx->delivered;
+  size_t produced = min(room, OUT_STRAIGHT);
+  sox_dsd_status_t st;
+  if (produced > left) produced = (size_t)left;
+  if (ctx->paired) {
+    lsx_rate_pair w[MID_STRAIGHT], y[OUT_STRAIGHT];
+    for (i = 0; i < n; ++i) w[i].reference = w[i].continued = x[i];
+    st = lsx_rate_f64_process_pair(ctx->src[0], w, &n, y, &produced);
+    for (; k < produced && ctx->trim[0]; ++k) --ctx->trim[0];
+    for (i = k; i < produced; ++i)
+      output[i - k] = ctx->gain * (ctx->output_reference ? y[i].reference : y[i].continued);
+    if (output_ref) for (i = k; i < produced; ++i) output_ref[i - k] = ctx->gain * y[i].reference;
+  } else {
+    st = lsx_rate_f64_process(ctx->src[0], x, &n, output, &produced);
+    if (ctx->trim[0]) return ctx->error = SOX_DSD_NUMERIC_ERROR; /* paired only */
+    for (i = 0; i < produced; ++i) output[i] = ctx->gain * output[i];
+  }
+  if ((st != SOX_DSD_NEED_INPUT && st != SOX_DSD_NEED_OUTPUT) || (!n && !produced))
+    return ctx->error = SOX_DSD_NUMERIC_ERROR;
+  *made = produced - k;
+  ctx->delivered += produced - k;
+  ctx->mid_pos += n;
+  if (ctx->mid_pos == ctx->mid_n) ctx->mid_pos = ctx->mid_n = 0;
+  return SOX_DSD_OK;
+}
+
 /* A new intermediate frame from the reconstruction: one of the P leading
  * frames, a real frame, or, once finishing, one of the P trailing frames.
  * All go to every channel; only real frames are counted. */
@@ -483,7 +518,12 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       continue;
     }
     if (ctx->mid_n) {
-      if (push_block(ctx) != SOX_DSD_OK) return ctx->error;
+      if (ctx->cfg.channels == 1 && !queued && ctx->delivered < ctx->target) {
+        size_t got;
+        if (push_straight(ctx, output + made, output_ref ? output_ref + made : NULL,
+              cap - made, &got) != SOX_DSD_OK) return ctx->error;
+        made += got;
+      } else if (push_block(ctx) != SOX_DSD_OK) return ctx->error;
       continue;
     }
     if (used == avail) break;
@@ -511,6 +551,7 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
         const size_t bytes = (size_t)ctx->cfg.channels * MID_WIDE * sizeof(double);
         double *wide = lsx_dsd_memory_fits(bytes) ? lsx_dsd_malloc(bytes) : NULL;
         ctx->mid_cap = wide ? MID_WIDE : MID_BLOCK;
+        if (ctx->cfg.channels == 1) lsx_rate_f64_batch(ctx->src[0], MID_STRAIGHT);
         if (wide) {
           lsx_dsd_free(ctx->intermediate);
           ctx->intermediate = wide;

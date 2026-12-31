@@ -2919,7 +2919,15 @@ pcm_f64_progress lsx_wav_native_write(sox_format_t *ft, pcm_f64_input in)
   for (offset=0;offset<in.frames;offset+=take) {
     uint64_t saturated_in_chunk=0;
     take=min(in.frames-offset,w->native_scratch_capacity/align);
-    for (i=0;i<take*f.stream.channels;++i) {
+    i=0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (f.encoding==SOX_ENCODING_FLOAT && bytes==8 && !f.big_endian &&
+        pcm_f64_all_finite(in.data+offset*f.stream.channels,take*f.stream.channels)) {
+      memcpy(w->native_scratch,in.data+offset*f.stream.channels,take*align);
+      i=take*f.stream.channels;
+    }
+#endif
+    for (;i<take*f.stream.channels;++i) {
       const double *value = &in.data[(offset*f.stream.channels)+i];
       uint64_t word;
       pcm_f64_word_class kind;

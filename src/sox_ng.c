@@ -30,6 +30,7 @@
 #include "dsd_f64_decode.h"
 #include "dsd_team.h"
 #include "dsd_packed.h"
+#include "dsd_fir_batch.h"
 #include "pcmdsd.h"
 #include "dsd_sdm7.h"
 #include "sdm.h"
@@ -4909,8 +4910,16 @@ static int dsd_run_native_pcm(void)
          * collection: native binary64 preserves finite over-unity words but
          * the user must still see their out-of-range reconstruction. */
         {
-          size_t word;
-          for (word=0;word<made*channels;word++) {
+          size_t word=0;
+          /* Without an excursion only the peak is of interest. Rounding is
+           * monotonic: the largest product is that of the largest word. */
+          double most=lsx_dsd_abs_max(input,made*channels,0.);
+          if (factors[0]!=1.) most*=fabs(factors[0]);
+          if (most<1.) {
+            if (most>decoder_peak) decoder_peak=most;
+            word=made*channels;
+          }
+          for (;word<made*channels;word++) {
             /* The ordinary DSD input adapter checks the reconstructed
              * sample AFTER the per-input -v/replay gain, before effects.
              * The native coordinator applies that gain in its first stage;

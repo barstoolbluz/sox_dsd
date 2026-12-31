@@ -224,6 +224,25 @@ static pcm_f64_status require_finite(const double *v)
   return kind == PCM_F64_WORD_FINITE ? PCM_F64_OK : PCM_F64_NUMERIC;
 }
 
+/* Whether every word is finite, by its exponent. False can also mean that
+ * the host's storage format is not known: ask pcm_f64_classify then. */
+bool pcm_f64_all_finite(const double *src, size_t count)
+{
+  size_t i, k;
+  if (pcm_f64_check_ieee_storage() != PCM_F64_OK) return false;
+  for (i = 0; i < count; i += k) {
+    uint64_t bits[8] = {0}, bad = 0;
+    unsigned j;
+    k = count - i < 8 ? count - i : 8;
+    memcpy(bits, src + i, k * sizeof(*bits));
+    /* a carry into the sign's place from an exponent of all ones */
+    for (j = 0; j < 8; ++j)
+      bad |= (bits[j] & UINT64_C(0x7fffffffffffffff)) + UINT64_C(0x0010000000000000);
+    if (bad >> 63) return false;
+  }
+  return true;
+}
+
 pcm_f64_status pcm_f64_copy_finite(double *dst, const double *src,
     size_t count, size_t *bad_index)
 {
@@ -232,7 +251,7 @@ pcm_f64_status pcm_f64_copy_finite(double *dst, const double *src,
   if (bad_index) *bad_index = SIZE_MAX;
   if (count && (!src || !dst)) return PCM_F64_ARGUMENT;
   if (count > SIZE_MAX / sizeof(double)) return PCM_F64_LIMIT;
-  for (i = 0; i < count; ++i) {
+  if (!pcm_f64_all_finite(src, count)) for (i = 0; i < count; ++i) {
     s = require_finite(src + i);
     if (s != PCM_F64_OK) {
       if (bad_index) *bad_index = i;

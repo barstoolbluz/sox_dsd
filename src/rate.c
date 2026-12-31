@@ -2024,6 +2024,7 @@ struct lsx_rate_f64 {
   uint64_t padding_charge; /* one live zero batch, not the virtual sequence */
   unsigned identity, finishing, done, paced; /* immutable encoder opt-in */
   unsigned legacy_padding; /* only the historical paced encoder */
+  size_t batch; /* input words per run of the stages */
   sox_dsd_status_t error;
 };
 
@@ -2188,7 +2189,7 @@ static sox_dsd_status_t rate_f64_create(
     }
     ctx->padding_charge=bytes;
   }
-  ctx->padding_limit=65536;
+  ctx->padding_limit=65536;ctx->batch=128;
   ctx->input_hz = cfg->input_hz;
   ctx->output_hz = cfg->output_hz;
   ctx->identity = cfg->input_hz == cfg->output_hz;
@@ -2427,6 +2428,16 @@ static int rate_f64_input(lsx_rate_f64_t *ctx,const void *in,size_t n)
   return 1;
 }
 
+/* Let a paired decoder context run its stages on more words at a time. The
+ * stages' results do not depend on it. Only if the memory budget has room. */
+void lsx_rate_f64_batch(lsx_rate_f64_t *ctx,size_t batch)
+{
+  if (!ctx || ctx->paced || ctx->identity || !ctx->shared.paired || batch<=ctx->batch) return;
+  /* every stage: its input twice, its output twice, and FIFO growth */
+  if (!lsx_dsd_memory_fits((uint64_t)batch*sizeof(lsx_rate_pair)*16*(unsigned)ctx->rate.num_stages)) return;
+  if (rate_prepare_pair_scratch(&ctx->rate,batch)) ctx->batch=batch;
+}
+
 static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, void *output,
     size_t limit, uint64_t allowed)
 {
@@ -2501,7 +2512,7 @@ static sox_dsd_status_t rate_f64_process(lsx_rate_f64_t *ctx,
      * of caller chunk size.  Only committed input contributes to the
      * conservative pre-EOF output-count holdback. */
     {
-      size_t take = min(avail - used, (size_t)128);
+      size_t take = min(avail - used, ctx->batch);
       if (ctx->rate.samples_in > INT64_MAX - (int64_t)take)
         return ctx->error = SOX_DSD_NUMERIC_ERROR;
       if (!rate_f64_input(ctx,(const char *)input+used*width,take)) return ctx->error;
