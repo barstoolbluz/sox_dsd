@@ -685,6 +685,9 @@ EXTRA_DIST += src/rate_internal.h src/dsd_public.c src/dsdpcm.c \
   docs/dsd/handoffs/P07.md \
   docs/dsd/handoffs/P06_READ_HOTFIX.md
 
+# OI-TST-13: long 705to48_high case; UNRUN until its control exists.
+EXTRA_DIST += tests/dsd/p07_long_control.py tests/dsd/results/P07/numeric/public-rate-long.json
+
 # P08 automatic graph and pre-combiner domain boundaries.
 EXTRA_DIST += tests/dsd/test_p08.py tests/dsd/bench_p08_adapter.py docs/dsd/handoffs/P08.md
 

@@ -19,6 +19,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import p07_long_control as long_case
+
 ROOT = Path(__file__).resolve().parents[2]
 
 FIR = re.compile(r'rate: fir_len=(\d+) (?:dft_length=\d+ Fp=\S+ Fs=\S+ Fn=\S+ att=\S+ (\d+)/(\d+)|phases=\d+ coef_interp=\d+ size=\S+)')
@@ -73,10 +75,44 @@ def edge_zone(log, in_hz, out_hz, options):
     return math.ceil(support*ratio)
 
 
+def long_public_rate(args,td):
+    """OI-TST-13. UNRUN until the owner supplies the control."""
+    case=json.loads(long_case.MANIFEST.read_text())['case']
+    raw=args.long_control/f"{case['name']}.s32le.raw"
+    record=args.long_control/f"{case['name']}.json"
+    if not raw.is_file() or not record.is_file():
+        print(f"UNRUN {case['name']}: owner control missing: {raw}")
+        return False
+    record=json.loads(record.read_text())
+    control=raw.read_bytes()
+    if (record['name']!=case['name'] or record['input_pcm_sha256']!=case['input_pcm_sha256'] or
+            not record['reproduces_nine_controls'] or len(control)!=case['pcm_bytes'] or
+            hashlib.sha256(control).hexdigest()!=record['control_sha256']):
+        raise AssertionError(f"invalid control: {case['name']}")
+    source,output=td/'long.wav',td/'long.raw'
+    long_case.write_input(source,case)
+    cmd=long_case.command(args.sox.resolve(),source,output,case)
+    cp=subprocess.run([cmd[0],'-V4',*cmd[1:]],capture_output=True,text=True,timeout=45,
+                      env={**os.environ,'OMP_NUM_THREADS':'1'})
+    if cp.returncode:
+        raise AssertionError(f"public rate failed: {case['name']}: {cp.stderr[-250:]}")
+    candidate=output.read_bytes()
+    frames=len(control)//4
+    edge=edge_zone(cp.stderr,case['input_hz'],case['output_hz'],case['public_rate_options'])
+    interior=frames-2*edge
+    if len(candidate)!=len(control) or interior<4000:
+        raise AssertionError(f"invalid extent: {case['name']} frames={len(candidate)//4} edge={edge}")
+    if control[4*edge:4*(frames-edge)]!=candidate[4*edge:4*(frames-edge)]:
+        raise AssertionError(f"public rate changed outside edge: {case['name']} compared={interior}")
+    print(f"PASS {case['name']}: compared={interior} frames, edge={edge}, total={frames}")
+    return True
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--sox',type=Path,required=True)
     p.add_argument('--goldens',type=Path,default=ROOT/'tests/dsd/results/P07/numeric/public-rate-goldens.json')
+    p.add_argument('--long-control',type=Path,default=long_case.CONTROL)
     args=p.parse_args()
     if not args.goldens.is_file():
         print(f"UNRUN required P07 public rate: frozen P06-plus-hotfix manifest missing: {args.goldens}")
@@ -116,6 +152,8 @@ def main():
                 raise AssertionError(f"public rate changed outside edge: {case['name']} compared={interior}")
             print(f"PASS {case['name']}: compared={interior} frames, edge={edge}, total={frames}")
             compared+=1
-    print(f'P07 public rate: {compared} PASS, {uncovered} UNRUN (no interior)')
+        if long_public_rate(args,Path(td)): compared+=1
+        else: uncovered+=1
+    print(f'P07 public rate: {compared} PASS, {uncovered} UNRUN')
     return 0
 if __name__=='__main__':raise SystemExit(main())

@@ -1,0 +1,20 @@
+{
+  "schema": "sox.dsd.p07.public-rate-long.v1",
+  "case": {
+    "name": "705to48_high_long",
+    "generator": "p07_long_control.py",
+    "seed": 705600048,
+    "input_frames": 88200,
+    "input_hz": 705600,
+    "input_pcm_sha256": "e443e3b7e40722706d7d39a7cefe4175df5ea570f7772531c76ad59111faa355",
+    "output_hz": 48000,
+    "public_rate_options": [
+      "-v",
+      "-B",
+      "95",
+      "-R",
+      "180"
+    ],
+    "pcm_bytes": 24000
+  }
+}
