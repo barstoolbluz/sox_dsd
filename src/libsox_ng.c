@@ -204,7 +204,7 @@ void name(char const * fmt, ...) { \
   va_list ap; \
   va_start(ap, fmt); \
   if (sox_globals.output_message_handler) \
-    (*sox_globals.output_message_handler)(level,sox_globals.subsystem,fmt,ap); \
+    (*sox_globals.output_message_handler)(level,LSX_SUBSYSTEM_GET(),fmt,ap); \
   va_end(ap); \
 }
 

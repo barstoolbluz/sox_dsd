@@ -2398,29 +2398,39 @@ lsx_debug_impl(
     ...)
     LSX_PRINTF12;
 
+/** Private: name the source of the next message. Threads may do this at the
+same time; a message can then carry the name of another thread's source. */
+#ifdef __GNUC__
+#define LSX_SUBSYSTEM(name) __atomic_store_n(&sox_get_globals()->subsystem,(name),__ATOMIC_RELAXED)
+#define LSX_SUBSYSTEM_GET() __atomic_load_n(&sox_get_globals()->subsystem,__ATOMIC_RELAXED)
+#else
+#define LSX_SUBSYSTEM_GET() (sox_get_globals()->subsystem)
+#define LSX_SUBSYSTEM(name) (void)(sox_get_globals()->subsystem=(name))
+#endif
+
 /**
 Plugins API:
 Report a fatal error in libSoX; printf-style arguments must follow.
 */
-#define lsx_fail       sox_get_globals()->subsystem=__FILE__,lsx_fail_impl
+#define lsx_fail       LSX_SUBSYSTEM(__FILE__),lsx_fail_impl
 
 /**
 Plugins API:
 Report a warning in libSoX; printf-style arguments must follow.
 */
-#define lsx_warn       sox_get_globals()->subsystem=__FILE__,lsx_warn_impl
+#define lsx_warn       LSX_SUBSYSTEM(__FILE__),lsx_warn_impl
 
 /**
 Plugins API:
 Report an informational message in libSoX; printf-style arguments must follow.
 */
-#define lsx_report     sox_get_globals()->subsystem=__FILE__,lsx_report_impl
+#define lsx_report     LSX_SUBSYSTEM(__FILE__),lsx_report_impl
 
 /**
 Plugins API:
 Report a debug message in libSoX; printf-style arguments must follow.
 */
-#define lsx_debug      sox_get_globals()->subsystem=__FILE__,lsx_debug_impl
+#define lsx_debug      LSX_SUBSYSTEM(__FILE__),lsx_debug_impl
 
 /**
 Plugins API:

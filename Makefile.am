@@ -876,7 +876,7 @@ EXTRA_DIST += src/sdm_p17_candidates.h tests/dsd/test_p17.c \
   docs/dsd/handoffs/P17.md
 
 # P18 closed capability release machinery and synthetic reference fixtures.
-EXTRA_DIST += tests/dsd/test_f64_threads.py
+EXTRA_DIST += tests/dsd/test_f64_threads.py tests/dsd/check_worker_topology.py
 EXTRA_DIST += tests/dsd/test_late_refusal.py
 EXTRA_DIST += tests/dsd/test_fir_batch.c
 EXTRA_DIST += tests/dsd/test_p18.c tests/dsd/test_p18.py \

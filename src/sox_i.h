@@ -34,10 +34,10 @@
 #undef lsx_fail
 #undef lsx_report
 #undef lsx_warn
-#define lsx_debug sox_globals.subsystem=effp->handler.name,lsx_debug_impl
-#define lsx_fail sox_globals.subsystem=effp->handler.name,lsx_fail_impl
-#define lsx_report sox_globals.subsystem=effp->handler.name,lsx_report_impl
-#define lsx_warn sox_globals.subsystem=effp->handler.name,lsx_warn_impl
+#define lsx_debug LSX_SUBSYSTEM(effp->handler.name),lsx_debug_impl
+#define lsx_fail LSX_SUBSYSTEM(effp->handler.name),lsx_fail_impl
+#define lsx_report LSX_SUBSYSTEM(effp->handler.name),lsx_report_impl
+#define lsx_warn LSX_SUBSYSTEM(effp->handler.name),lsx_warn_impl
 #endif
 
 #define RANQD1 ranqd1(sox_globals.ranqd1)
@@ -133,8 +133,8 @@ int    lsx_dsd_output_reserve(sox_format_t *, uint64_t bytes,uint64_t *charged);
 void lsx_debug_more_impl(char const * fmt, ...) LSX_PRINTF12;
 void lsx_debug_most_impl(char const * fmt, ...) LSX_PRINTF12;
 
-#define lsx_debug_more sox_get_globals()->subsystem=__FILE__,lsx_debug_more_impl
-#define lsx_debug_most sox_get_globals()->subsystem=__FILE__,lsx_debug_most_impl
+#define lsx_debug_more LSX_SUBSYSTEM(__FILE__),lsx_debug_more_impl
+#define lsx_debug_most LSX_SUBSYSTEM(__FILE__),lsx_debug_most_impl
 
 /* Digitize one cycle of a wave and store it as
  * a table of samples of a specified data-type.
