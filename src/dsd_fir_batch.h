@@ -8,6 +8,13 @@
 
 #define LSX_DSD_FIR_RUN 256 /* largest n of one call */
 
+/* Resampler stages of rate.c, groups of outputs only; the caller does the
+ * rest. poly: rate_poly_fir0.h from position *at (input * phases + phase),
+ * which is advanced; outputs whose first input is below inputs. outwards:
+ * rate_half_fir.h, x being the center of the first output. */
+size_t lsx_dsd_poly_run(const double *coefs, unsigned n, unsigned phases, unsigned step,
+    unsigned *at, const double *x, size_t inputs, double *out);
+size_t lsx_dsd_outwards_run(const double *h, unsigned taps, const double *x, size_t n, double *out);
 /* out[k] = lsx_dsd_fir_scalar(h, taps, s + k, 0), k < n. */
 void lsx_dsd_fir_run(const double *h, size_t taps, const double *s, size_t n,
     double *out, int avx);

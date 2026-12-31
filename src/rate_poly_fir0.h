@@ -107,7 +107,14 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
   }
 #endif
 
-  for (i = 0; p->at.parts.integer < num_in * p->L; ++i, p->at.parts.integer += p->step.parts.integer) {
+  i = 0;
+  if (num_in > 0 && p->at.parts.integer >= 0) {
+    unsigned at = (unsigned)p->at.parts.integer;
+    i = (int)lsx_dsd_poly_run(p->shared->poly_fir_coefs, (unsigned)FIR_LENGTH, (unsigned)p->L,
+        (unsigned)p->step.parts.integer, &at, input, (size_t)num_in, output);
+    p->at.parts.integer = (int)at;
+  }
+  for (; p->at.parts.integer < num_in * p->L; ++i, p->at.parts.integer += p->step.parts.integer) {
     div_t divided = div(p->at.parts.integer, p->L);
     sample_t const * at = input + divided.quot;
     sample_t sum = 0;

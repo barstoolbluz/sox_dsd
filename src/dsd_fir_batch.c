@@ -12,7 +12,11 @@
 #include "dsd_kernels.h"
 #include "dsd_fir_batch.h"
 #include <float.h>
+#include <limits.h>
 #include <math.h>
+
+#define OUTWARDS 128u
+#define OUTWARDS_TAPS 32u
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
@@ -203,6 +207,114 @@ double lsx_dsd_abs_max(const double *x, size_t n, double floor)
   return floor;
 }
 
+
+#ifdef RUN_X86
+/* sum += c[j] * x[j], j ascending, for four outputs: the products of four
+ * successive j are transposed, so that each addition is one vector. */
+#define PRODUCTS(g) \
+    p0 = _mm256_mul_pd(_mm256_loadu_pd(c[4 * g] + j), _mm256_loadu_pd(x[4 * g] + j)); \
+    p1 = _mm256_mul_pd(_mm256_loadu_pd(c[4 * g + 1] + j), _mm256_loadu_pd(x[4 * g + 1] + j)); \
+    p2 = _mm256_mul_pd(_mm256_loadu_pd(c[4 * g + 2] + j), _mm256_loadu_pd(x[4 * g + 2] + j)); \
+    p3 = _mm256_mul_pd(_mm256_loadu_pd(c[4 * g + 3] + j), _mm256_loadu_pd(x[4 * g + 3] + j)); \
+    q0 = _mm256_unpacklo_pd(p0, p1); q1 = _mm256_unpackhi_pd(p0, p1); \
+    q2 = _mm256_unpacklo_pd(p2, p3); q3 = _mm256_unpackhi_pd(p2, p3); \
+    s##g = _mm256_add_pd(s##g, _mm256_permute2f128_pd(q0, q2, 0x20)); \
+    s##g = _mm256_add_pd(s##g, _mm256_permute2f128_pd(q1, q3, 0x20)); \
+    s##g = _mm256_add_pd(s##g, _mm256_permute2f128_pd(q0, q2, 0x31)); \
+    s##g = _mm256_add_pd(s##g, _mm256_permute2f128_pd(q1, q3, 0x31));
+__attribute__((target("avx,no-fma")))
+static size_t dots_avx(const double *const *c, const double *const *x, unsigned n, double *out)
+{
+  __m256d s0 = _mm256_setzero_pd(), s1 = s0, s2 = s0, p0, p1, p2, p3, q0, q1, q2, q3;
+  unsigned j, k;
+  for (j = 0; j + 4 <= n; j += 4) {PRODUCTS(0) PRODUCTS(1) PRODUCTS(2)}
+  _mm256_storeu_pd(out, s0);
+  _mm256_storeu_pd(out + 4, s1);
+  _mm256_storeu_pd(out + 8, s2);
+  for (; j < n; ++j) for (k = 0; k < 12; ++k) out[k] += c[k][j] * x[k][j];
+  return 12;
+}
+#undef PRODUCTS
+
+/* The center times one half, then the pairs outwards. e, o: even and odd
+ * words from the center of the first output on; o[-1] is just before it. */
+__attribute__((target("avx,no-fma")))
+static size_t outwards_avx(const double *h, unsigned taps, const double *e, const double *o,
+    size_t n, double *out)
+{
+  const __m256d half = _mm256_set1_pd(.5);
+  size_t k;
+  unsigned j;
+  for (k = 0; k + 8 <= n; k += 8) {
+    __m256d x = _mm256_mul_pd(_mm256_loadu_pd(e + k), half);
+    __m256d y = _mm256_mul_pd(_mm256_loadu_pd(e + k + 4), half);
+    for (j = 0; j < taps; ++j) {
+      const __m256d c = _mm256_broadcast_sd(h + j);
+      const double *a = o + k - 1 - j, *b = o + k + j;
+      x = _mm256_add_pd(x, _mm256_mul_pd(_mm256_add_pd(_mm256_loadu_pd(a), _mm256_loadu_pd(b)), c));
+      y = _mm256_add_pd(y, _mm256_mul_pd(_mm256_add_pd(_mm256_loadu_pd(a + 4), _mm256_loadu_pd(b + 4)), c));
+    }
+    _mm256_storeu_pd(out + k, x);
+    _mm256_storeu_pd(out + k + 4, y);
+  }
+  return k;
+}
+#endif
+
+size_t lsx_dsd_poly_run(const double *coefs, unsigned n, unsigned phases, unsigned step,
+    unsigned *at, const double *x, size_t inputs, double *out)
+{
+  size_t done = 0;
+#ifdef RUN_X86
+  const unsigned whole = step / phases, part = step % phases;
+  size_t place = *at / phases;
+  unsigned phase = *at % phases;
+  if (!lsx_dsd_fir_run_avx()) return 0;
+  for (;;) {
+    const double *c[12], *v[12];
+    const size_t place0 = place;
+    const unsigned phase0 = phase;
+    unsigned k;
+    for (k = 0; k < 12 && place < inputs; ++k) {
+      c[k] = coefs + (size_t)n * phase;
+      v[k] = x + place;
+      place += whole;
+      phase += part;
+      if (phase >= phases) {phase -= phases; ++place;}
+    }
+    if (k < 12) {
+      if (place0 > (UINT_MAX - phase0) / phases) return 0; /* never with a FIFO */
+      *at = (unsigned)place0 * phases + phase0;
+      return done;
+    }
+    done += dots_avx(c, v, n, out + done);
+  }
+#else
+  (void)coefs; (void)n; (void)phases; (void)step; (void)at; (void)x; (void)inputs; (void)out;
+#endif
+  return done;
+}
+
+size_t lsx_dsd_outwards_run(const double *h, unsigned taps, const double *x, size_t n, double *out)
+{
+  size_t done = 0;
+#ifdef RUN_X86
+  double e[OUTWARDS + 2], o[OUTWARDS + 2 * OUTWARDS_TAPS + 2];
+  if (taps > OUTWARDS_TAPS || !lsx_dsd_fir_run_avx()) return 0;
+  while (n - done >= 8) {
+    const size_t m = min(n - done, (size_t)OUTWARDS) & ~(size_t)7;
+    const double *from = x + 2 * done;
+    size_t i;
+    for (i = 0; i < m; ++i) e[i] = from[2 * i];
+    from -= 2 * taps - 1;
+    for (i = 0; i < m + 2 * taps - 1; ++i) o[i] = from[2 * i];
+    done += outwards_avx(h, taps, e, o + taps, m, out + done);
+  }
+#else
+  (void)h; (void)taps; (void)x; (void)n; (void)out;
+#endif
+  return done;
+}
 
 void lsx_dsd_fir_run(const double *h, size_t taps, const double *s, size_t n,
     double *out, int avx)

@@ -26,7 +26,8 @@ static void FUNCTION(stage_t * p, fifo_t * output_fifo)
   sample_t * output = stage_reserve(p,output_fifo,num_out);
   if (p->failed) return;
 
-  for (i = 0; i < num_out; ++i, input += 2) {
+  i = (int)lsx_dsd_outwards_run(COEFS,(unsigned)array_length(COEFS),input,(size_t)num_out,output);
+  for (input += 2 * i; i < num_out; ++i, input += 2) {
     int j = 0;
     sample_t sum = input[0] * .5;
     CONVOLVE
