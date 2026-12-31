@@ -167,6 +167,7 @@ size_t lsx_set_dft_length(size_t num_taps) /* Set to 4 x nearest power of 2 */
 }
 
 #include "fft4g.h"
+#include "rate_lanes.h"
 static unsigned * lsx_fft_br;
 static double * lsx_fft_sc;
 static float * lsx_fft_sc_f;
@@ -300,6 +301,34 @@ void lsx_safe_rdft_ordered(unsigned len, int type, double *d, unsigned tier)
   lsx_rdft_ordered(len, type, d, lsx_fft_br, lsx_fft_sc, tier);
   done_with_fft_cache(is_writer);
 }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+/* Whole groups of the first n blocks of job, with the tables of the ordinary
+ * transforms. Returns the number of blocks done; raises *top. 0 if the
+ * tables or the sizes do not allow it. Needs AVX2. */
+size_t lsx_safe_rate_lanes(lsx_rate_lanes_job *job, size_t n, double *top)
+{
+  size_t done = 0;
+  sox_bool is_writer = update_fft_cache(job->length, 0);
+  if (!is_writer && job->length <= 4 * (size_t)lsx_fft_br[0] &&
+      job->length <= 4 * (size_t)lsx_fft_br[1] && job->length <= 8192 &&
+      job->window >= 8 && !(job->kept % LSX_RATE_LANES)) {
+    job->w = lsx_fft_sc;
+    job->nw = lsx_fft_br[0];
+    job->nc = lsx_fft_br[1];
+    for (; n - done >= LSX_RATE_LANES; done += LSX_RATE_LANES) {
+      double most[LSX_RATE_LANES];
+      unsigned i;
+      lsx_rate_lanes_avx2(job, most);
+      for (i = 0; i < LSX_RATE_LANES; ++i) if (most[i] > *top) *top = most[i];
+      job->in += LSX_RATE_LANES * job->hop;
+      job->out += LSX_RATE_LANES * job->kept;
+    }
+  }
+  done_with_fft_cache(is_writer);
+  return done;
+}
+#endif
 
 void lsx_safe_cdft(unsigned len, int type, double * d)
 {

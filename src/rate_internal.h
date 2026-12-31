@@ -58,9 +58,10 @@ sox_dsd_status_t lsx_rate_f64_feed(lsx_rate_f64_t *,const double *,size_t n);
 size_t lsx_rate_f64_blocks_ready(const lsx_rate_f64_t *);
 /* Copy (n - 1) * hop + window input words of the next n > 0 blocks. */
 void lsx_rate_f64_blocks_take(lsx_rate_f64_t *,size_t n,double *);
-/* n * kept outputs from the words of blocks_take, at a multiple of hop. Any
- * number of threads may run blocks of one context while no one feeds it. */
-void lsx_rate_f64_blocks_run(const lsx_rate_f64_t *,const double *,size_t n,
+/* n * kept outputs, times gain, from the words of blocks_take, at a multiple
+ * of hop. Any number of threads may run blocks of one context while no one
+ * feeds it. Returns the largest magnitude, or +inf if a word is not finite. */
+double lsx_rate_f64_blocks_run(const lsx_rate_f64_t *,const double *,size_t n,double gain,
     double *output,double *scratch);
 void lsx_rate_f64_destroy(lsx_rate_f64_t *);
 #endif

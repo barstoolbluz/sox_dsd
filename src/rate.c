@@ -44,6 +44,8 @@
 #include "rate_internal.h"
 #include "dsd.h"
 #include "r7_spectral.h"
+#include "rate_lanes.h"
+#include "dsd_fir_batch.h"
 #include "dsd_edge.h"
 
 typedef double raw_coef_t;
@@ -2602,7 +2604,7 @@ int lsx_rate_f64_blocks_query(const lsx_rate_f64_t *ctx,lsx_rate_f64_blocks *b)
   if ((size_t)f->dft_length<(size_t)s->L || b->kept%(size_t)s->L) return 0;
   b->window=(size_t)(f->dft_length/s->L);
   b->hop=b->kept/(size_t)s->L;
-  b->scratch=(size_t)f->dft_length;
+  b->scratch=max((size_t)f->dft_length,lsx_rate_lanes_work(b->window,(size_t)f->dft_length));
   return 1;
 }
 
@@ -2643,20 +2645,29 @@ void lsx_rate_f64_blocks_take(lsx_rate_f64_t *ctx,size_t n,double *out)
   lsx_fifo_read(&s->fifo,n*hop,NULL);
 }
 
-void lsx_rate_f64_blocks_run(const lsx_rate_f64_t *ctx,const double *in,size_t n,
+double lsx_rate_f64_blocks_run(const lsx_rate_f64_t *ctx,const double *in,size_t n,double gain,
     double *output,double *scratch)
 {
   /* dft_block writes only remL and remM, which these blocks do not use. */
   stage_t s=ctx->rate.stages[ctx->rate.num_stages-1];
   const dft_filter_t *f=&s.shared->dft_filter[s.dft_filter_num];
   const size_t kept=(size_t)(f->dft_length-f->num_taps+1),hop=kept/(size_t)s.L;
-  /* A block is computed in place where its unused tail lies in later blocks
-   * of this call (a transform is shorter than two blocks). */
-  for (;n>2 && (size_t)f->dft_length<=2*kept;--n,in+=hop,output+=kept) dft_block(&s,in,output,0);
+  double top=0.;
+#ifdef LSX_R7_SPECTRAL_X86
+  if (s.ordered_fft_tier==4 && n>=LSX_RATE_LANES) {
+    lsx_rate_lanes_job job={(size_t)(f->dft_length/s.L),(size_t)f->dft_length,hop,kept,f->coefs,
+      NULL,0,0,gain,in,output,scratch};
+    const size_t done=lsx_safe_rate_lanes(&job,n,&top);
+    in+=done*hop;output+=done*kept;n-=done;
+  }
+#endif
   for (;n;--n,in+=hop,output+=kept) {
     dft_block(&s,in,scratch,0);
     memcpy(output,scratch,kept*sizeof(*output));
+    lsx_dsd_scale_run(output,kept,gain);
+    top=lsx_dsd_abs_max(output,kept,top);
   }
+  return top;
 }
 
 void lsx_rate_f64_destroy(lsx_rate_f64_t *ctx)

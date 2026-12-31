@@ -355,6 +355,14 @@ libsdm_lanes_avx512_la_SOURCES = sdm_lanes/avx512.c
 libsdm_lanes_avx512_la_CPPFLAGS = $(AM_CPPFLAGS)
 libsdm_lanes_avx512_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS) -mavx512f -mavx512vl -mavx512dq
 libsox_ng_la_LIBADD += libsdm_lanes_avx2.la libsdm_lanes_avx512.la
+# Blocks of the interpolator, four at a time.
+noinst_LTLIBRARIES += librate_lanes.la
+librate_lanes_la_SOURCES = rate_lanes/avx2.c rate_lanes.h
+librate_lanes_la_CPPFLAGS = $(AM_CPPFLAGS)
+librate_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM_LANES_FLAGS)
+libsox_ng_la_LIBADD += librate_lanes.la
+RATE_LANES_OBJECTS = rate_lanes/librate_lanes_la-avx2.lo
+$(RATE_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS)
 SDM_LANES_AVX2_OBJECTS = sdm_lanes/libsdm_lanes_avx2_la-avx2.lo
 $(SDM_LANES_AVX2_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM_LANES_FLAGS)
 SDM_LANES_AVX512_OBJECTS = sdm_lanes/libsdm_lanes_avx512_la-avx512.lo
@@ -748,7 +756,7 @@ EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
 
-EXTRA_DIST += sdm_lanes/kernels.inc sdm512/lanes.inc
+EXTRA_DIST += sdm_lanes/kernels.inc sdm512/lanes.inc rate_lanes/blocks.inc
 EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \

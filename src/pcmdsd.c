@@ -1377,9 +1377,8 @@ uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *p,const double *low,size_t blocks,si
 {
   uint64_t clipped=0;
   size_t i;
-  lsx_rate_f64_blocks_run(p->interpolator,low,blocks,native,scratch);
-  lsx_dsd_scale_run(native,n,p->scale*p->gain);
-  if (p->clip_overload && lsx_dsd_abs_max(native,n,0.)>p->clip_ceiling)
+  const double top=lsx_rate_f64_blocks_run(p->interpolator,low,blocks,p->scale*p->gain,native,scratch);
+  if (p->clip_overload && top>p->clip_ceiling)
     for (i=0;i<n;++i) if (isfinite(native[i]) && fabs(native[i])>p->clip_ceiling) {
       native[i]=copysign(p->clip_ceiling,native[i]);++clipped;
     }

@@ -108,11 +108,62 @@ static size_t half_sse2(const double *h, const double *e, const double *o, size_
 }
 #endif
 
+int lsx_dsd_fir_run_avx(void)
+{
+#ifdef RUN_X86
+  /* CPUID can be slow in a virtual machine; every thread finds the same. */
+  static int known; /* 1: no, 2: yes */
+  int v = __atomic_load_n(&known, __ATOMIC_RELAXED);
+  if (!v) {
+    v = lsx_dsd_features_host() & LSX_DSD_CPU_AVX1 ? 2 : 1;
+    __atomic_store_n(&known, v, __ATOMIC_RELAXED);
+  }
+  return v == 2;
+#else
+  return 0;
+#endif
+}
+
+#ifdef RUN_X86
+__attribute__((target("avx")))
+static size_t scale_avx(double *x, size_t n, double gain)
+{
+  const __m256d g = _mm256_set1_pd(gain);
+  size_t k;
+  for (k = 0; k + 8 <= n; k += 8) {
+    _mm256_storeu_pd(x + k, _mm256_mul_pd(_mm256_loadu_pd(x + k), g));
+    _mm256_storeu_pd(x + k + 4, _mm256_mul_pd(_mm256_loadu_pd(x + k + 4), g));
+  }
+  return k;
+}
+/* Returns the words done; *floor becomes infinite if one is a NaN. */
+__attribute__((target("avx")))
+static size_t max_avx(const double *x, size_t n, double *floor)
+{
+  const __m256d sign = _mm256_set1_pd(-0.);
+  __m256d a = _mm256_set1_pd(*floor), b = a, bad = _mm256_setzero_pd();
+  double lane[4];
+  size_t k;
+  for (k = 0; k + 8 <= n; k += 8) {
+    const __m256d u = _mm256_loadu_pd(x + k), v = _mm256_loadu_pd(x + k + 4);
+    a = _mm256_max_pd(a, _mm256_andnot_pd(sign, u));
+    b = _mm256_max_pd(b, _mm256_andnot_pd(sign, v));
+    bad = _mm256_or_pd(bad, _mm256_cmp_pd(u, v, _CMP_UNORD_Q));
+  }
+  _mm256_storeu_pd(lane, _mm256_max_pd(a, b));
+  lane[0] = lane[0] > lane[1] ? lane[0] : lane[1];
+  lane[2] = lane[2] > lane[3] ? lane[2] : lane[3];
+  *floor = _mm256_movemask_pd(bad) ? INFINITY : lane[0] > lane[2] ? lane[0] : lane[2];
+  return k;
+}
+#endif
+
 void lsx_dsd_scale_run(double *x, size_t n, double gain)
 {
   size_t k = 0;
 #ifdef RUN_X86
   const __m128d g = _mm_set1_pd(gain);
+  if (n >= 16 && lsx_dsd_fir_run_avx()) k = scale_avx(x, n, gain);
   for (; k + 4 <= n; k += 4) {
     _mm_storeu_pd(x + k, _mm_mul_pd(_mm_loadu_pd(x + k), g));
     _mm_storeu_pd(x + k + 2, _mm_mul_pd(_mm_loadu_pd(x + k + 2), g));
@@ -126,8 +177,13 @@ double lsx_dsd_abs_max(const double *x, size_t n, double floor)
   size_t k = 0;
 #ifdef RUN_X86
   const __m128d sign = _mm_set1_pd(-0.);
-  __m128d a = _mm_set1_pd(floor), b = a, bad = _mm_setzero_pd();
+  __m128d a, b, bad = _mm_setzero_pd();
   double lane[2];
+  if (n >= 16 && lsx_dsd_fir_run_avx()) {
+    k = max_avx(x, n, &floor);
+    if (!(floor <= DBL_MAX)) return INFINITY;
+  }
+  a = b = _mm_set1_pd(floor);
   for (; k + 4 <= n; k += 4) {
     const __m128d u = _mm_andnot_pd(sign, _mm_loadu_pd(x + k));
     const __m128d v = _mm_andnot_pd(sign, _mm_loadu_pd(x + k + 2));
@@ -147,10 +203,6 @@ double lsx_dsd_abs_max(const double *x, size_t n, double floor)
   return floor;
 }
 
-int lsx_dsd_fir_run_avx(void)
-{
-  return (lsx_dsd_features_host() & LSX_DSD_CPU_AVX1) != 0;
-}
 
 void lsx_dsd_fir_run(const double *h, size_t taps, const double *s, size_t n,
     double *out, int avx)
