@@ -430,11 +430,11 @@ $(SDM512_AVX512_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS
 # The look-ahead planner keeps its source order, which follows the order in
 # which its operations become ready (GCC options; Clang ignores them).
 noinst_LTLIBRARIES += libsdm512_lanes.la
-libsdm512_lanes_la_SOURCES = sdm512/avx512_lanes.c
+libsdm512_lanes_la_SOURCES = sdm_lanes/planner512.c
 libsdm512_lanes_la_CPPFLAGS = $(AM_CPPFLAGS) $(SDM512_R15_DEFINES)
 libsdm512_lanes_la_CFLAGS = $(WARN_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@ -fno-schedule-insns2 -fno-tree-ter
 libsox_ng_la_LIBADD += libsdm512_lanes.la
-SDM512_LANES_OBJECTS = sdm512/libsdm512_lanes_la-avx512_lanes.lo
+SDM512_LANES_OBJECTS = sdm_lanes/libsdm512_lanes_la-planner512.lo
 $(SDM512_LANES_OBJECTS): override CFLAGS := $(SDM12_USER_CFLAGS) $(SDM512_FLAGS) @SDM512_AVX512_FLAGS@ -fno-schedule-insns2 -fno-tree-ter
 endif
 
@@ -777,7 +777,7 @@ EXTRA_DIST += sdm256/fixed-gain.c sdm256/leader-fe64aaaaea.json
 
 EXTRA_DIST += sdm1024/native.h sdm1024/pair_ref.inc sdm1024/mono_byte.inc sdm1024/stereo_byte.inc sdm1024/batch_byte.inc sdm1024/byte_telemetry.h sdm1024/selected-registry.json
 
-EXTRA_DIST += dsd_cascade/kernels.inc sdm_lanes/kernels.inc sdm_lanes/mono.inc sdm512/lanes.inc rate_lanes/blocks.inc
+EXTRA_DIST += dsd_cascade/kernels.inc sdm_lanes/kernels.inc sdm_lanes/mono.inc sdm_lanes/planner512.inc rate_lanes/blocks.inc
 EXTRA_DIST += sdm512/config-data.h sdm512/generate-config.py sdm512/lower-tier.h \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.beam \
   sdm512/1179bb1a7061a6d95d37e3551d6c11be0038067f95a5cbb86b89468d9e4b61c1.json \

@@ -25,7 +25,7 @@ typedef struct {
   uint64_t nodes;
   unsigned failed_depth;
   int status, ended;
-  int lanes; /* sdm512/lanes.inc plans full blocks */
+  int lanes; /* sdm_lanes/planner512.inc plans full blocks */
 } lsx_sdm512;
 int lsx_sdm512_init(lsx_sdm512 *);
 size_t lsx_sdm512_space(const lsx_sdm512 *);
