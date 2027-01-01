@@ -19,6 +19,7 @@
  */
 
 #include "sox_i.h"
+#include "g711.h"
 #include "dsd_layout_i.h"
 
 #ifdef HAVE_SNDFILE
@@ -61,6 +62,7 @@ static const char* const sndfile_library_names[] =
   SNDFILE_FUNC(f,x, sf_count_t, sf_read_float, (SNDFILE *sndfile, float *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_write_int, (SNDFILE *sndfile, const int *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_write_float, (SNDFILE *sndfile, const float *ptr, sf_count_t items)) \
+  SNDFILE_FUNC(f,x, sf_count_t, sf_write_raw, (SNDFILE *sndfile, const void *ptr, sf_count_t bytes)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_write_double, (SNDFILE *sndfile, const double *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_seek, (SNDFILE *sndfile, sf_count_t frames, int whence)) \
   SNDFILE_FUNC(f,x, const char*, sf_strerror, (SNDFILE *sndfile))
@@ -697,6 +699,24 @@ static int startwrite_sndfile(sox_format_t * ft)
   return SOX_SUCCESS;
 }
 
+/* The high bits of an int that libsndfile's writer of this format uses; 0 if
+ * it uses all of them. The ADPCM, GSM and G72x encoders take 16-bit samples. */
+static unsigned kept_bits(int format)
+{
+  switch (format & SF_FORMAT_SUBMASK) {
+    case SF_FORMAT_PCM_S8: case SF_FORMAT_PCM_U8: case SF_FORMAT_DPCM_8: return 8;
+    case SF_FORMAT_DWVW_12: return 12;
+    case SF_FORMAT_ALAW: return 13;
+    case SF_FORMAT_ULAW: return 14;
+    case SF_FORMAT_PCM_16: case SF_FORMAT_DPCM_16: case SF_FORMAT_DWVW_16:
+    case SF_FORMAT_IMA_ADPCM: case SF_FORMAT_MS_ADPCM: case SF_FORMAT_VOX_ADPCM:
+    case SF_FORMAT_GSM610: case SF_FORMAT_G721_32: case SF_FORMAT_G723_24:
+    case SF_FORMAT_G723_40: return 16;
+    case SF_FORMAT_PCM_24: case SF_FORMAT_DWVW_24: return 24;
+    default: return 0;
+  }
+}
+
 /*
  * Write len samples of type sox_sample_t from buf[] to file.
  * Return number of samples written.
@@ -704,8 +724,34 @@ static int startwrite_sndfile(sox_format_t * ft)
 static size_t write_samples_sndfile(sox_format_t * ft, const sox_sample_t *buf, size_t len)
 {
   priv_t * sf = (priv_t *)ft->priv;
+  unsigned const bits = kept_bits(sf->sf_info->format);
+  size_t done = 0;
   /* FIXME: We assume int == sox_sample_t here */
-  return (size_t)sf->sf_write_int(sf->sf_file, (int *)buf, (sf_count_t)len);
+  if (!bits)
+    return (size_t)sf->sf_write_int(sf->sf_file, (int *)buf, (sf_count_t)len);
+  /* libsndfile drops the bits that the file does not hold: round half up and
+   * clip first, as SOX_SAMPLE_TO_SIGNED does for SoX's own writers. */
+  while (done < len) {
+    int rounded[4096];
+    /* whole frames only */
+    size_t i, n = min(len - done, array_length(rounded) / ft->signal.channels * ft->signal.channels);
+    sox_sample_t const half = (sox_sample_t)1 << (31 - bits), mask = ~(2 * half - 1);
+    if (!n) break;
+    for (i = 0; i < n; ++i) {
+      sox_sample_t const s = buf[done + i];
+      if (s > SOX_SAMPLE_MAX - half) rounded[i] = SOX_SAMPLE_MAX & mask, ++ft->clips;
+      else rounded[i] = (s + half) & mask;
+    }
+    if (bits == 13) {
+      /* libsndfile rounds negative samples to the wrong A-law code. */
+      uint8_t codes[array_length(rounded)];
+      for (i = 0; i < n; ++i) codes[i] = sox_13linear2alaw(rounded[i] >> 19);
+      i = (size_t)sf->sf_write_raw(sf->sf_file, codes, (sf_count_t)n);
+    } else i = (size_t)sf->sf_write_int(sf->sf_file, rounded, (sf_count_t)n);
+    done += i;
+    if (i != n) break;
+  }
+  return done;
 }
 
 /* Binary64 samples to a FLOAT file (pcm_f64_io.c): the words of a 64-bit

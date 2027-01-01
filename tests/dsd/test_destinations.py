@@ -85,6 +85,7 @@ def main():
                            'opus') if writable(exe, d, e)}
         config = exe.parent / 'soxconfig.h'
         built = set()
+        built_sndfile = False
         if config.is_file():
             text = config.read_text()
             built = {e for e, m in (('flac', 'HAVE_FLAC'), ('wv', 'HAVE_WAVPACK'),
@@ -92,6 +93,7 @@ def main():
                                     ('ogg', 'HAVE_OGG_VORBIS'),
                                     ('opus', 'HAVE_OPUSENC'))
                      if f'#define {m} 1' in text}
+            built_sndfile = '#define HAVE_SNDFILE 1' in text
         two = fixtures.bits(FRAMES, 2, 'distinct')
         (d / 'stereo.dsf').write_bytes(fixtures.make_dsf(two))
         (d / 'stereo.dff').write_bytes(fixtures.make_dff(two))
@@ -146,6 +148,42 @@ def main():
                 check(b'discarding DSD channel layout' in warn,
                       'no warning for the discarded layout')
                 out.unlink()
+
+        # OI-IO-01: libsndfile drops the bits that a file cannot hold; the
+        # writer must round and clip first, as SoX's own writers do.
+        def sndfile_rounds(src, ext, bits, precision, encoding):
+            ref, out = d / 'ref.wav', d / f'out.{ext}'
+            for p in (ref, out):
+                p.unlink(missing_ok=True)
+            said = []
+            for p in (ref, out):
+                err = run(exe, '-D', '--precision', precision, src, '-e', encoding,
+                          '-b', bits, '-r', '88200', p).stderr
+                said.append([x.split(b'clipped')[1].split(b';')[0] for x in err.splitlines()
+                             if b'output clipped' in x])
+            a, b = samples(exe, ref), samples(exe, out)
+            check(len(a) > 0 and a == b, f'{ext} {encoding} {bits}-bit samples differ from wav')
+            check(said[0] == said[1], f'{ext} clip reports: {said}')
+
+        sndfile = {e for e in ('w64', 'caf', 'paf') if writable(exe, d, e)}
+        if built_sndfile:
+            case('w64 and caf are writable', lambda: check({'w64', 'caf'} <= sndfile, sndfile))
+        run(exe, '-D', '-n', '-r', '88200', '-c', '2', '-b', '32', d / 'loud.wav',
+            'synth', '0.1', 'sine', '997', 'sine', '1511')
+        for ext, encoding, bits in (
+                ('w64', 'signed-integer', '24'), ('w64', 'signed-integer', '16'),
+                ('w64', 'unsigned-integer', '8'), ('w64', 'u-law', '8'), ('w64', 'a-law', '8'),
+                ('w64', 'signed-integer', '32'),
+                ('caf', 'signed-integer', '24'), ('caf', 'signed-integer', '16'),
+                ('paf', 'signed-integer', '24')):
+            for name in ('stereo.dsf', 'loud.wav'):
+                for precision in ('32', '64'):
+                    if ext not in sndfile or (encoding.endswith('law') and
+                                              (precision == '64' or name == 'stereo.dsf')):
+                        continue  # binary64 to companded WAV is refused
+                    case(f'{name} to {encoding} {bits}-bit {ext} at precision {precision} '
+                         'rounds as wav',
+                         lambda a=(d / name, ext, bits, precision, encoding): sndfile_rounds(*a))
 
         def lossy(ext, rate, pre=(), warned=True):
             ref, out = d / 'ref.wav', d / f'out.{ext}'
