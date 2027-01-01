@@ -68,7 +68,7 @@ def main():
     p.add_argument('--systemd',action='store_true')
     p.add_argument('--scratch',type=pathlib.Path,help='disk-backed temporary directory (not tmpfs)')
     p.add_argument('--jobs',default='wav-encode,wav-decode,flac-decode,wide-transcode,vorbis-decode,wavpack-decode,w64-decode,'
-                   'f64-threads-encode,f64-threads-encode-512,f64-threads-decode,f64-threads-transcode')
+                   'f64-threads-encode,f64-threads-encode-512,f64-threads-decode,f64-threads-transcode,threads-decode,threads-adapter-decode')
     p.add_argument('--serial',action='store_true',help='run the threaded jobs without --multi-threaded')
     a=p.parse_args()
     inp=a.inputs.resolve()
@@ -92,6 +92,10 @@ def main():
           ('f64-threads-encode-512',['--multi-threaded','--precision','64',str(inp/'stereo-sines.wav'),'-r','dsd512'],'dsf',32),
           ('f64-threads-decode',['--multi-threaded','--precision','64','--decode','mastering',dsd,'-r','48000',
                                  '-t','wav','-e','floating-point','-b','64'],'wav',16),
+          # Standard precision on the team (2.0.4): what 618d81ed admits with
+          # this command, through the lane source and the input adapter.
+          ('threads-decode',['--multi-threaded',dsd,'-b','24','-r','48000'],'wav',32),
+          ('threads-adapter-decode',['--multi-threaded','-v','.5',dsd,'-b','24','-r','48000'],'wav',24),
           ('f64-threads-transcode',['--multi-threaded','--precision','64',dsd,'-r','dsd1024'],'dsf',32)]
     bad=0
     with tempfile.TemporaryDirectory(dir=a.scratch) as tmp:
