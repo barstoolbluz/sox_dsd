@@ -10,6 +10,7 @@
 #include <string.h>
 #if defined(__SSE2__)
 #include <xmmintrin.h>
+#include <emmintrin.h>
 #endif
 #if defined(__FAST_MATH__) || FLT_RADIX!=2 || DBL_MANT_DIG!=53 || FLT_EVAL_METHOD!=0
 #error strict binary64 required
@@ -107,6 +108,28 @@ static int scalar_commit(lsx_sdm512_state *next,const double *input,const uint64
   return LSX_SDM512_OK;
 }
 #ifdef SDM512_AVX512
+/* Whether all 96 inputs are in the admitted range; no for a NaN. */
+static int admitted(const double *x)
+{
+  const __m128d sign=_mm_set1_pd(-0.),half=_mm_set1_pd(.5);
+  __m128d bad=_mm_setzero_pd();
+  for(unsigned i=0;i<96;i+=4){
+    bad=_mm_or_pd(bad,_mm_cmpnle_pd(_mm_andnot_pd(sign,_mm_loadu_pd(x+i)),half));
+    bad=_mm_or_pd(bad,_mm_cmpnle_pd(_mm_andnot_pd(sign,_mm_loadu_pd(x+i+2)),half));
+  }
+  return !_mm_movemask_pd(bad);
+}
+/* Decisions to +1 and -1, bit 0 first. */
+static void expand(const uint64_t chosen[2],int8_t *out)
+{
+  const __m128i bit=_mm_set1_epi64x((long long)UINT64_C(0x8040201008040201));
+  for(unsigned i=0;i<96;i+=16){
+    const uint64_t v=chosen[i/64]>>(i%64),one=UINT64_C(0x0101010101010101);
+    const __m128i b=_mm_set_epi64x((long long)((v>>8&255u)*one),(long long)((v&255u)*one));
+    const __m128i on=_mm_cmpeq_epi8(_mm_and_si128(b,bit),bit);
+    _mm_storeu_si128((__m128i *)(void *)(out+i),_mm_sub_epi8(_mm_and_si128(on,_mm_set1_epi8(2)),_mm_set1_epi8(1)));
+  }
+}
 /* Plan full blocks of one or two streams together. The planner returns the
  * state after its own decisions, which is what the commit recurrence gives.
  * Returns 0 with nothing changed if process() must do the blocks. */
@@ -116,13 +139,9 @@ static int process_lanes(lsx_sdm512 *const p[2],unsigned channels)
   const double *input[2]={p[0]->input,p[channels-1]->input};
   uint64_t chosen[2][2],nodes[2];
   unsigned c;
-  size_t i;
   if(!fp_ok())return 0;
   for(c=0;c<channels;c++){
-    int bad=0;
-    if(!p[c]->lanes||p[c]->state.samples>UINT64_MAX-96)return 0;
-    for(i=0;i<96;i++)bad|=!(fabs(p[c]->input[i])<=.5);
-    if(bad)return 0;
+    if(!p[c]->lanes||p[c]->state.samples>UINT64_MAX-96||!admitted(p[c]->input))return 0;
     next[c]=p[c]->state;
   }
   if(lsx_sdm512_lanes_plan(channels,state,input,chosen,nodes)!=(1u<<channels)-1)return 0;
@@ -130,7 +149,7 @@ static int process_lanes(lsx_sdm512 *const p[2],unsigned channels)
   for(c=0;c<channels;c++){
     lsx_sdm512 *s=p[c];
     s->nodes+=nodes[c];s->failed_depth=0;s->state=next[c];
-    for(i=0;i<96;i++)s->output[i]=(int8_t)(2*(int)((chosen[c][i/64]>>(i%64))&1u)-1);
+    expand(chosen[c],s->output);
     s->input_n=0;s->output_pos=0;s->output_n=96;
   }
   return 1;
