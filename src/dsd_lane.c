@@ -76,6 +76,8 @@ typedef struct {
   size_t ndirty;
   size_t cap;            /* frames per buffer */
   sox_sample_t *a, *b, *c, *d; /* scratch, cap * 2N words each */
+  lsx_dsdpcm_engine *engine;   /* source: decodes for all its flows */
+  int engine_asked;
 } lane_priv;
 
 static sox_effects_chain_t *lane_chain;
@@ -253,7 +255,17 @@ static int lane_step(sox_effect_t *effp, const sox_sample_t *ibuf,
   if (in_frames > p->cap) in_frames = p->cap;
   if (out_frames > p->cap) out_frames = p->cap;
 
-  if (p->cls == LANE_DOUBLE && p->flows == 1) {
+  if (p->cls == LANE_SOURCE && !p->engine_asked) {
+    /* Only now: the whole graph and the output have their memory. */
+    p->engine_asked = 1;
+    p->engine = lsx_dsdpcm_engine_create(p->inner, N, p->cap);
+  }
+  if (p->engine) {
+    size_t ui = in_frames, uo = out_frames;
+    st = lsx_dsdpcm_engine_flow(p->engine, ibuf, obuf, &ui, &uo);
+    if (st == LSX_EFF_FATAL) return st;
+    used = ui; made = uo;
+  } else if (p->cls == LANE_DOUBLE && p->flows == 1) {
     /* one multichannel instance over all 2N lane channels */
     size_t ui = in_frames * 2 * N, uo = out_frames * 2 * M;
     st = call(&p->inner[0], draining ? NULL : ibuf, obuf, &ui, &uo);
@@ -405,6 +417,8 @@ static int lane_stop(sox_effect_t *effp)
 {
   lane_priv *p = effp->priv;
   size_t f;
+  lsx_dsdpcm_engine_destroy(p->engine);
+  p->engine = NULL;
   for (f = 0; f < p->flows; ++f) {
     p->inner[f].handler.stop(&p->inner[f]);
     if (p->shadow) p->shadow[f].handler.stop(&p->shadow[f]);

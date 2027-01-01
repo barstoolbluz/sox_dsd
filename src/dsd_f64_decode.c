@@ -11,6 +11,7 @@
 #include "dsd_packed.h"
 #include "dsd_team.h"
 #include "dsd_edge.h"
+#include "dsd_words.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
@@ -297,10 +298,23 @@ static int team_stage(struct lsx_dsd_f64_decode_team *t,const sox_sample_t *in,
 {
   decode_round *r=&t->round[t->fill%t->rounds];
   const size_t at=r->n;
+  size_t whole=0;
   unsigned c;
+#ifdef LSX_DSD_WORDS_SSE2
+  if (!packed && t->channels<=2 && !(at&7u)) {
+    uint8_t *a=r->in+t->pad+at/8,*b=a+t->stride;
+    __m128i bad=_mm_setzero_si128();
+    size_t k;
+    whole=n/8;
+    if (t->channels==1) for (k=0;k<whole;++k) a[k]=(uint8_t)lsx_dsd_words_mono_bits(in+8*k,&bad);
+    else for (k=0;k<whole;++k) lsx_dsd_words_stereo_bits(in+16*k,a+k,b+k,&bad);
+    if (lsx_dsd_words_any(bad)) return 0;
+    whole*=8;
+  }
+#endif
   for (c=0;c<t->channels;++c) {
     uint8_t *to=r->in+c*t->stride+t->pad+at/8;
-    size_t i=0;
+    size_t i=whole;
     if (packed && !(at&7u) && !((packed->bit_offset+start)&7u)) { /* whole bytes */
       const size_t bytes=n/8;
       const uint8_t *from=packed->data+c*packed->channel_stride+
@@ -407,7 +421,11 @@ static void decode_team_destroy(lsx_dsd_f64_decode *d)
   if (!t) return;
   team_stop(t);
   for (i=0;i<t->channels;++i)
-    if (t->lane[i].api!=d->api) sox_dsd_decoder_destroy(t->lane[i].api);
+    if (d->borrowed) {
+      if (!t->lane[i].api) continue;
+      lsx_dsd_reconstruction_help(lsx_dsd_decoder_front(t->lane[i].api),NULL);
+      lsx_dsd_decoder_set_member(t->lane[i].api,0);
+    } else if (t->lane[i].api!=d->api) sox_dsd_decoder_destroy(t->lane[i].api);
   for (i=0;i<ROUNDS;++i) {
     lsx_dsd_free(t->round[i].in);lsx_dsd_free(t->round[i].mid);
     lsx_dsd_free(t->round[i].out);lsx_dsd_free(t->round[i].ref);
@@ -420,7 +438,7 @@ static void decode_team_destroy(lsx_dsd_f64_decode *d)
 /* Replace a pristine decoder by one decoder per channel on a worker team
  * that outlives it, or on none. Returns 0 for a decoder that works without
  * a team: that is never an error, and the words are the same. */
-int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
+static int decode_threads(lsx_dsd_f64_decode *d,sox_dsd_decoder_t *const *lanes,lsx_dsd_team *team)
 {
   struct lsx_dsd_f64_decode_team *t;
   const unsigned channels=d && d->api?d->options.channels:0;
@@ -467,7 +485,8 @@ int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
   t->factor=factor;t->segment=segment;t->unit=unit;
   one=d->options;one.channels=1;
   for (i=0;i<channels;++i)
-    if ((d->paired?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&one,&t->lane[i].api)!=SOX_DSD_OK) goto serial;
+    if (lanes) t->lane[i].api=lanes[i];
+    else if ((d->paired?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&one,&t->lane[i].api)!=SOX_DSD_OK) goto serial;
   for (i=0;i<t->rounds;++i) {
     decode_round *r=&t->round[i];
     r->owner=t;
@@ -495,11 +514,25 @@ int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
   }
   /* The first channel's decoder stands for the job in reports. */
   for (i=0;i<channels;++i) lsx_dsd_decoder_set_member(t->lane[i].api,channels);
-  sox_dsd_decoder_destroy(d->api);
+  if (!lanes) sox_dsd_decoder_destroy(d->api);
   d->api=t->lane[0].api;
   return team!=NULL;
 serial:
   decode_team_destroy(d);
+  return 0;
+}
+int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *d,lsx_dsd_team *team)
+{
+  return decode_threads(d,NULL,team);
+}
+int lsx_dsd_f64_decode_lanes(lsx_dsd_f64_decode *d,const sox_dsd_decode_options_t *o,
+    int paired,sox_dsd_decoder_t *const *lanes,lsx_dsd_team *team)
+{
+  memset(d,0,sizeof(*d));
+  d->options=*o;d->paired=paired;d->borrowed=1;d->api=lanes[0];
+  decode_threads(d,lanes,team);
+  if (d->team) return 1;
+  memset(d,0,sizeof(*d));
   return 0;
 }
 
@@ -663,6 +696,6 @@ void lsx_dsd_f64_decode_destroy(lsx_dsd_f64_decode *d)
 {
   if (!d) return;
   decode_team_destroy(d);
-  sox_dsd_decoder_destroy(d->api);
+  if (!d->borrowed) sox_dsd_decoder_destroy(d->api);
   memset(d,0,sizeof(*d));
 }

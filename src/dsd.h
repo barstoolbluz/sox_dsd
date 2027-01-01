@@ -336,6 +336,22 @@ int lsx_dsdpcm_drain(sox_effect_t *, sox_sample_t *, size_t *);
 int lsx_dsdpcm_stop(sox_effect_t *);
 /* Zero-spill reference lane (dsd_lane.c): dsdpcm as the lane source. */
 void lsx_dsdpcm_enable_lane(sox_effect_t *);
+/* All channel flows of a lane source on one decoder engine (dsd_f64_decode.h),
+ * with a worker team if there is one; same words. NULL: the flows decode by
+ * themselves. Frames are interleaved: in one decision per channel, out the
+ * continued, then the reference words. ibuf NULL: drain. */
+typedef struct lsx_dsdpcm_engine lsx_dsdpcm_engine;
+lsx_dsdpcm_engine *lsx_dsdpcm_engine_create(sox_effect_t *flows, unsigned channels, size_t frames);
+int lsx_dsdpcm_engine_flow(lsx_dsdpcm_engine *, const sox_sample_t *ibuf, sox_sample_t *obuf,
+    size_t *in_frames, size_t *out_frames);
+/* Before the flows are stopped. */
+void lsx_dsdpcm_engine_destroy(lsx_dsdpcm_engine *);
+/* The worker team of the effects graph, made on the first call. */
+struct lsx_dsd_team *lsx_dsd_graph_team(void);
+void lsx_dsd_graph_team_end(void);
+/* 1 once if the lane source ended before its stream did: the native frames of
+ * the PCM that the graph took. */
+int lsx_dsd_graph_stopped(uint64_t *native);
 int lsx_dsdpcm_flow_lane(sox_effect_t *, const sox_sample_t *, sox_sample_t *,
     sox_sample_t *, size_t *, size_t *);
 int lsx_dsdpcm_drain_lane(sox_effect_t *, sox_sample_t *, sox_sample_t *, size_t *);

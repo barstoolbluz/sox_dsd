@@ -398,7 +398,10 @@ zero workers may run. One warning per affected channel gives requested and
 minimum effective workers over calls committing at least 4096 samples, with
 the cause when known. Short final calls are excluded and encoding continues.
 The report records actual backend and effective worker range for eligible calls. `--multi-threaded` enables concurrent channel flows
-where supported by the legacy SoX effects chain. With
+where supported by the legacy SoX effects chain. The decoders of DSD inputs
+use all threads, also for one channel, at both precisions. At standard
+precision a command with several effects chains (`:`) and a DSD-to-DSD
+conversion without effects use one thread per channel instead. With
 `--precision 64` it runs the front end and the modulator of every encoder
 channel, and every decoder channel, in their own threads, up to
 `OMP_NUM_THREADS` and the permitted CPUs. Speculative SDM-7 and SDM-12

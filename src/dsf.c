@@ -25,6 +25,7 @@
 #include <emmintrin.h>
 #endif
 #include "sox_i.h"
+#include "dsd_words.h"
 #include "dsd.h"
 #include "dsd_layout_i.h"
 #include "dsd_packed.h"
@@ -272,6 +273,24 @@ static size_t dsf_read(sox_format_t *ft, sox_sample_t *buf, size_t len)
 			dsf->block_pos = dsf->block_start;
 			dsf->block_start = 0;
 		}
+
+#ifdef LSX_DSD_WORDS_SSE2
+		if (dsf->chan_num <= 2 && !dsf->bit_pos && frames >= 8) {
+			size_t i, n = min(frames / 8, dsf->block_size - dsf->block_pos);
+			const uint8_t *a = dsf->block + dsf->block_pos;
+
+			if (dsf->chan_num == 1)
+				for (i = 0; i < n; ++i, buf += 8)
+					lsx_dsd_words_mono(a[i], buf);
+			else
+				for (i = 0; i < n; ++i, buf += 16)
+					lsx_dsd_words_stereo(a[i], a[dsf->block_size + i], buf);
+			dsf->block_pos += n;
+			frames -= 8 * n;
+			done += 8 * n;
+			continue;
+		}
+#endif
 
 		bits = min(frames, 8 - dsf->bit_pos);
 		dsf_read_bits(dsf, buf, dsf->bit_pos, bits);

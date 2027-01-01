@@ -124,6 +124,8 @@ def main():
             ('decode raw', [A, '-b', 24, '-r', 48000, None], 'raw', []),
             ('decode effects', [A, '-b', 24, '-r', 48000, None], 'wav', ['highpass', 20, 'gain', -1]),
             ('decode norm spool', ['--temp', shm, A, '-b', 24, '-r', 48000, None], 'wav', ['gain', '-n', -1]),
+            ('standard threads', ['--multi-threaded', A, '-b', 24, '-r', 48000, None], 'wav', []),
+            ('standard adapter threads', ['--multi-threaded', '-m', A, B, '-b', 24, '-r', 48000, None], 'wav', []),
             ('serial inputs', [A, A, '-b', 24, '-r', 48000, None], 'wav', []),
             ('chain transition', [A, '-b', 24, '-r', 48000, None], 'wav', ['trim', 0, .05, ':', 'trim', 0, .05]),
             ('encode', [W, '-r', 2822400, None], 'dsf', []),

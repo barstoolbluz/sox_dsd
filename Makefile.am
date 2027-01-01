@@ -316,7 +316,11 @@ check-dsd-failure-reports: all
 check-dsd-mandatory-growth: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_mandatory_growth.py" \
 	  --sox "$(abs_builddir)/src/sox"
-EXTRA_DIST += tests/dsd/test_failure_reports.py tests/dsd/test_mandatory_growth.py
+.PHONY: check-dsd-standard-threads
+check-dsd-standard-threads: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_standard_decode_threads.py" \
+	  --sox "$(abs_builddir)/src/sox"
+EXTRA_DIST += tests/dsd/test_failure_reports.py tests/dsd/test_mandatory_growth.py tests/dsd/test_standard_decode_threads.py
 
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all

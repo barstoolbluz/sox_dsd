@@ -188,7 +188,7 @@ static sox_bool dsd_input_lane = sox_false;
 /* P08: a decoder is owned by one physical input, not by the combiner or
  * a graph effect.  Reader metadata remains native throughout its lifetime. */
 typedef struct {
-  sox_dsd_decoder_t *decoder;
+  lsx_dsd_f64_decode decoder;
   sox_sample_t *native;
   sox_dsd_packed_block_t packed;
   sox_bool use_packed;
@@ -200,7 +200,8 @@ typedef struct {
   sox_bool native_length_known;
   uint64_t clips;
   double peak;
-  sox_bool eof, done, failed;
+  sox_bool eof, done, failed, threads_asked;
+  char broken[256];  /* the source failed: this after the PCM of what came */
 } dsd_input_adapter_t;
 
 typedef struct {
@@ -334,6 +335,7 @@ static sox_bool dsd_report_effect_args_conflict(int, char **, int, const char *)
 static sox_bool dsd_report_file_path_alias(const char *, const char *);
 static sox_bool dsd_report_multiple_output_alias(const char *, const char *);
 static int dsd_observe_input(file_t *f,const sox_sample_t *samples,size_t n);
+static void dsd_decode_failed_at(file_t *f,lsx_dsd_f64_decode *d,uint64_t pcm);
 
 /* Automatic planning is limited to DSD endpoints and DSD controls;
  * PCM-only SoX processing keeps its original execution path. */
@@ -488,6 +490,8 @@ static void cleanup(void)
   /* Effect stop has already captured graph conversion identities. Input
    * adapters are retired first, while native stream metadata is still live. */
   for (i=0;i<input_count;i++) dsd_adapter_destroy(files[i]);
+  /* Not on an exit in the middle of the graph's work. */
+  if (!effects_chain) lsx_dsd_graph_team_end();
   if (dsd_report_publish(user_abort?"cancelled":success?"complete":
       dsd_report_refused?"refused":"failed")!=SOX_SUCCESS)
     lsx_fail("--report publication failed");
@@ -772,15 +776,22 @@ static void dsd_adapter_destroy(file_t *f)
 {
   dsd_input_adapter_t *a=f->dsd_adapter;
   if (!a) return;
-  if (a->decoder)
-    lsx_dsd_report_note_decode(a->decoder,f->dsd_profile,f->dsd_level,
+  if (a->decoder.api) {
+    const int whole=a->decoder.finished;
+    lsx_dsd_f64_decode_quiesce(&a->decoder);
+    /* A stream that stopped early: the PCM that the graph took, or all
+     * that came of a source that failed. */
+    if (a->broken[0]) lsx_dsd_decoder_report_at(a->decoder.api,a->native_seen,a->decoder.pcm_seen);
+    else if (!whole) dsd_decode_failed_at(f,&a->decoder,a->decoder.pcm_seen);
+    lsx_dsd_report_note_decode(a->decoder.api,f->dsd_profile,f->dsd_level,
         a->clips,a->peak);
+  }
   if (UINT64_MAX-dsd_adapter_clips_total>=a->clips)
     dsd_adapter_clips_total+=a->clips;
   if (a->clips)
     lsx_warn("P08: '%s' adapter clipped %" PRIu64
         " graph samples (max magnitude %.9g)",f->filename,a->clips,a->peak);
-  sox_dsd_decoder_destroy(a->decoder);
+  lsx_dsd_f64_decode_destroy(&a->decoder);
   lsx_dsd_free(a->native);
   lsx_dsd_free(a->pcm);
   lsx_dsd_free(a->pcm_ref);
@@ -846,7 +857,7 @@ static int dsd_adapter_start(file_t *f)
   opt.profile=(sox_dsd_decode_profile_t)f->dsd_profile;
   opt.level=(sox_dsd_decode_level_t)f->dsd_level;
   opt.bandwidth=(sox_dsd_decode_bandwidth_t)f->dsd_bandwidth;
-  rc=(a->pcm_ref?lsx_dsd_decoder_create_paired:sox_dsd_decoder_create)(&opt,&a->decoder);
+  rc=(a->pcm_ref?lsx_dsd_f64_decode_init_paired:lsx_dsd_f64_decode_init)(&a->decoder,&opt,0,0);
   if (rc!=SOX_DSD_OK) {
     lsx_fail("P08: unable to create input decoder for '%s' (%d)",f->filename,(int)rc);
     lsx_dsd_free(a->native);lsx_dsd_free(a->pcm);lsx_dsd_free(a->pcm_ref);lsx_dsd_free(a);
@@ -861,11 +872,17 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref
   dsd_input_adapter_t *a=f->dsd_adapter;
   size_t total=0;
   SOX_SAMPLE_LOCALS;
+  if (!a->threads_asked) {
+    /* Only now: the whole graph and the output have their memory. */
+    a->threads_asked=sox_true;
+    lsx_dsd_f64_decode_threads(&a->decoder,lsx_dsd_graph_team());
+    lsx_dsd_memory_mark();
+  }
   while (total<frames && !a->done && !a->failed) {
     size_t made=DSD_ADAPTER_PCM_FRAMES, used=0, j;
     sox_dsd_status_t rc;
     if (made>frames-total) made=frames-total;
-    if (!a->eof && a->cursor==a->pending) {
+    if (!a->eof && !a->broken[0] && a->cursor==a->pending) {
       size_t samples=0;
       sox_dsd_status_t read_status=SOX_DSD_OK;
       if (a->use_packed) {
@@ -875,16 +892,17 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref
         else if (read_status==SOX_DSD_DONE)
           samples=0;
         else {
-          lsx_fail("P16: packed input read failed for '%s' (%d)",
+          snprintf(a->broken,sizeof(a->broken),"P16: packed input read failed for '%s' (%d)",
               f->filename,(int)read_status);
-          a->failed=sox_true;break;
+          continue;
         }
       } else
         samples=sox_read(f->ft,a->native,DSD_ADAPTER_NATIVE_FRAMES*a->channels);
       if (samples%a->channels || (!samples && f->ft->sox_errno)) {
-        lsx_fail("P08: input read failed for '%s': %s",f->filename,
+        snprintf(a->broken,sizeof(a->broken),"P08: input read failed for '%s': %s",f->filename,
             f->ft->sox_errno?sox_strerror(f->ft->sox_errno):"incomplete channel frame");
-        a->failed=sox_true;break;
+        a->cursor=a->pending=0;
+        continue;
       }
       if (!a->use_packed && !dsd_observe_input(f,a->native,samples)) {
         lsx_fail("P14: native source observation counter failed");
@@ -901,16 +919,23 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref
       a->native_seen+=a->pending;
       if (!samples) {
         if (a->native_length_known && a->native_seen!=a->native_expected) {
-          lsx_fail("P08: premature native EOF in '%s' (read %" PRIu64
+          snprintf(a->broken,sizeof(a->broken),"P08: premature native EOF in '%s' (read %" PRIu64
               " of %" PRIu64 " frames)",f->filename,a->native_seen,a->native_expected);
-          a->failed=sox_true;break;
+          continue;
         }
         a->eof=sox_true;
       }
     }
-    if (a->eof && a->cursor==a->pending) {
-      rc=out_ref?lsx_dsd_decoder_finish_ref(a->decoder,a->pcm,a->pcm_ref,&made):
-          sox_dsd_decoder_finish(a->decoder,a->pcm,&made);
+    if (a->broken[0]) {
+      /* A failed source, after all PCM of what came: at the same place for
+       * every read-ahead. */
+      rc=lsx_dsd_f64_decode_flush_ref(&a->decoder,a->pcm,out_ref?a->pcm_ref:NULL,&made);
+      if (rc!=SOX_DSD_OK || !made) {
+        lsx_fail("%s",a->broken);
+        a->failed=sox_true;break;
+      }
+    } else if (a->eof && a->cursor==a->pending) {
+      rc=lsx_dsd_f64_decode_finish_ref(&a->decoder,a->pcm,out_ref?a->pcm_ref:NULL,&made);
       if (rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) {
         lsx_fail("P08: input decoder finalization failed for '%s' (%d)",
             f->filename,(int)rc);
@@ -919,14 +944,10 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref
       if (rc==SOX_DSD_DONE) a->done=sox_true;
     } else {
       used=a->pending-a->cursor;
-      rc=out_ref ? (a->use_packed ? lsx_dsd_decoder_process_packed_ref(a->decoder,
-          &a->packed,a->cursor,&used,a->pcm,a->pcm_ref,&made) :
-          lsx_dsd_decoder_process_ref(a->decoder,
-              a->native+a->cursor*a->channels,&used,a->pcm,a->pcm_ref,&made)) :
-          a->use_packed ? sox_dsd_decoder_process_packed(a->decoder,
-          &a->packed,a->cursor,&used,a->pcm,&made) :
-          sox_dsd_decoder_process(a->decoder,
-              a->native+a->cursor*a->channels,&used,a->pcm,&made);
+      rc=a->use_packed ? lsx_dsd_f64_decode_process_packed_ref(&a->decoder,
+          &a->packed,a->cursor,&used,a->pcm,out_ref?a->pcm_ref:NULL,&made) :
+          lsx_dsd_f64_decode_process_ref(&a->decoder,
+              a->native+a->cursor*a->channels,&used,a->pcm,out_ref?a->pcm_ref:NULL,&made);
       if ((rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) ||
           (!made && !used)) {
         lsx_fail("P08: input decoder stalled for '%s' (%d)",f->filename,(int)rc);
@@ -947,6 +968,7 @@ static size_t dsd_adapter_read(file_t *f,sox_sample_t *out,sox_sample_t *out_ref
         if (f->dsd_clip==LSX_DSD_CLIP_ERROR) {
           lsx_fail("P08: --dsd-clip error in input adapter '%s' (magnitude %.9g)",
               f->filename,magnitude);
+          a->decoder.pcm_seen-=made-j/a->channels;
           a->failed=sox_true;break;
         }
       }
@@ -4666,9 +4688,24 @@ static void dsd_source_report_at(file_t *f,uint64_t frames)
     if (got!=want || !dsd_observe_input(f,block,got)) break;
     frames-=got/channels;
   }
-  if (!frames && f->dsd_source_stats) lsx_dsd_stats_destroy(reached);
+  if (!frames) lsx_dsd_stats_destroy(reached);
   else {
     lsx_dsd_stats_destroy(f->dsd_source_stats);f->dsd_source_stats=reached;
+  }
+}
+/* The same after the effects graph ended before its source, over the inputs
+ * that the combiner put after each other. */
+static void dsd_graph_source_report(void)
+{
+  uint64_t left;
+  size_t i;
+  if (!lsx_dsd_graph_stopped(&left) || !is_serial(combine_method)) return;
+  for (i=0;i<input_count;++i) {
+    const sox_signalinfo_t *signal=&files[i]->ft->signal;
+    const uint64_t length=signal->length==SOX_UNSPEC || signal->length==SOX_UNKNOWN_LEN ||
+        !signal->channels?UINT64_MAX:signal->length/signal->channels;
+    if (left<length) dsd_source_report_at(files[i],left);
+    left-=min(left,length);
   }
 }
 /* The job failed downstream of the decoder, at its PCM frame pcm. */
@@ -7155,6 +7192,35 @@ done:
   return ok;
 }
 
+/* For the worker team of the decoders, which starts with the first input:
+ * what the effects graph can still claim. An output in memory counts with its
+ * size; with an effect that can make it longer, the size is unknown. */
+static void standard_graph_memory(void)
+{
+  static char const *const kept[]={"allpass","band","bandpass","bandreject","bass","biquad",
+    "channels","compand","contrast","dcshift","deemph","dither","dsdpcm","equalizer","fade","fir",
+    "firfit","gain","highpass","hilbert","loudness","lowpass","mcompand","norm","overdrive","pcmdsd",
+    "rate","remix","riaa","sinc","stat","stats","swap","treble","tremolo","trim","vol"};
+  const sox_format_t *out=ofile->ft;
+  const unsigned bits=out->encoding.bits_per_sample;
+  unsigned channels=out->signal.channels;
+  double seconds=0.,bytes;
+  size_t i,j;
+  for (i=0;i<input_count;++i) {
+    const sox_signalinfo_t *in=&files[i]->ft->signal;
+    const double one=(double)in->length/max(in->channels,1u)/in->rate;
+    channels=max(channels,in->channels);
+    if (!in->length || in->length==SOX_UNSPEC || in->length==SOX_UNKNOWN_LEN) seconds=HUGE_VAL;
+    else seconds=is_serial(combine_method)?seconds+one:max(seconds,one);
+  }
+  for (i=1;i+1<effects_chain->length;++i) {  /* not the input and the output */
+    for (j=0;j<array_length(kept) && strcmp(kept[j],effects_chain->effects[i]->handler.name);++j);
+    if (j==array_length(kept)) seconds=HUGE_VAL;
+  }
+  bytes=seconds*out->signal.rate*out->signal.channels*(bits?bits:64)/8+out->signal.channels*16384.+1048576.;
+  lsx_dsd_memory_optional(channels,NULL,0,ofile->filename,bytes<4e18?(uint64_t)bytes:UINT64_MAX);
+}
+
 static int process(void)
 {         /* Input(s) -> Balancing -> Combiner -> Effects -> Output */
   int flow_status, graph_prepared=0;
@@ -7334,6 +7400,7 @@ static int process(void)
 #endif
 #endif
 
+  if (dsd_runtime_active) standard_graph_memory();
   setsig(SIGTERM, sigint); /* Stop gracefully, as soon as we possibly can. */
   setsig(SIGINT , sigint); /* Either skip current input or behave as SIGTERM. */
   if (very_first_effchain) {
@@ -9430,6 +9497,7 @@ int main(int argc, char **argv)
     if (user_abort) finalization_failed = 1;
     if (effects_chain) sox_delete_effects_chain(effects_chain);
     effects_chain = NULL;
+    dsd_graph_source_report();
     if (finalization_failed) {
       delete_eff_chains();
       cleanup(); /* On failure, cleanup removes a partial regular output. */

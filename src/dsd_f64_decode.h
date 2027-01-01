@@ -11,6 +11,7 @@ typedef struct {
   uint64_t native_expected, pcm_expected;
   sox_dsd_status_t error;
   int length_known, finishing, finished, paired;
+  int borrowed;                          /* the lanes belong to the caller */
   sox_dsd_decode_options_t options;
   uint64_t charge;                       /* ledger bytes of api */
   struct lsx_dsd_f64_decode_team *team;  /* NULL: serial */
@@ -33,6 +34,12 @@ sox_dsd_status_t lsx_dsd_f64_decode_finish(lsx_dsd_f64_decode *d,
  * words are those of the serial decoder; only their delay differs. */
 struct lsx_dsd_team;
 int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *,struct lsx_dsd_team *);
+/* The same over the caller's pristine single-channel decoders, one per channel
+ * and created from these options with channels 1: they give the same words as
+ * by themselves. The caller keeps them and destroys them after d. Returns 1 if
+ * d works; 0 leaves the decoders as they were. */
+int lsx_dsd_f64_decode_lanes(lsx_dsd_f64_decode *d,const sox_dsd_decode_options_t *,
+    int paired,sox_dsd_decoder_t *const *lanes,struct lsx_dsd_team *team);
 void lsx_dsd_f64_decode_quiesce(lsx_dsd_f64_decode *);
 /* A native source that failed: the PCM of the frames that came, without an
  * end of the stream; 0 frames: no more. */

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""OI-W7-03: a failed binary64 job reports the same for every thread count.
+"""OI-W7-03: a failed job reports the same for every thread count.
 
 Every failure that a user can cause is made here: an overload with
 --dsd-clip error in one or both channels, at every rate and for every
 encoder, a word that is not finite, a damaged FLAC source, and a reconstructed
-excursion. The messages and the --report file with 1, 2 and 5 threads must be
+excursion; at standard precision, a decode that fails in the lane source, in the
+input adapter or behind it, and a graph that ends early. The messages and the --report file with 1, 2 and 5 threads must be
 equal: the failed frame, its channel and cause, what was read, made and
 written before it, and the source statistics. Worker counts and seconds are
 facts of a run and are left out. The failed frame must also be the first one.
@@ -88,23 +89,23 @@ def main():
             raw[92 + (2 * k + 1) * 4096:92 + (2 * k + 2) * 4096] = b'\xff' * 4096
         (d / 'hot.dsf').write_bytes(raw)
 
-        def case(name, args, want):
+        def case(name, args, want, precision='64', rc=2, stdin=None):
             nonlocal failed, cases
             cases += 1
             seen = []
             for threads in (1, 2, 5):
                 report = d / 'report.json'
                 report.unlink(missing_ok=True)
-                r = subprocess.run([sox, '-R', '--multi-threaded', '--precision', '64', '--report', report,
+                r = subprocess.run([sox, '-R', '--multi-threaded', '--precision', precision, '--report', report,
                                     *map(str, args)], env={**env0, 'OMP_NUM_THREADS': str(threads)},
-                                   capture_output=True, text=True, errors='replace')
+                                   input=stdin, capture_output=True)
                 doc = json.loads(report.read_text())
                 doc.pop('warnings', None)
-                lines = [x for x in r.stderr.splitlines() if 'workers requested' not in x]
+                lines = [x for x in r.stderr.decode('utf-8', 'replace').splitlines() if 'workers requested' not in x]
                 seen.append((r.returncode, lines, doc))
             first = seen[0]
             bad = []
-            if first[0] != 2 or not re.search(want, '\n'.join(first[1])):
+            if first[0] != rc or not re.search(want, '\n'.join(first[1])):
                 bad.append(f'rc {first[0]}, no {want!r} in {first[1][-3:]}')
             for threads, other in zip((2, 5), seen[1:]):
                 if first[:2] != other[:2]:
@@ -142,6 +143,27 @@ def main():
         case('excursion, effects and encoder', [*strict, d / 'hot.dsf', '-r', 5644800, out, 'bass', 1], 'excursion at frame')
         for auto in ([], ['--auto-headroom']):
             case(f'excursion, transcode {auto}', [*auto, *strict, d / 'hot.dsf', '-r', 5644800, out], 'excursion at frame')
+        # The worker team of the standard-precision decode (OI-PERF-05).
+        short = bytearray((d / 'hot.dsf').read_bytes())
+        short = bytes(short[:len(short) * 2 // 5])
+        std, wav24 = {'precision': '32'}, ['-b', 24, d / 'o.wav']
+        hot, quiet = d / 'hot.dsf', d / 'quiet.dsf'
+        for rate in (44100, 96000, 352800):
+            case(f'standard, excursion, {rate}', [*strict, hot, '-r', rate, *wav24],
+                 'dsd-clip error: channel 1,', **std)
+        case('standard, excursion before the encoder', [*strict, hot, '-r', 5644800, out, 'bass', 1],
+             'dsd-clip error: channel 1,', **std)
+        case('standard, excursion in an input adapter', [*strict, '-v', 1.5, hot, '-r', 88200, *wav24],
+             'dsd-clip error in input adapter', **std)
+        case('standard, excursion, mixing', [*strict, '-m', '-v', 1, quiet, '-v', 1.5, hot, '-r', 88200, *wav24],
+             'dsd-clip error in input adapter', **std)
+        for args in (['-t', 'dsf', '-'], ['-v', .9, '-t', 'dsf', '-'], ['-m', quiet, '-t', 'dsf', '-']):
+            lane = args[0] == '-t'  # the lane source takes the end as it comes (OI-IO-13)
+            case(f'standard, source cut short, {args[0]}', [*args, '-r', 88200, *wav24],
+                 '' if lane else 'premature', stdin=short, rc=0 if lane else 2, **std)
+        for args in ([quiet], ['-v', .9, quiet], ['-m', quiet, quiet], [quiet, quiet]):
+            case(f'standard, the graph ends early, {len(args)}', [*args, '-r', 88200, *wav24, 'trim', 0, .4], '', rc=0, **std)
+        case('standard, disk full', [quiet, '-r', 88200, '-t', 'wav', '-b', 24, '/dev/full'], 'write failed', **std)
     print(f'{"FAIL" if failed else "PASS"} failure reports: {cases} cases, {failed} failed')
     return bool(failed)
 

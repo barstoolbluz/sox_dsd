@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""OI-W7-03, OI-W10-18: what a binary64 job claims as it goes is bounded.
+"""OI-W7-03, OI-W10-18: what a job claims as it goes is bounded.
 
 Worker teams are optional: they take memory only if a bound of everything
 that the job itself can still claim stays free (lsx_dsd_memory_optional in
 src/libsox_i.c). -V4 prints the bytes claimed after that point and the bytes
-kept for them. The first must stay within the second for every route, clock
+kept for them, for the binary64 runners and for the standard-precision decode
+on a team. The first must stay within the second for every route, clock
 and rate, with 1, 2 and 6 channels, with codecs, and with the spool and the
 output in memory. It must not depend on the length of the stream, and neither
 must the resident size of a decode, at both precisions.
@@ -35,14 +36,14 @@ def main():
         def make(*args):
             subprocess.run([sox, '-R', *map(str, args)], check=True, env=env, capture_output=True)
 
-        def case(name, *args):
+        def case(name, *args, precision=64):
             nonlocal failed, cases
             cases += 1
-            r = subprocess.run([sox, '-R', '-V4', '--multi-threaded', '--precision', '64', *map(str, args)],
+            r = subprocess.run([sox, '-R', '-V4', '--multi-threaded', '--precision', str(precision), *map(str, args)],
                                env=env, capture_output=True, text=True, errors='replace')
             got = re.search(r'memory after the optional claims: (\d+) of (\d+) bytes', r.stderr)
             grown = int(got[1]) if got else 0
-            if r.returncode or (got and grown > int(got[2])):
+            if r.returncode or not (got or precision == 64) or (got and grown > int(got[2])):
                 failed += 1
                 print('FAIL', name, r.returncode, got and got[0], r.stderr[-300:] if r.returncode else '', flush=True)
             return grown
@@ -58,6 +59,15 @@ def main():
                 for rate in (44100, 48000, 96000, 192000, 384000, 705600):
                     worst = max(worst, case(f'decode {ch}ch DSD{64 * clock} to {rate}', dsd, '-r', rate,
                                             '-e', 'float', '-b', 64, d / 'o.wav') / ch)
+                    for name, before, after in (('', (), ()), (', input volume', ('-v', .5), ()),
+                                                (', effects', (), ('bass', 1, 'rate', 44100))):
+                        worst = max(worst, case(f'standard decode {ch}ch DSD{64 * clock} to {rate}{name}',
+                            '--dsd-layout-loss', 'warn', *before, dsd, '-r', rate, '-b', 24, d / 'o.wav', *after,
+                            precision=32) / ch)
+                if clock == 1:
+                    for where in (d, m):
+                        case(f'standard decode, encode {ch}ch', dsd, '-r', 5644800, where / 'o.dff', 'bass', 1,
+                             precision=32)
                 for to in (1, 2, 16):
                     if to != clock:
                         case(f'transcode {ch}ch {clock} to {to}', dsd, '-r', 2822400 * to, d / 'o.dff')
