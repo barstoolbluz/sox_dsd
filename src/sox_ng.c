@@ -477,14 +477,8 @@ static void cleanup(void)
     if (env_opts && *env_opts)
       lsx_report("used "SOX_OPTS"=%s", env_opts);
   }
-  if (pending_output.path) {
-    /* A graph-start failure other than memory admission retains the
-     * historical open-and-cleanup behavior. A memory refusal never opens
-     * the destination, including a previously existing target. */
-    if (pending_output.graph_started && !lsx_dsd_memory_refused()) {
-      if (commit_output_file()) dsd_report_observe_output(ofile->ft);
-    } else discard_pending_output();
-  }
+  /* A job that fails before its output is opened leaves the path alone. */
+  if (pending_output.path) discard_pending_output();
   /* Effect stop has already captured graph conversion identities. Input
    * adapters are retired first, while native stream metadata is still live. */
   for (i=0;i<input_count;i++) dsd_adapter_destroy(files[i]);
@@ -4006,6 +4000,7 @@ static void preflight_dsd(void)
        !strcmp(active->precision_route,"native-binary64-graph") ||
        !strcmp(active->precision_route,"native-binary64-transcode"))) {
     dsd_native_pcm_active=sox_true;
+    lsx_dsd_stage_allow();
     dsd_runtime_plan=*active;
     memset(active,0,sizeof(*active));
     dsd_runtime_active=sox_true;
@@ -4874,7 +4869,6 @@ static int dsd_run_native_pcm(void)
         ofile->ft->signal.channels!=plan->output_channels ||
         ofile->ft->encoding.encoding!=plan->output_encoding ||
         ofile->ft->encoding.bits_per_sample!=plan->output_bits) {
-      lsx_dsd_stage_refused();
       lsx_fail("native PCM64: output handler changed the planned format");goto done;
     }
   } else {
@@ -6739,7 +6733,6 @@ static int graph_open_output(const graph_source *source,const sox_signalinfo_t *
         ofile->ft->signal.channels!=plan->output_channels ||
         ofile->ft->encoding.encoding!=plan->output_encoding ||
         ofile->ft->encoding.bits_per_sample!=plan->output_bits) {
-      lsx_dsd_stage_refused();
       lsx_fail("binary64 graph: output handler changed the planned format");return 0;
     }
     return 1;
@@ -7139,7 +7132,6 @@ static int process(void)
        ofile->ft->signal.channels!=dsd_runtime_plan.output_channels ||
        ofile->ft->encoding.encoding!=dsd_runtime_plan.output_encoding ||
        ofile->ft->encoding.bits_per_sample!=dsd_runtime_plan.output_bits)) {
-    lsx_dsd_stage_refused();
     lsx_fail("P08: output handler disagrees with preflight domain/rate/channel/encoding");
     exit(2);
   }

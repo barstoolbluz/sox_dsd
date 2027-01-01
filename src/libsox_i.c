@@ -23,6 +23,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <inttypes.h>
+#include <signal.h>
 
 #if defined(__linux__)
   #include <fcntl.h>
@@ -522,6 +523,8 @@ int lsx_dsd_resident_admit(uint64_t minimum,uint64_t untracked)
   return 1;
 }
 
+static void stage_writeback(uint64_t pos);
+
 /* Keep dirty regular-file cache bounded on tight budgets. The admitted
  * resident allowance includes 1 MiB of dirty cache.
  * Do not change ordinary jobs, and do not discard tmpfs pages (they were
@@ -534,6 +537,7 @@ int lsx_dsd_cache_checkpoint(sox_format_t *ft,size_t bytes)
   struct statfs fs;
   uint64_t pos=ft->tell_off;
   int fd,rc;
+  if(pos<=UINT64_MAX-bytes)stage_writeback(pos+bytes);
   if(!dsd_mem_active || dsd_mem_limit>=UINT64_C(128)*1024*1024 ||
      !bytes || !ft->seekable || ft->io_type!=lsx_io_file ||
      !ft->fp || !ft->filename || !*ft->filename || pos>UINT64_MAX-bytes ||
@@ -780,7 +784,6 @@ static int dsd_disk_reserve(FILE *fp, uint64_t bytes, uint64_t *charged, const c
       }
     }
     if (rc) {
-      lsx_dsd_stage_refused();
       lsx_fail("%s: disk reservation failed: %s",what,strerror(rc));
       errno=rc;
       return -1;
@@ -877,6 +880,12 @@ int lsx_dsd_spool_close(FILE *fp,uint64_t *charged)
   return rc;
 }
 
+/* DSD jobs (they have the ledger) and binary64 jobs replace their output
+ * only when they succeed, and clean up by file identity. */
+static int dsd_stage_allow;
+void lsx_dsd_stage_allow(void) {dsd_stage_allow=1;}
+int lsx_dsd_stage_allowed(void) {return dsd_stage_allow || lsx_dsd_memory_active();}
+
 /* Resolve the actual target once, while the output descriptor is retained.
  * Never follow a later symlink to decide which file to remove. */
 void lsx_dsd_output_target_capture(lsx_dsd_output_target *target,
@@ -886,9 +895,7 @@ void lsx_dsd_output_target_capture(lsx_dsd_output_target *target,
 #if defined(__linux__)
   struct stat opened,entry;
   if (!ft || (strcmp(ft->handler.names[0],"dsf") &&
-      strcmp(ft->handler.names[0],"dff") &&
-      (!lsx_dsd_memory_active() || (strcmp(ft->handler.names[0],"wav") &&
-       !lsx_dsd_codec_handler(&ft->handler))))) return;
+      strcmp(ft->handler.names[0],"dff") && !lsx_dsd_stage_allowed())) return;
   target->active=1;
   if (!ft->fp || ft->fp==stdout || ft->io_type!=lsx_io_file ||
       !ft->filename || !*ft->filename ||
@@ -923,13 +930,13 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
   memset(target,0,sizeof(*target));
 }
 
-/* Replacement of an existing regular output of a ledger-controlled job.
+/* Replacement of an existing regular output of a DSD or binary64 job.
  * The writer gets a new file in the directory of the resolved target, and
- * only a completed job renames it over the target. A resource or preflight
- * refusal after the open therefore leaves the previous file as it was. Any
- * other failure removes it, as an in-place writer does. The new file
- * has no name until then where the filesystem supports that (O_TMPFILE), so
- * even a killed job leaves nothing behind. Where the target's owner, mode or
+ * only a completed job renames it over the target, after the data reached the
+ * disk. Every failure and every signal therefore leaves the previous file as
+ * it was. The new file has no name until then where the filesystem supports
+ * that (O_TMPFILE), so even a killed job leaves nothing behind; elsewhere a
+ * fatal signal that can be caught removes it. Where the target's owner, mode or
  * extended attributes cannot be reproduced, its directory is not writable,
  * or the filesystem has less free space than the existing file occupies,
  * the caller overwrites in place, as before 2.0.2. */
@@ -938,8 +945,38 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *target,int failed)
 #ifndef AT_SYMLINK_FOLLOW
 #define AT_SYMLINK_FOLLOW 0x400
 #endif
-static struct {char *target,*name;int fd,active,keep;dev_t device;ino_t inode;}
-    dsd_stage={NULL,NULL,-1,0,0,0,0};
+static struct {char *target,*name;int fd,active;dev_t device;ino_t inode;
+    uint64_t sent;} dsd_stage={NULL,NULL,-1,0,0,0,0};
+
+/* The named temporary file, for the handler of a signal that ends SoX. */
+static char *volatile dsd_stage_doomed;
+static const int dsd_stage_signals[]={SIGHUP,SIGINT,SIGQUIT,SIGTERM};
+
+static void stage_signal(int sig)
+{
+  char *name=dsd_stage_doomed;
+  if (name) unlink(name);
+  raise(sig); /* SA_RESETHAND: the default action, once this returns */
+}
+
+/* Only a default action is replaced: an ignored SIGHUP stays ignored, and the
+ * command's own SIGINT and SIGTERM handlers end the job in order. */
+static void stage_guard(char *name)
+{
+  struct sigaction now,want;
+  size_t i;
+  dsd_stage_doomed=name;
+  for (i=0;i<array_length(dsd_stage_signals);++i) {
+    if (sigaction(dsd_stage_signals[i],NULL,&now)) continue;
+    memset(&want,0,sizeof(want));
+    sigemptyset(&want.sa_mask);
+    if (name && now.sa_handler==SIG_DFL) {
+      want.sa_handler=stage_signal;want.sa_flags=SA_RESETHAND;
+    } else if (!name && now.sa_handler==stage_signal) want.sa_handler=SIG_DFL;
+    else continue;
+    sigaction(dsd_stage_signals[i],&want,NULL);
+  }
+}
 
 static int stage_attributes(int from,int to,const struct stat *want)
 {
@@ -980,7 +1017,7 @@ int lsx_dsd_stage_output(const char *path)
   char *target=NULL,*name=NULL,*slash,link[64];
   size_t dir;
   int from=-1,fd=-1,keep=-1;
-  if (!lsx_dsd_memory_active() || dsd_stage.active || !path || !*path ||
+  if (!lsx_dsd_stage_allowed() || dsd_stage.active || !path || !*path ||
       !(target=realpath(path,NULL))) return -1;
   /* The access that opening the file itself for writing needs. */
   from=open(target,O_RDWR|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
@@ -1012,7 +1049,8 @@ int lsx_dsd_stage_output(const char *path)
     goto done;
   }
   dsd_stage.target=target;dsd_stage.name=name;dsd_stage.fd=keep;dsd_stage.active=1;
-  dsd_stage.keep=0;dsd_stage.device=st.st_dev;dsd_stage.inode=st.st_ino;
+  dsd_stage.device=st.st_dev;dsd_stage.inode=st.st_ino;dsd_stage.sent=0;
+  if (name) stage_guard(name);
   target=name=NULL;
   lsx_debug("output is staged beside the existing file");
 done:
@@ -1023,17 +1061,42 @@ done:
 
 int lsx_dsd_stage_active(void) {return dsd_stage.active;}
 
-/* The job was refused, not started and failed. A refused memory claim is
- * known without this call. */
-void lsx_dsd_stage_refused(void) {dsd_stage.keep=1;}
+/* Start the disk writes of the staged file early, without waiting for them, so
+ * that the flush before the rename has little left to do. */
+static void stage_writeback(uint64_t pos)
+{
+#ifdef SYNC_FILE_RANGE_WRITE
+  const uint64_t interval=UINT64_C(1)*1024*1024;
+  if (!dsd_stage.active || pos/interval<=dsd_stage.sent/interval) return;
+  (void)sync_file_range(dsd_stage.fd,(off_t)dsd_stage.sent,
+      (off_t)(pos-dsd_stage.sent),SYNC_FILE_RANGE_WRITE);
+  dsd_stage.sent=pos;
+#else
+  (void)pos;
+#endif
+}
+
+/* NULL if a rename may replace the target: it is still the file that was
+ * checked, or it is gone. */
+static const char *stage_target_issue(void)
+{
+  struct stat entry;
+  if (lstat(dsd_stage.target,&entry)) return errno==ENOENT?NULL:strerror(errno);
+  return entry.st_dev==dsd_stage.device && entry.st_ino==dsd_stage.inode?NULL:
+      "another program replaced it during the job";
+}
 
 /* After the writer closed its stream. */
 int lsx_dsd_stage_finish(int success)
 {
   int rc=0,saved=0;
+  const char *issue=NULL;
   if (!dsd_stage.active) return 0;
   if (success) {
-    if (!dsd_stage.name) {
+    do rc=fsync(dsd_stage.fd); while (rc && errno==EINTR);
+    if (rc) saved=errno;
+    else if ((issue=stage_target_issue())) rc=-1;
+    if (!rc && !dsd_stage.name) {
       const char *slash=strrchr(dsd_stage.target,'/');
       const size_t dir=(size_t)(slash-dsd_stage.target)+1;
       char from[64];
@@ -1048,19 +1111,15 @@ int lsx_dsd_stage_finish(int success)
         if (rc && errno!=EEXIST) break;
       }
       if (rc) {saved=errno;free(dsd_stage.name);dsd_stage.name=NULL;}
+      else stage_guard(dsd_stage.name);
     }
     if (!rc && rename(dsd_stage.name,dsd_stage.target)) {rc=-1;saved=errno;}
     if (rc) lsx_fail("cannot replace `%s': %s; the existing file is unchanged",
-        dsd_stage.target,strerror(saved));
-  }
-  if (!success && !dsd_stage.keep && !lsx_dsd_memory_refused()) {
-    struct stat entry;
-    if (!lstat(dsd_stage.target,&entry) && entry.st_dev==dsd_stage.device &&
-        entry.st_ino==dsd_stage.inode && unlink(dsd_stage.target))
-      lsx_warn("cannot remove failed DSD output: %s",strerror(errno));
+        dsd_stage.target,issue?issue:strerror(saved));
   }
   if ((!success || rc) && dsd_stage.name && unlink(dsd_stage.name) && errno!=ENOENT)
     lsx_warn("cannot remove temporary output `%s': %s",dsd_stage.name,strerror(errno));
+  stage_guard(NULL);
   close(dsd_stage.fd);
   free(dsd_stage.target);free(dsd_stage.name);
   dsd_stage.target=dsd_stage.name=NULL;dsd_stage.fd=-1;dsd_stage.active=0;
@@ -1069,7 +1128,7 @@ int lsx_dsd_stage_finish(int success)
 #else
 int lsx_dsd_stage_output(const char *path) {(void)path;return -1;}
 int lsx_dsd_stage_active(void) {return 0;}
-void lsx_dsd_stage_refused(void) {}
+static void stage_writeback(uint64_t pos) {(void)pos;}
 int lsx_dsd_stage_finish(int success) {(void)success;return 0;}
 #endif
 

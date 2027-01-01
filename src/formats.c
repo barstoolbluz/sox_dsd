@@ -1660,7 +1660,7 @@ static sox_format_t * open_write(
       /* For a legacy DSD conversion to a non-managed destination, record
        * ownership at the actual exclusive open, not from a pathname probe
        * alone. Existing native/WAV target cleanup retains its own contract. */
-      if (!buffer && !buffer_ptr && lsx_dsd_memory_active() &&
+      if (!buffer && !buffer_ptr && lsx_dsd_stage_allowed() &&
           strcmp(handler->names[0],"dsf") && strcmp(handler->names[0],"dff") &&
           strcmp(handler->names[0],"wav") && lstat(path,&st) && errno==ENOENT) {
         int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0666);
@@ -1670,7 +1670,7 @@ static sox_format_t * open_write(
           ft->fp=fdopen(fd,"w+b");
           if (!ft->fp) close(fd);
         }
-      } else if (!buffer && !buffer_ptr && lsx_dsd_memory_active() &&
+      } else if (!buffer && !buffer_ptr && lsx_dsd_stage_allowed() &&
           !stat(path,&st) && S_ISREG(st.st_mode) &&
           (staged=lsx_dsd_stage_output(path))>=0) {
         ft->fp=fdopen(staged,"w+b");
@@ -1678,7 +1678,6 @@ static sox_format_t * open_write(
           /* Nothing was written: give up the stage and keep the old file. */
           const int e=errno;
           close(staged);
-          lsx_dsd_stage_refused();
           lsx_dsd_stage_finish(0);
           errno=e;
         }
@@ -1758,7 +1757,8 @@ static sox_format_t * open_write(
   /* Read and write starters can change their formats. Codec startup
    * cleanup owns only a path actually created exclusively by this call.
    * Existing paths (including link targets) must not be removed. */
-  if (!lsx_dsd_codec_handler(&ft->handler)
+  if (!strcmp(ft->handler.names[0],"dsf") || !strcmp(ft->handler.names[0],"dff") ||
+      !strcmp(ft->handler.names[0],"wav")
 #if defined(HAVE_UNISTD_H) && defined(HAVE_FCNTL_H) && !defined(_WIN32)
       || created_empty_candidate
 #endif
@@ -1766,7 +1766,6 @@ static sox_format_t * open_write(
     lsx_dsd_output_target_capture(&target,ft);
   if (ft->handler.startwrite && (ft->handler.startwrite)(ft) != SOX_SUCCESS){
     lsx_fail("can't open output file `%s': %s", ft->filename, ft->sox_errstr);
-    if (lsx_dsd_codec_handler(&ft->handler)) lsx_dsd_stage_refused();
     lsx_dsd_output_target_release(&target,1);
     goto error;
   }
@@ -1899,7 +1898,7 @@ static int native_stage(const char *path,FILE *stream)
   if (fd<0) return 0;
   ok=dup3(fd,fileno(stream),O_CLOEXEC)>=0;
   close(fd);
-  if (!ok) {lsx_dsd_stage_refused();lsx_dsd_stage_finish(0);}
+  if (!ok) lsx_dsd_stage_finish(0);
   return ok;
 #else
   (void)path;(void)stream;

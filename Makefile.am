@@ -300,6 +300,13 @@ check-dsd-f64-outputs: all
 	  --sox "$(abs_builddir)/src/sox"
 EXTRA_DIST += tests/dsd/test_f64_outputs.py
 
+# OI-W10-17: a job that fails or is stopped keeps the file it would replace.
+.PHONY: check-dsd-output-replacement
+check-dsd-output-replacement: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_output_replacement.py" \
+	  --sox "$(abs_builddir)/src/sox"
+EXTRA_DIST += tests/dsd/test_output_replacement.py
+
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all
 	$(MAKE) -C test dsd_test_sdm_lane$(EXEEXT)

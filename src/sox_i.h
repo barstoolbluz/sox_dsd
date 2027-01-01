@@ -116,8 +116,9 @@ void lsx_dsd_output_target_release(lsx_dsd_output_target *,int failed);
 /* Descriptor of a new file that replaces the existing regular output `path'
  * when the job succeeds, or -1: open the path itself. */
 int lsx_dsd_stage_output(const char *path);
+void lsx_dsd_stage_allow(void); /* also without the memory ledger */
+int lsx_dsd_stage_allowed(void);
 int lsx_dsd_stage_active(void);
-void lsx_dsd_stage_refused(void);
 int lsx_dsd_stage_finish(int success);
 int lsx_dsd_lane_reuse_sink(sox_effects_chain_t *,sox_effect_t **,sox_signalinfo_t const *);
 int lsx_flanger_lane_pairable(sox_effect_t const *);
