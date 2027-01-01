@@ -549,7 +549,9 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       }
       if (block && !ctx->mid_cap) {
         const size_t bytes = (size_t)ctx->cfg.channels * MID_WIDE * sizeof(double);
-        double *wide = lsx_dsd_memory_fits(bytes) ? lsx_dsd_malloc(bytes) : NULL;
+        /* The caller of the sample form runs one decoder per channel and needs
+         * the same counts from each, so its block size cannot depend on a claim. */
+        double *wide = packed && lsx_dsd_memory_fits(bytes) ? lsx_dsd_malloc(bytes) : NULL;
         ctx->mid_cap = wide ? MID_WIDE : MID_BLOCK;
         if (ctx->cfg.channels == 1) lsx_rate_f64_batch(ctx->src[0], MID_STRAIGHT);
         if (wide) {

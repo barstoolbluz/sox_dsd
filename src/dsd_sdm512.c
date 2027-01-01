@@ -2,7 +2,6 @@
  * Failed blocks publish neither decisions nor state. EOF plans against
  * positive-zero extension but commits only the actual samples. */
 #include "dsd_sdm512.h"
-#include "dsd_sdm_lanes.h"
 #include <fenv.h>
 #include <float.h>
 #include <math.h>
@@ -71,8 +70,10 @@ int lsx_sdm512_init(lsx_sdm512 *p)
       __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("avx2") &&
       __builtin_cpu_supports("popcnt") && __builtin_cpu_supports("avx")){
     p->plan=lsx_sdm512_avx512_plan;p->commit=lsx_sdm512_avx512_commit;p->backend="sdm512-r15-avx512";
-    /* A forced backend runs its reference planner only. */
-    p->lanes=automatic&&lsx_sdm_lanes_select()!=NULL;
+    /* A forced backend runs its reference planner only; so does
+     * SOX_DSD_SDM_LANES=0 (dsd_sdm_lanes.c). */
+    const char *lanes=getenv("SOX_DSD_SDM_LANES");
+    p->lanes=automatic&&(!lanes||strcmp(lanes,"0"));
   }
 #endif
 #ifdef SDM512_X86

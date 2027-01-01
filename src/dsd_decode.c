@@ -686,17 +686,21 @@ static void plan_spans(lsx_dsd_reconstruction *ctx, const char *requested)
   }
 }
 
-/* Decisions that a long span may take: 0 if none is possible. */
-static size_t span_size(lsx_dsd_reconstruction *ctx, size_t avail, size_t room)
+/* Decisions that a long span takes: 0 if none is possible. */
+static size_t span_size(const lsx_dsd_reconstruction *ctx, size_t avail, size_t room)
 {
   size_t unit, n = LSX_DSD_CASCADE_SPAN;
-  if (!ctx->plan.tier || ctx->span_refused || ctx->raw_outputs < ctx->info.discard_frames ||
+  if (!ctx->plan.tier || ctx->raw_outputs < ctx->info.discard_frames ||
       ctx->real_frames < ctx->stages[0].taps) return 0;
   unit = lsx_dsd_cascade_unit(&ctx->plan);
   if (n > avail) n = avail;
   if (n / ctx->info.factor > room) n = room * ctx->info.factor;
-  n -= n % unit;
-  if (n && !ctx->span) {
+  return n - n % unit;
+}
+
+static int span_scratch(lsx_dsd_reconstruction *ctx)
+{
+  if (!ctx->span && !ctx->span_refused) {
     const size_t bytes = (lsx_dsd_cascade_work(&ctx->plan) + SPAN_EXTRA) * sizeof(double);
     if (!lsx_dsd_memory_fits(bytes + LSX_DSD_ALIGN) ||
         !(ctx->span = allocate_aligned(bytes, &ctx->span_raw))) {
@@ -705,7 +709,7 @@ static size_t span_size(lsx_dsd_reconstruction *ctx, size_t avail, size_t room)
     }
     ctx->info.allocated_bytes += bytes + LSX_DSD_ALIGN - 1;
   }
-  return n;
+  return ctx->span != NULL;
 }
 
 /* n decisions of channel c from words[0] through every stage; words[-1] is
@@ -969,7 +973,8 @@ static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
     size_t *produced, size_t limit)
 {
   const unsigned channels = ctx->info.channels;
-  while (*consumed < avail && *produced < limit) {
+  size_t rest = 0; /* of a span taken in blocks, for want of its scratch */
+  while (*consumed < avail && (rest || *produced < limit)) {
     const uint64_t drop = ctx->raw_outputs < ctx->info.discard_frames ?
         ctx->info.discard_frames - ctx->raw_outputs : 0;
     uint64_t words[BLOCK / 64];
@@ -987,7 +992,14 @@ static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
     }
     n = avail - *consumed;
     rebuild(ctx);
-    if ((n = span_size(ctx, n, room)) != 0) {
+    n = rest ? 0 : span_size(ctx, n, room);
+    if (n && !span_scratch(ctx)) {
+      /* The caller of the sample form has a decoder for each channel and
+       * needs equal counts from them: take the same decisions without it. */
+      if (!in->packed) rest = n;
+      n = 0;
+    }
+    if (n) {
       uint64_t *w = (uint64_t *)(void *)ctx->span + 1;
       made = n / ctx->info.factor;
       if (!in->packed) for (c = 0; c < channels && n; ++c)
@@ -1017,7 +1029,10 @@ static sox_dsd_status_t stream_native(lsx_dsd_reconstruction *ctx,
     n = avail - *consumed;
     room = drop > BLOCK || room > BLOCK ? BLOCK + 1 : room + (size_t)drop;
     if (n > BLOCK) n = BLOCK;
-    if (room <= BLOCK && (i = cascade_need(ctx, room)) < n) n = i;
+    if (rest) {
+      if (n > rest) n = rest;
+      rest -= n;
+    } else if (room <= BLOCK && (i = cascade_need(ctx, room)) < n) n = i;
     valid = n;
     if (!in->packed) for (c = 0; c < channels; ++c)
       if ((i = load_words(in, channels, c, *consumed, valid, words)) < valid) valid = i;
