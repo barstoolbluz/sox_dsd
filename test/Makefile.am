@@ -2,6 +2,50 @@
 # per-format conditional list below, not a FLAC-only subset.
 TEST_LIBSOX = $(top_builddir)/src/libsox_ng.la $(SDM_NATIVE_STATIC_FORMAT_LIBS)
 
+# The modulators and the cascade are hidden from the shared library. Tests
+# that call them link the production convenience objects there; the static
+# archive has them already.
+TEST_PRIVATE =
+if !STATIC_LIBSOX_ONLY
+TEST_PRIVATE += $(top_builddir)/src/libsdm7_dispatch.la $(top_builddir)/src/libsdm7_portable.la \
+  $(top_builddir)/src/libsdm7_serial.la \
+  $(top_builddir)/src/libsdm12_dispatch.la $(top_builddir)/src/libsdm12_scalar.la \
+  $(top_builddir)/src/libsdm256_dispatch.la $(top_builddir)/src/libsdm256_portable.la \
+  $(top_builddir)/src/libsdm512_dispatch.la $(top_builddir)/src/libsdm512_portable.la \
+  $(top_builddir)/src/libsdm1024_dispatch.la $(top_builddir)/src/libsdm1024_portable.la
+if HAVE_SDM7_X86
+TEST_PRIVATE += $(top_builddir)/src/libsdm7_avx.la $(top_builddir)/src/libsdm7_avx2.la \
+  $(top_builddir)/src/libsdm256_avx2.la \
+  $(top_builddir)/src/libsdm512_avx.la $(top_builddir)/src/libsdm512_avx2.la \
+  $(top_builddir)/src/libsdm1024_avx.la $(top_builddir)/src/libsdm1024_avx2.la \
+  $(top_builddir)/src/libsdm1024_vl.la $(top_builddir)/src/libsdm1024_fma.la \
+  $(top_builddir)/src/libsdm1024_zmm.la
+if HAVE_SDM7_WORKERS
+TEST_PRIVATE += $(top_builddir)/src/libsdm7_weighted.la $(top_builddir)/src/libsdm7_stagger.la
+endif
+endif
+if HAVE_SDM12_FULL
+TEST_PRIVATE += $(top_builddir)/src/libsdm12_avx2.la $(top_builddir)/src/libsdm12_avx512.la \
+  $(top_builddir)/src/libsdm12_fma.la $(top_builddir)/src/libsdm12_plan.la \
+  $(top_builddir)/src/libsdm12_gather.la $(top_builddir)/src/libsdm12_rank4.la \
+  $(top_builddir)/src/libsdm12_rank6.la $(top_builddir)/src/libsdm12_rank9.la \
+  $(top_builddir)/src/libsdm12_triangular.la
+endif
+if HAVE_SDM512_AVX512
+TEST_PRIVATE += $(top_builddir)/src/libsdm512_avx512.la $(top_builddir)/src/libsdm512_lanes.la
+endif
+if HAVE_SDM1024_NEON
+TEST_PRIVATE += $(top_builddir)/src/libsdm1024_neon.la
+endif
+TEST_PRIVATE += $(top_builddir)/src/libsdm_lanes.la
+if HAVE_SDM7_X86
+TEST_PRIVATE += $(top_builddir)/src/libsdm_lanes_avx2.la $(top_builddir)/src/libsdm_lanes_avx512.la \
+  $(top_builddir)/src/libdsd_cascade_avx2.la $(top_builddir)/src/libdsd_cascade_avx512.la
+endif
+TEST_PRIVATE += $(top_builddir)/src/libsdm10.la $(top_builddir)/src/libdsd_resonator.la \
+  $(top_builddir)/src/libsox_ng_la-pcm_f64.lo
+endif
+
 EXTRA_DIST = samples.c run_check_staged.py \
   BUG-libsndfile-float-level/README \
   BUG-libsndfile-float-level/run \
@@ -96,7 +140,7 @@ dsd_test_edge_LDADD = $(TEST_LIBSOX)
 EXTRA_PROGRAMS += dsd_test_decode_faults
 dsd_test_decode_faults_SOURCES = ../tests/dsd/test_decode_faults.c
 dsd_test_decode_faults_CPPFLAGS = -I$(top_srcdir)/src
-dsd_test_decode_faults_LDADD = $(TEST_LIBSOX)
+dsd_test_decode_faults_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX)
 
 # P07 final SRC + public binary64 decoder contract (opt-in, not generic).
 EXTRA_PROGRAMS += dsd_test_p07
@@ -168,7 +212,7 @@ sox_p10_candidate_SOURCES = ../src/sox_ng.c ../src/coremath/exp10.c ../tests/dsd
   ../tests/dsd/p10_sdm_private.h
 sox_p10_candidate_CPPFLAGS = -I$(top_srcdir)/src
 sox_p10_candidate_LDFLAGS = -static
-sox_p10_candidate_LDADD = $(TEST_LIBSOX)
+sox_p10_candidate_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX)
 
 # P12 protected-page exact FIR span validation (POSIX; clean UNRUN elsewhere).
 EXTRA_PROGRAMS += dsd_test_p12_bounds
@@ -201,7 +245,7 @@ sox_dsd_profile_LDADD = $(TEST_LIBSOX)
 EXTRA_PROGRAMS += dsd_test_decode_optimization
 dsd_test_decode_optimization_SOURCES = ../tests/dsd/test_decode_optimization.c
 dsd_test_decode_optimization_CPPFLAGS = -I$(top_srcdir)/src -DDSD_OPTIMIZATION=1
-dsd_test_decode_optimization_LDADD = $(TEST_LIBSOX)
+dsd_test_decode_optimization_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX)
 
 # P15 independent numerical matrix: production public F64 output exporter.
 # Qualification-only; no executable reference mathematics in this C probe.
@@ -361,7 +405,7 @@ endif
 EXTRA_PROGRAMS += dsd_test_sdm12_native
 dsd_test_sdm12_native_SOURCES = ../tests/dsd/test_sdm12_native.c
 dsd_test_sdm12_native_CPPFLAGS = -I$(top_srcdir)/src
-dsd_test_sdm12_native_LDADD = $(TEST_LIBSOX) -lm
+dsd_test_sdm12_native_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX) -lm
 
 EXTRA_PROGRAMS += dsd_test_sdm12_start_failure
 dsd_test_sdm12_start_failure_SOURCES = ../tests/dsd/test_sdm12_start_failure.c
@@ -386,7 +430,7 @@ EXTRA_PROGRAMS += dsd_test_sdm7_native
 dsd_test_sdm7_native_SOURCES = ../tests/dsd/test_sdm7_native.c
 dsd_test_sdm7_native_CPPFLAGS = -I$(top_srcdir)/src
 dsd_test_sdm7_native_CFLAGS = $(PCM_F64_STRICT_CFLAGS)
-dsd_test_sdm7_native_LDADD = $(TEST_LIBSOX) -lm
+dsd_test_sdm7_native_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX) -lm
 
 EXTRA_PROGRAMS += dsd_test_sdm256_native
 dsd_test_sdm256_native_SOURCES = ../tests/dsd/test_sdm256_native.c
@@ -446,7 +490,10 @@ endif
 EXTRA_PROGRAMS += dsd_test_enc_01
 dsd_test_enc_01_SOURCES = ../tests/dsd/test_enc_01.c
 dsd_test_enc_01_CPPFLAGS = -I$(top_srcdir)/src
-dsd_test_enc_01_LDADD = $(TEST_LIBSOX)
+dsd_test_enc_01_LDADD = $(TEST_PRIVATE) $(TEST_LIBSOX)
+if !STATIC_LIBSOX_ONLY
+dsd_test_enc_01_LDADD += $(top_builddir)/src/libsox_ng_la-sdm.lo $(top_builddir)/src/coremath/libsox_ng_la-exp10.lo
+endif
 
 # OI-W2-04: low-level sdm has no admissible DSD-decoder CLI route.
 EXTRA_PROGRAMS += dsd_test_sdm_lane
