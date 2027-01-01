@@ -39,6 +39,13 @@ static double *p15_capture_design_lpf_checked(double, double, double, double, in
 #define lsx_rate_f64_legacy_padding p15_local_rate_f64_legacy_padding
 #define lsx_rate_flow_lane p15_local_rate_flow_lane
 #define lsx_rate_drain_lane p15_local_rate_drain_lane
+/* And those of the block runs (2.0.3). */
+#define lsx_rate_f64_batch p15_local_rate_f64_batch
+#define lsx_rate_f64_blocks_query p15_local_rate_f64_blocks_query
+#define lsx_rate_f64_feed p15_local_rate_f64_feed
+#define lsx_rate_f64_blocks_ready p15_local_rate_f64_blocks_ready
+#define lsx_rate_f64_blocks_take p15_local_rate_f64_blocks_take
+#define lsx_rate_f64_blocks_run p15_local_rate_f64_blocks_run
 /* rate.c uses the W2 compat trigonometry (4eb9ce3). The shared library does
  * not export it, so compile a renamed private copy into this test too. */
 #define dsd_compat_sin p15_local_dsd_compat_sin

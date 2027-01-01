@@ -409,6 +409,10 @@ endif
 if HAVE_SDM1024_NEON
 dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm1024_neon.la
 endif
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm_lanes.la
+if HAVE_SDM7_X86
+dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsdm_lanes_avx2.la $(top_builddir)/src/libsdm_lanes_avx512.la
+endif
 # The dispatcher also calls the export-filtered private FP guard. Reuse
 # its already configured, strict production object rather than a test shim.
 dsd_test_sdm1024_native_LDADD += $(top_builddir)/src/libsox_ng_la-pcm_f64.lo $(TEST_LIBSOX) -lm
@@ -433,7 +437,7 @@ if HAVE_SDM7_X86
 dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx.la $(top_builddir)/src/libsdm512_avx2.la
 endif
 if HAVE_SDM512_AVX512
-dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx512.la
+dsd_test_sdm512_native_LDADD += $(top_builddir)/src/libsdm512_avx512.la $(top_builddir)/src/libsdm512_lanes.la
 endif
 dsd_test_sdm512_native_LDADD += -lm
 endif
