@@ -4683,7 +4683,8 @@ static void dsd_source_report_at(file_t *f,uint64_t frames)
   lsx_dsd_stats *reached=f->dsd_source_stats;
   if (!dsd_report_active || !reached || !most || sox_seek(f->ft,0,SOX_SEEK_SET)!=SOX_SUCCESS) return;
   f->dsd_source_stats=NULL;
-  while (frames) {
+  if (!dsd_observe_input(f,block,0)) frames=1;  /* no frame at all is a record too */
+  else while (frames) {
     const size_t want=(size_t)min(frames,(uint64_t)most)*channels,got=sox_read(f->ft,block,want);
     if (got!=want || !dsd_observe_input(f,block,got)) break;
     frames-=got/channels;

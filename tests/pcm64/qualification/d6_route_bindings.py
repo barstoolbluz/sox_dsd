@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Phase 08 D6: enforce CORE-MATH at each independently routed dB site.
 
-These five syntactically different sites all need the same private exp10.
+These six syntactically different sites all need the same private exp10.
 Verify the exact, function-specific expression (not just a filename-wide
 reference), and demonstrate that replacing any single site is rejected.
 The executable numeric/special-value oracle is coremath_gain_reference.py.
@@ -19,6 +19,7 @@ PATTERNS = {
     'dsd_effect_encode': ('src/pcmdsd.c', r'p->applied_gain\s*=\s*p->options.headroom==LSX_DSD_HEADROOM_FIXED\s*\?\s*dsd_coremath_gain_from_db\(-p->options.headroom_db\)\s*:'),
     'precision64_encode': ('src/sox_ng.c', r'headroom\s*=\s*dsd_coremath_gain_from_db\(-dsd_policy.headroom_db\)\s*;'),
     'precision64_transcode': ('src/sox_ng.c', r'headroom\s*=\s*dsd_coremath_gain_from_db\(-dsd_policy.headroom_db\)\s*;'),
+    'precision64_graph': ('src/sox_ng.c', r'headroom\s*=\s*dsd_coremath_gain_from_db\(-dsd_policy.headroom_db\)\s*;'),
     'plan': ('src/dsd_plan.c', r'fprintf\(fp,"%\.17g",dsd_coremath_gain_from_db\(-spec->policy.headroom_db\)\)\s*;'),
 }
 
@@ -31,8 +32,11 @@ SCOPES = {
     'dsd_effect_encode': 'effect_start',
     'precision64_encode': 'dsd_run_native_encode',
     'precision64_transcode': 'dsd_run_native_transcode',
+    'precision64_graph': 'dsd_run_native_graph',
     'plan': 'lsx_dsd_plan_json',
 }
+# The sox_ng.c routes, in the order of the file.
+PRECISION64 = ('precision64_encode', 'precision64_transcode', 'precision64_graph')
 
 
 def no_comments(raw: str) -> str:
@@ -78,12 +82,14 @@ def verify(sources):
         # admission check. These exact D6 route functions use no libm pow.
         if re.search(r'\b(?:pow|powf|powl|exp|exp10)\s*\(', body):
             raise AssertionError(f'D6 {name}: alternate libm dB factor in production route')
-        if name in ('precision64_encode', 'precision64_transcode'):
+        if name in PRECISION64:
             assignments = re.findall(r'\bheadroom\s*=(?!=)\s*([^;]+);', body)
             if (len(assignments) != 3 or
                 sum('dsd_coremath_gain_from_db' in x for x in assignments) != 1 or
                 # AM11: warn-mode gain from the selected profile's ceiling.
-                sum(re.fullmatch(r'lsx_pcmdsd_profile_clip_ceiling\(selected\)\s*/\s*\.5',
+                sum(re.fullmatch(r'lsx_pcmdsd_profile_clip_ceiling\(\s*'
+                                 + ('lsx_pcmdsd_profile_find_id\\([^()]*\\)' if name == 'precision64_graph'
+                                    else 'selected') + r'\s*\)\s*/\s*\.5',
                                  x.strip()) is not None for x in assignments) != 1):
                 raise AssertionError(f'D6 {name}: unexpected headroom overwrite')
         if name == 'gain_effect':
@@ -105,7 +111,7 @@ def main():
         original = sources[filename]
         matches = list(re.finditer(pattern, original, re.S))
         # In sox_ng.c, select the actual site by route order.
-        m = matches[1] if name == 'precision64_transcode' else matches[0]
+        m = matches[PRECISION64.index(name) if name in PRECISION64 else 0]
         changed = dict(sources)
         changed[filename] = original[:m.start()] + original[m.start():m.end()].replace(
             CALL, 'pow', 1) + original[m.end():]
@@ -126,13 +132,13 @@ def main():
         raise AssertionError('D6 negative control missed helper replacement')
     # Reject the precise independent bypass classes observed on Return 1:
     # commented-out call, a second overwrite, and a preprocessor substitute.
-    for name in ('precision64_encode', 'precision64_transcode'):
+    for name in PRECISION64:
         c = dict(sources)
         expression = 'headroom=dsd_coremath_gain_from_db(-dsd_policy.headroom_db);'
         positions = [m.start() for m in re.finditer(re.escape(expression), c['src/sox_ng.c'])]
-        if len(positions) != 2:
-            raise AssertionError('D6 explicit bypass oracle cannot find both routes')
-        pos = positions[0 if name == 'precision64_encode' else 1] + len(expression)
+        if len(positions) != len(PRECISION64):
+            raise AssertionError('D6 explicit bypass oracle cannot find the routes')
+        pos = positions[PRECISION64.index(name)] + len(expression)
         c['src/sox_ng.c'] = (c['src/sox_ng.c'][:pos] +
             '\n  headroom=pow(10.,-dsd_policy.headroom_db/20.);' + c['src/sox_ng.c'][pos:])
         try: verify(c)
@@ -156,7 +162,7 @@ def main():
               'sites': passing, 'negative_controls_rejected': rejected}
     a.results.mkdir(parents=True, exist_ok=True)
     (a.results / 'd6-route-bindings.json').write_text(json.dumps(record, indent=2, sort_keys=True)+'\n')
-    print(f'D6 route bindings: 5/5 paths and {len(rejected)}/{len(rejected)} mutation controls PASS')
+    print(f'D6 route bindings: {len(passing)}/{len(PATTERNS)} paths and {len(rejected)}/{len(rejected)} mutation controls PASS')
 
 
 if __name__ == '__main__':
