@@ -21,6 +21,7 @@
  */
 
 #include "sox_i.h"
+#include "effects_f64.h"
 
 typedef struct {
   /* parameters */
@@ -119,8 +120,9 @@ static int start_trim(sox_effect_t *effp)
   return SOX_SUCCESS;
 }
 
-static int flow_trim(sox_effect_t *effp, const sox_sample_t *ibuf,
-    sox_sample_t *obuf, size_t *isamp, size_t *osamp)
+/* Whole samples of the given width are copied or dropped. */
+static int trim_copy(sox_effect_t *effp, const char *ibuf, char *obuf,
+    size_t *isamp, size_t *osamp, size_t width)
 {
   priv_t *p = (priv_t*) effp->priv;
   size_t len = min(*isamp, *osamp);
@@ -143,14 +145,26 @@ static int flow_trim(sox_effect_t *effp, const sox_sample_t *ibuf,
     chunk = p->current_pos < p->num_pos ?
       min(len, p->pos[p->current_pos].sample - p->samples_read) : len;
     if (p->copying) {
-      memcpy(obuf, ibuf, chunk * channels * sizeof(*obuf));
-      obuf += chunk * channels, *osamp += chunk * channels;
+      memcpy(obuf, ibuf, chunk * channels * width);
+      obuf += chunk * channels * width, *osamp += chunk * channels;
     }
-    ibuf += chunk * channels; *isamp += chunk * channels;
+    ibuf += chunk * channels * width; *isamp += chunk * channels;
     p->samples_read += chunk, len -= chunk;
   }
 
   return SOX_SUCCESS;
+}
+
+static int flow_trim(sox_effect_t *effp, const sox_sample_t *ibuf,
+    sox_sample_t *obuf, size_t *isamp, size_t *osamp)
+{
+  return trim_copy(effp, (const char *)ibuf, (char *)obuf, isamp, osamp, sizeof(*obuf));
+}
+
+int lsx_trim_flow_f64(sox_effect_t *effp, const double *ibuf, double *obuf,
+    size_t *isamp, size_t *osamp)
+{
+  return trim_copy(effp, (const char *)ibuf, (char *)obuf, isamp, osamp, sizeof(*obuf));
 }
 
 static int drain_trim(sox_effect_t *effp, sox_sample_t *obuf UNUSED, size_t *osamp)
@@ -171,6 +185,11 @@ static int drain_trim(sox_effect_t *effp, sox_sample_t *obuf UNUSED, size_t *osa
       " (audio shorter than expected)"
       );
   return SOX_EOF;
+}
+
+int lsx_trim_drain_f64(sox_effect_t *effp, double *obuf UNUSED, size_t *osamp)
+{
+  return drain_trim(effp, NULL, osamp);
 }
 
 static int kill_trim(sox_effect_t *effp)

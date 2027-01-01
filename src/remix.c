@@ -17,6 +17,7 @@
 
 #include "sox_i.h"
 #include "dsd_layout_query.h"
+#include "effects_f64.h"
 
 typedef struct {
   enum {semi, automatic, manual} mode;
@@ -183,6 +184,25 @@ static int flow_remix(sox_effect_t * effp, const sox_sample_t * ibuf,
     for (i = 0; i < p->out_specs[j].num_in_channels; i++)
       out += ibuf[p->out_specs[j].in_specs[i].channel_num] * p->out_specs[j].in_specs[i].multiplier;
     *obuf++ = SOX_ROUND_CLIP_COUNT(out, effp->clips);
+  }
+  return SOX_SUCCESS;
+}
+
+/* Binary64 form (effects_f64.h). */
+int lsx_remix_flow_f64(sox_effect_t * effp, const double * ibuf,
+    double * obuf, size_t * isamp, size_t * osamp)
+{
+  priv_t * p = (priv_t *)effp->priv;
+  size_t len =  min(*isamp / effp->in_signal.channels, *osamp / effp->out_signal.channels);
+  unsigned i, j;
+  *isamp = len * effp->in_signal.channels;
+  *osamp = len * effp->out_signal.channels;
+
+  for (; len--; ibuf += effp->in_signal.channels) for (j = 0; j < effp->out_signal.channels; j++) {
+    double out = 0;
+    for (i = 0; i < p->out_specs[j].num_in_channels; i++)
+      out += ibuf[p->out_specs[j].in_specs[i].channel_num] * p->out_specs[j].in_specs[i].multiplier;
+    *obuf++ = out;
   }
   return SOX_SUCCESS;
 }

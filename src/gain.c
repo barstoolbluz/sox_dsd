@@ -19,6 +19,7 @@
 #include "sox_i.h"
 #include "dsd_f64.h"
 #include "dsd.h"
+#include "effects_f64.h"
 #include "dsd_coremath_gain.h"
 #include <string.h>
 #include <ctype.h>
@@ -174,6 +175,17 @@ static int flow_gain(sox_effect_t * effp, const sox_sample_t * ibuf,
                 d > 0 ? 1 / (1 / d + p->limiter) + .5 : 0;
     }
   }
+  return SOX_SUCCESS;
+}
+
+/* Binary64 form (effects_f64.h) of the plain fixed gain. */
+int lsx_gain_flow_f64(sox_effect_t * effp, const double * ibuf,
+    double * obuf, size_t * isamp, size_t * osamp)
+{
+  const double mult = ((priv_t *)(effp - effp->flow)->priv)->fixed_gain;
+  size_t len = *isamp = *osamp = min(*isamp, *osamp);
+  if (mult == 1.) memcpy(obuf, ibuf, len * sizeof(*obuf));
+  else for (; len; --len) *obuf++ = *ibuf++ * mult;
   return SOX_SUCCESS;
 }
 

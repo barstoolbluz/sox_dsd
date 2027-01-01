@@ -17,6 +17,7 @@
 
 #define LSX_EFF_ALIAS
 #include "sox_i.h"
+#include "effects_f64.h"
 
 #define DEBUG_EFFECTS_CHAIN 0
 
@@ -231,6 +232,9 @@ int sox_add_effect(sox_effects_chain_t * chain, sox_effect_t * effp, sox_signali
 {
   sox_effect_t *array = NULL;
   int ret;
+  /* The binary64 graph (--precision 64) takes its effects here. */
+  if (lsx_f64_chain_wrap(chain, effp, in, out, &ret))
+    return ret;
   /* DSD zero-spill reference lane (OI-W2-02): while a lane is open on
    * this chain, every effect is added through its lane wrapper. */
   if (lsx_dsd_lane_wrap(chain, effp, in, out, &ret))

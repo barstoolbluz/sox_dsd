@@ -225,7 +225,7 @@ class Case:
         # A planner refusal is not an incomplete or claimed executable run.
         rpt=self.root/'refused-report.json';rout=self.root/'refused-output.wav'
         rpt.unlink(missing_ok=True);rout.write_bytes(b'SENTINEL')
-        cp=self.call(['--precision','64','--report',rpt,src,rout,'vol','0.5'],success=False)
+        cp=self.call(['--precision','64','--report',rpt,src,rout,'reverb'],success=False)
         doc=json.loads(rpt.read_text())
         reason=doc['precision']['fallback_or_refusal_reason']
         require(doc['status']=='refused' and doc['executable'] is False and
@@ -488,7 +488,7 @@ class Case:
         refused=self.root/'quiet-refusal-report.json'
         cp=self.call(['-V0','--precision','64','--report',refused,
                       self.root/'alias-report-source.wav',
-                      self.root/'quiet-refusal-audio.wav','vol','0.5'],success=False)
+                      self.root/'quiet-refusal-audio.wav','reverb'],success=False)
         doc=json.loads(refused.read_text())
         require(cp.returncode==2 and not cp.stderr and doc['status']=='refused' and
                 'unsupported effect' in (doc.get('failure_reason') or ''),

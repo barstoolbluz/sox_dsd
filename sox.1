@@ -1598,6 +1598,11 @@ retains the established SoX processing path.  An explicit
 .B 64
 selects the native binary64 route only for graphs and formats
 that its planner admits; it does not enable binary64 processing by default.
+It writes integer, floating-point and companded PCM files (not lossy codecs),
+DSF, DFF and DoP.  It runs the effects trim, pad, fade, vol, gain with a fixed
+amount, remix, channels, rate, dither, and the biquad filters (highpass,
+lowpass, equalizer, bass, treble, bandpass, bandreject, allpass, band, deemph,
+riaa, biquad), without clipping between them; any other effect is refused.
 SDM-12 is admitted as a development profile at DSD64.
 For native PCM-to-DSD encoding, binary64 requires a built-in WAV or FLAC
 source whose actual input descriptor is a seekable regular file.  It

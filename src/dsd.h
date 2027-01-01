@@ -242,6 +242,8 @@ typedef struct {
   const char *precision_endpoint_quantization;
   const char *precision_descriptor_status;
   int precision_header_feasible;
+  int precision_graph;          /* needs the binary64 effects chain */
+  int precision_graph_pairs;    /* ... with reference words, for DSD input */
   int precision_exact_identity; /* raw F64 words, no arithmetic or role reordering */
 } lsx_dsd_plan;
 

@@ -36,6 +36,7 @@
 #include "sdm.h"
 #include "dsd_stats.h"
 #include "pcm_f64_io.h"
+#include "effects_f64.h"
 #include "wav-size.h"
 #include "dsd_layout_query.h"
 #include "util.h"
@@ -1725,7 +1726,7 @@ static int dsd_legacy_pair(void)
 static int dsd_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
-  return dsd_runtime_active && eff_chain_count==1 &&
+  return dsd_runtime_active && !dsd_native_pcm_active && eff_chain_count==1 &&
       p->graph_decode_count==1 && !p->input_decode_count && p->encode_count<=1 &&
       !dsd_legacy_pair();
 }
@@ -1735,7 +1736,7 @@ static int dsd_lane_eligible(void)
 static int dsd_input_lane_eligible(void)
 {
   const lsx_dsd_plan *p=&dsd_runtime_plan;
-  return dsd_runtime_active && eff_chain_count==1 &&
+  return dsd_runtime_active && !dsd_native_pcm_active && eff_chain_count==1 &&
       p->input_decode_count && !p->graph_decode_count && p->encode_count<=1;
 }
 static void dsd_insert_boundary(sox_effects_chain_t *chain,
@@ -2821,7 +2822,8 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
        * policy as the classic writer.  The native writer interprets NULL
        * as an unassigned WAV layout, without changing audio sample order.
        * Do not relax the native writer's PCM masked-source contract. */
-      if (dsd_native_pcm_active && native_input) {
+      if (dsd_native_pcm_active && (native_input ||
+            channels!=files[0]->ft->signal.channels)) {
         free(order);
         sox_dsd_layout_free(layout);
         return NULL;
@@ -3252,6 +3254,40 @@ static void dsd_free_sequence(lsx_dsd_plan *series, size_t count)
  * has already run, but no effect start() has run.  In native-only mode the
  * existing (unmodified) flow graph remains responsible for sample I/O.
  */
+/* Where add_effects inserts the planned decoders and encoders. */
+static void dsd_place_boundaries(const lsx_dsd_plan_spec *spec)
+{
+  const lsx_dsd_effect_spec *effect=spec->effects;
+  size_t k=0,j;
+  dsd_decode_before=lsx_calloc(spec->effect_count+1,sizeof(*dsd_decode_before));
+  dsd_encode_before=lsx_calloc(spec->effect_count+1,sizeof(*dsd_encode_before));
+  dsd_consume_leading=dsd_runtime_plan.input_decode_count && spec->effect_count &&
+      !strcmp(effect[0].name,"dsdpcm");
+  if (dsd_consume_leading) k=1;
+  for (j=0;j<dsd_runtime_plan.step_count;j++) {
+    char const *name=dsd_runtime_plan.steps[j].name;
+    if (!strcmp(name,"implicit_dsdpcm")) ++dsd_decode_before[k];
+    else if (!strcmp(name,"implicit_pcmdsd")) dsd_encode_before[k]=j+1;
+    else if (k<spec->effect_count && !strcmp(name,effect[k].name)) {
+      if (!strcmp(name,"pcmdsd"))
+        lsx_pcmdsd_set_reference(user_efftab[k],dsd_runtime_plan.steps[j].reference);
+      ++k;
+    }
+  }
+}
+
+/* An input that is decoded before the combiner gives PCM to the graph. */
+static void dsd_decoded_combiner(void)
+{
+  if (!dsd_runtime_plan.input_decode_count) return;
+  combiner_signal.rate=dsd_runtime_plan.combiner_rate;
+  combiner_signal.channels=dsd_runtime_plan.combiner_channels;
+  combiner_signal.precision=SOX_SAMPLE_PRECISION;
+  combiner_signal.length=SOX_UNKNOWN_LEN;
+  combiner_encoding.encoding=SOX_ENCODING_SIGN2;
+  combiner_encoding.bits_per_sample=32;
+}
+
 /* The WAV files that the descriptor-preserving binary64 writer makes. Every
  * other output goes through its ordinary SoX writer. */
 static int pcm64_native_wav(const sox_format_handler_t *handler,sox_encoding_t encoding)
@@ -3960,6 +3996,7 @@ static void preflight_dsd(void)
       active->precision_route &&
       (!strcmp(active->precision_route,"native-binary64-pcm") ||
        !strcmp(active->precision_route,"native-binary64-encode") ||
+       !strcmp(active->precision_route,"native-binary64-graph") ||
        !strcmp(active->precision_route,"native-binary64-transcode"))) {
     dsd_native_pcm_active=sox_true;
     dsd_runtime_plan=*active;
@@ -3973,26 +4010,16 @@ static void preflight_dsd(void)
      * The native bridge must not lose -B/-L/-x on its way to the serializer. */
     if (pcm_output_resolved)
       ofile->encoding.reverse_bytes=pcm_output_encoding.reverse_bytes;
+    if (dsd_runtime_plan.precision_graph) {
+      dsd_place_boundaries(&spec);
+      dsd_decoded_combiner();
+    }
   } else if (dsd_policy.mode!=LSX_DSD_MODE_NATIVE) {
-    size_t k=0,j;
+    size_t j;
     dsd_runtime_plan=*active;
     memset(active,0,sizeof(*active));
     dsd_runtime_active=sox_true;
-    dsd_decode_before=lsx_calloc(spec.effect_count+1,sizeof(*dsd_decode_before));
-    dsd_encode_before=lsx_calloc(spec.effect_count+1,sizeof(*dsd_encode_before));
-    dsd_consume_leading=dsd_runtime_plan.input_decode_count && spec.effect_count &&
-        !strcmp(effect[0].name,"dsdpcm");
-    if (dsd_consume_leading) k=1;
-    for (j=0;j<dsd_runtime_plan.step_count;j++) {
-      char const *name=dsd_runtime_plan.steps[j].name;
-      if (!strcmp(name,"implicit_dsdpcm")) ++dsd_decode_before[k];
-      else if (!strcmp(name,"implicit_pcmdsd")) dsd_encode_before[k]=j+1;
-      else if (k<spec.effect_count && !strcmp(name,effect[k].name)) {
-        if (!strcmp(name,"pcmdsd"))
-          lsx_pcmdsd_set_reference(user_efftab[k],dsd_runtime_plan.steps[j].reference);
-        ++k;
-      }
-    }
+    dsd_place_boundaries(&spec);
     for (j=0;j<input_count;j++) {
       lsx_dsd_plan_input const *in;
       size_t index=spec.combine==LSX_DSD_COMBINE_SEQUENCE && input_count>1?
@@ -4014,14 +4041,7 @@ static void preflight_dsd(void)
             effect[0].dsd.level:spec.policy.level;
       }
     }
-    if (dsd_runtime_plan.input_decode_count) {
-      combiner_signal.rate=dsd_runtime_plan.combiner_rate;
-      combiner_signal.channels=dsd_runtime_plan.combiner_channels;
-      combiner_signal.precision=SOX_SAMPLE_PRECISION;
-      combiner_signal.length=SOX_UNKNOWN_LEN;
-      combiner_encoding.encoding=SOX_ENCODING_SIGN2;
-      combiner_encoding.bits_per_sample=32;
-    }
+    dsd_decoded_combiner();
     if (dsd_runtime_plan.input_decode_count || dsd_runtime_plan.graph_decode_count ||
         dsd_runtime_plan.encode_count)
       ofile->signal.length=SOX_UNKNOWN_LEN;
@@ -6331,6 +6351,581 @@ cleanup:
   return rc;
 }
 
+/* ---- The binary64 effects graph (OI-PREC-01) ----
+ * One source (DSD decode, WAV or FLAC), the SoX effects chain on binary64
+ * samples (dsd_f64_chain.c, ordered by add_effects as for the integer graph),
+ * and one sink (a PCM writer, or the composite encoder to DSF, DFF or DoP). */
+typedef struct {
+  sox_format_t *ft;
+  pcm_f64_format format;              /* of the PCM that it gives */
+  int dsd,wav,eof,use_packed;
+  lsx_dsd_f64_decode decoder;
+  sox_dsd_decode_options_t options;
+  lsx_dsd_decode profile;
+  sox_dsd_packed_block_t packed;
+  sox_sample_t *native;
+  size_t capacity,cursor,pending;
+  uint64_t native_seen,clips;
+  double *cont,*ref,volume,peak;      /* ref: the reference words of a decode */
+} graph_source;
+
+static int graph_source_open(graph_source *s,int paired,size_t capacity)
+{
+  const lsx_dsd_plan *plan=&dsd_runtime_plan;
+  lsx_pcm_f64_wav_facts wav;
+  lsx_pcm_f64_flac_facts flac;
+  size_t words,bytes;
+  s->ft=files[0]->ft;
+  s->volume=plan->inputs[0].volume;
+  s->capacity=capacity;
+  s->dsd=s->ft->encoding.encoding==SOX_ENCODING_DSD;
+  if (s->dsd) {
+    static const lsx_dsd_decode choices[]={LSX_DSD_PROFILE_MASTERING,LSX_DSD_PROFILE_WIDEBAND};
+    const unsigned channels=s->ft->signal.channels;
+    uint32_t native_hz=0;
+    uint64_t total=0;
+    size_t k;
+    int known=s->ft->signal.length!=SOX_UNKNOWN_LEN && s->ft->signal.length!=SOX_UNSPEC,found=0;
+    for (k=0;k<plan->step_count && !found;++k) {
+      const lsx_dsd_plan_step *step=&plan->steps[k];
+      found=(!strcmp(step->name,"dsdpcm") || !strcmp(step->name,"implicit_dsdpcm") ||
+          !strcmp(step->name,"input_dsdpcm")) &&
+          lsx_dsd_integer_rate(step->rate_after,&s->format.rate_hz);
+    }
+    if (!found || !lsx_dsd_integer_rate(s->ft->signal.rate,&native_hz) || !channels || channels>64 ||
+        (known && s->ft->signal.length%channels)) {
+      lsx_fail("binary64 graph: DSD clock or frame count is unsupported");return 0;
+    }
+    for (found=0,k=0;k<array_length(choices) && !found;++k) {
+      const lsx_dsd_frontend_profile *f=lsx_dsd_frontend_profile_find(native_hz,choices[k]);
+      found=f && plan->decoder_id && !strcmp(plan->decoder_id,f->canonical_id);
+      if (found) s->profile=choices[k];
+    }
+    if (!found || (plan->decoder_gain!=1. && plan->decoder_gain!=2.)) {
+      lsx_fail("binary64 graph: this decode profile has no binary64 front end");return 0;
+    }
+    s->format.channels=channels;s->format.length_known=known;s->format.total_frames=0;
+    if (known) {
+      total=s->ft->signal.length/channels;
+      if (!lsx_dsd_count_convert(total,native_hz,s->format.rate_hz,&s->format.total_frames)) {
+        lsx_fail("binary64 graph: source sample count overflows");return 0;
+      }
+    }
+    sox_dsd_decode_options_init_extended(&s->options);
+    s->options.native_hz=native_hz;
+    s->options.output_hz=s->format.rate_hz;
+    s->options.channels=channels;
+    s->options.profile=(sox_dsd_decode_profile_t)s->profile;
+    s->options.level=plan->decoder_gain==2.?SOX_DSD_LEVEL_SACD:SOX_DSD_LEVEL_PRESERVE;
+    s->options.bandwidth=(sox_dsd_decode_bandwidth_t)dsd_policy.bandwidth;
+    s->options.kernel_fir=dsd_policy.kernel_fir;
+    if ((paired?lsx_dsd_f64_decode_init_paired:lsx_dsd_f64_decode_init)(&s->decoder,
+          &s->options,known,total)!=SOX_DSD_OK) {
+      lsx_fail("binary64 graph: DSD decoder initialization failed");return 0;
+    }
+    s->use_packed=native_packed_input() && sox_dsd_packed_supported(s->ft) &&
+        !dsd_report_active && known && total;
+    sox_dsd_packed_block_init(&s->packed);
+    if (!s->use_packed && !(s->native=lsx_dsd_malloc(capacity*channels*sizeof(*s->native)))) return 0;
+  } else if (lsx_pcm_f64_wav_query(s->ft,&wav)==PCM_F64_OK) {
+    s->format=wav.stream;s->wav=1;
+  } else if (lsx_pcm_f64_flac_query(s->ft,&flac)==PCM_F64_OK) s->format=flac.stream;
+  else {
+    lsx_fail("binary64 graph: the input needs the built-in WAV or FLAC reader");return 0;
+  }
+  if (!s->dsd && lsx_pcm_f64_source_precommit_issue(s->ft)) {
+    lsx_fail("binary64 graph: %s",lsx_pcm_f64_source_precommit_issue(s->ft));return 0;
+  }
+  if (pcm_f64_frame_storage(capacity,s->format.channels,&words,&bytes)!=PCM_F64_OK ||
+      !(s->cont=lsx_dsd_malloc(bytes)) || (paired && !(s->ref=lsx_dsd_malloc(bytes)))) {
+    lsx_fail("binary64 graph: buffer allocation failed");return 0;
+  }
+  return 1;
+}
+
+/* DSD to up to capacity frames in cont and ref. */
+static int graph_decode_step(graph_source *s,size_t *frames)
+{
+  const unsigned channels=s->format.channels;
+  size_t used,made=s->capacity;
+  sox_dsd_status_t st;
+  if (s->cursor==s->pending && !s->eof) {
+    size_t got;
+    if (s->use_packed) {
+      st=sox_dsd_read_packed(s->ft,s->capacity,&s->packed);
+      if (st!=SOX_DSD_OK && st!=SOX_DSD_DONE) {
+        lsx_fail("binary64 graph: packed DSD source read failed (%d)",(int)st);return 0;
+      }
+      got=st==SOX_DSD_DONE?0:s->packed.frames*channels;
+    } else {
+      got=sox_read(s->ft,s->native,s->capacity*channels);
+      if (!dsd_observe_input(files[0],s->native,got)) return 0;
+    }
+    if (got%channels || (!got && s->ft->sox_errno)) {
+      lsx_fail("binary64 graph: DSD source read failed: %s",
+          s->ft->sox_errno?sox_strerror(s->ft->sox_errno):"incomplete channel frame");
+      return 0;
+    }
+    s->cursor=0;s->pending=got/channels;
+    if (s->decoder.length_known &&
+        (uint64_t)s->pending>s->decoder.native_expected-s->native_seen) {
+      lsx_fail("binary64 graph: DSD source exceeded its declared count");return 0;
+    }
+    s->native_seen+=s->pending;
+    s->eof=!s->pending;
+  }
+  used=s->pending-s->cursor;
+  st=s->eof?lsx_dsd_f64_decode_finish_ref(&s->decoder,s->cont,s->ref,&made):
+      s->use_packed?lsx_dsd_f64_decode_process_packed_ref(&s->decoder,&s->packed,s->cursor,
+          &used,s->cont,s->ref,&made):
+      lsx_dsd_f64_decode_process_ref(&s->decoder,s->native+s->cursor*channels,
+          &used,s->cont,s->ref,&made);
+  if ((st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT && st!=SOX_DSD_DONE) ||
+      (!s->eof && !used && !made) || (s->eof && st!=SOX_DSD_DONE && !made)) {
+    lsx_fail("binary64 graph: DSD decoder failed (%d)",(int)st);return 0;
+  }
+  if (!s->eof) s->cursor+=used;
+  else if (st==SOX_DSD_DONE) s->eof=2;
+  *frames=made;
+  return 1;
+}
+
+/* The next frames, with the input volume; 0 frames and *done at the end. */
+static int graph_source_read(graph_source *s,size_t *frames,int *done)
+{
+  size_t i,words;
+  *frames=0;*done=0;
+  if (s->dsd) {
+    while (!*frames && s->eof<2) if (!graph_decode_step(s,frames)) return 0;
+    *done=s->eof==2;
+  } else {
+    pcm_f64_progress r=s->wav?lsx_pcm_f64_wav_read(s->ft,(pcm_f64_output){s->cont,s->capacity}):
+        lsx_pcm_f64_flac_read(s->ft,(pcm_f64_output){s->cont,s->capacity});
+    if (pcm_f64_is_failure(r.status) || (!r.produced_frames && r.status!=PCM_F64_DONE)) {
+      lsx_fail("binary64 graph: input read failed: %s",pcm_f64_status_name(r.status));return 0;
+    }
+    *frames=r.produced_frames;*done=r.status==PCM_F64_DONE;
+  }
+  words=*frames*s->format.channels;
+  if (s->volume!=1.) for (i=0;i<words;++i) {
+    s->cont[i]*=s->volume;
+    if (s->ref) s->ref[i]*=s->volume;
+  }
+  /* As the ordinary DSD input adapter: the reconstructed sample after the
+   * input volume, before the effects. */
+  if (s->dsd) for (i=0;i<words;++i) {
+    const double v=s->cont[i];
+    if (!isfinite(v)) {lsx_fail("binary64 graph: nonfinite decoded sample");return 0;}
+    if (fabs(v)>s->peak) s->peak=fabs(v);
+    if (v>=1. || v< -1.) {
+      if (s->clips!=UINT64_MAX) ++s->clips;
+      if (dsd_policy.clip==LSX_DSD_CLIP_ERROR) {
+        lsx_fail("binary64 graph: --dsd-clip error, reconstructed PCM excursion at frame %" PRIu64
+            " channel %zu (magnitude %.9g)",s->decoder.pcm_seen-*frames+i/s->format.channels,
+            i%s->format.channels,fabs(v));
+        return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+static void graph_source_close(graph_source *s)
+{
+  lsx_dsd_f64_decode_quiesce(&s->decoder);
+  if (s->dsd && s->decoder.api && (s->decoder.finished || s->decoder.pcm_seen))
+    lsx_dsd_report_note_decode(s->decoder.api,s->profile,
+        s->options.level==SOX_DSD_LEVEL_SACD?LSX_DSD_LEVEL_SACD:LSX_DSD_LEVEL_PRESERVE,
+        s->clips,s->peak);
+  if (s->dsd && s->clips && dsd_policy.clip==LSX_DSD_CLIP_WARN)
+    lsx_warn("binary64 graph: %" PRIu64 " reconstructed PCM excursions (peak %.9g); values preserved for the effects",
+        s->clips,s->peak);
+  lsx_dsd_f64_decode_destroy(&s->decoder);
+  lsx_dsd_free(s->native);lsx_dsd_free(s->cont);lsx_dsd_free(s->ref);
+}
+
+typedef enum {ROUND_UP,ROUND_AWAY,ROUND_EVEN} graph_half;
+typedef struct {
+  unsigned channels,round;            /* round: bits of an integer file, or 0 */
+  graph_half half;
+  int paired,encode,scan,reference;   /* reference: a test reads those words */
+  double *pcm;                        /* frames without references, or encoder words */
+  lsx_dsd_f64_encoder encoder;
+  lsx_dsd_f64_spool spool;
+  sox_sample_t *bits,*carrier;
+  size_t carrier_samples;
+  sox_effect_t *dop;
+  uint64_t frames,decisions;          /* PCM frames taken, DSD frames made */
+} graph_sink;
+
+/* Sample data in one-bit frames: to the DSF/DFF writer, or packed as DoP. */
+static int graph_write_bits(graph_sink *k,size_t frames)
+{
+  size_t at=0,total=frames*k->channels;
+  if (k->scan) return 1;
+  if (!k->dop) {
+    if (sox_write(ofile->ft,k->bits,total)!=total) goto failed;
+    output_samples+=frames;
+    return 1;
+  }
+  while (at<total) {
+    size_t in=total-at,out=k->carrier_samples;
+    if (k->dop->handler.flow(k->dop,k->bits+at,k->carrier,&in,&out)!=SOX_SUCCESS || (!in && !out)) break;
+    if (out && sox_write(ofile->ft,k->carrier,out)!=out) goto failed;
+    output_samples+=out/k->channels;
+    at+=in;
+  }
+  if (at==total) return 1;
+failed:
+  lsx_fail("binary64 graph: short or failed output write");
+  return 0;
+}
+
+static int graph_drain_dop(graph_sink *k)
+{
+  size_t out;
+  int st;
+  if (!k->dop || k->scan) return 1;
+  do {
+    out=k->carrier_samples;
+    st=k->dop->handler.drain(k->dop,k->carrier,&out);
+    if (out && sox_write(ofile->ft,k->carrier,out)!=out) {
+      lsx_fail("binary64 graph: short or failed output write");return 0;
+    }
+    output_samples+=out/k->channels;
+  } while (st==SOX_SUCCESS && out);
+  return 1;
+}
+
+/* Up to LSX_DSD_F64_ENCODE_INPUT frames of encoder words; 0 frames: the end. */
+static int graph_encode(graph_sink *k,const double *words,size_t frames)
+{
+  const unsigned width=k->channels*(k->paired?2u:1u);
+  const uint64_t generation=k->encoder.source_frames;
+  size_t at=0;
+  sox_dsd_status_t st;
+  do {
+    size_t taken=frames-at,made=lsx_dsd_f64_encode_capacity(&k->encoder,0);
+    if (frames) st=lsx_dsd_f64_encode_process_owned(&k->encoder,words+at*width,&taken,
+        generation,at,k->bits,&made);
+    else {st=lsx_dsd_f64_encode_finish(&k->encoder,k->bits,&made);taken=0;}
+    if ((st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT && st!=SOX_DSD_DONE) ||
+        (!taken && !made && st!=SOX_DSD_DONE) || made>UINT64_MAX-k->decisions) {
+      lsx_fail("binary64 graph: composite encoder failed (%d) at source frame %" PRIu64,
+          (int)st,k->encoder.source_frames);
+      dsd_f64_fail_detail("encode",&k->encoder);
+      return 0;
+    }
+    if (made && !graph_write_bits(k,made)) return 0;
+    k->decisions+=made;
+    at+=taken;
+    if (user_abort || user_skip) {lsx_fail("binary64 graph: cancelled");return 0;}
+  } while (frames?at<frames:st!=SOX_DSD_DONE);
+  return 1;
+}
+
+/* An integer file gets SoX's rounding to the nearest code, so that one effect,
+ * or dither, on 32-bit integers gives SoX's bytes. Only a half matters: below
+ * 32 bits a writer rounds it up; at 32 bits the effects round it away from
+ * zero, but rate rounds it to even. */
+static void graph_round(double *pcm,size_t words,unsigned bits,graph_half half)
+{
+  const double full=(double)(UINT64_C(1)<<(bits-1)),step=1./full;
+  size_t i;
+  for (i=0;i<words;++i) {
+    const double v=pcm[i]*full;
+    double code=half==ROUND_EVEN?rint(v):half==ROUND_AWAY?round(v):floor(v);
+    if (half==ROUND_UP && v-code>=.5) ++code;
+    if (code>full-1) {code=full-1;++ofile->ft->clips;}
+    else if (code< -full) {code=-full;++ofile->ft->clips;}
+    pcm[i]=code*step;
+  }
+}
+
+/* Output frames of the chain: the continued words, then the references. */
+static int graph_sink_take(graph_sink *k,const double *frames,size_t n)
+{
+  const unsigned ch=k->channels,width=k->paired?2*ch:ch;
+  const size_t step=k->encode?LSX_DSD_F64_ENCODE_INPUT:n;
+  size_t at,i;
+  unsigned c;
+  for (at=0;at<n;at+=step) {
+    const size_t take=min(step,n-at);
+    const double *from=frames+at*width;
+    if (k->paired) {
+      if (k->encode) for (i=0;i<take;++i) for (c=0;c<ch;++c) {
+        k->pcm[2*(i*ch+c)]=from[i*width+ch+c];
+        k->pcm[2*(i*ch+c)+1]=from[i*width+c];
+      } else for (i=0;i<take;++i)
+        memcpy(k->pcm+i*ch,from+i*width+(k->reference?ch:0),ch*sizeof(*from));
+      from=k->pcm;
+    }
+    if (!k->encode && k->round) {
+      if (from!=k->pcm) memcpy(k->pcm,from,take*ch*sizeof(*from));
+      graph_round(k->pcm,take*ch,k->round,k->half);
+      from=k->pcm;
+    }
+    if (!k->encode) {
+      pcm_f64_progress w=lsx_pcm_f64_write(ofile->ft,(pcm_f64_input){from,take});
+      if (w.consumed_frames!=take || pcm_f64_is_failure(w.status)) {
+        lsx_fail("binary64 graph: failed PCM write (%zu/%zu): %s %s",w.consumed_frames,take,
+            pcm_f64_status_name(w.status),ofile->ft->sox_errstr);
+        return 0;
+      }
+      output_samples+=take;
+    } else {
+      if (k->scan && lsx_dsd_f64_spool_append(&k->spool,from,take)!=PCM_F64_OK) {
+        lsx_fail("binary64 graph: spool write failed");return 0;
+      }
+      if (!graph_encode(k,from,take)) return 0;
+    }
+    k->frames+=take;
+  }
+  return 1;
+}
+
+static sox_dsd_status_t graph_encoder_start(graph_sink *k,uint32_t source_hz,double headroom)
+{
+  const lsx_dsd_plan *plan=&dsd_runtime_plan;
+  return (k->paired?lsx_dsd_f64_encode_init_selected_pair:lsx_dsd_f64_encode_init_selected)(
+      &k->encoder,source_hz,plan->native_output_hz,k->channels,plan->modulator_input_scale,headroom,
+      dsd_policy.clip==LSX_DSD_CLIP_WARN,plan->encoder_id,dsd_workers_for(plan->encoder_id));
+}
+
+/* Nothing touches the output path before this. */
+static int graph_open_output(const graph_source *source,const sox_signalinfo_t *signal)
+{
+  const lsx_dsd_plan *plan=&dsd_runtime_plan;
+  /* A WAV source gives its raw speaker mask to as many channels only. */
+  const sox_format_t *alias=source->dsd || signal->channels!=source->ft->signal.channels?
+      NULL:source->ft;
+  const char *type=ofile->filetype?ofile->filetype:lsx_find_file_extension(ofile->filename);
+  const sox_format_handler_t *handler=sox_write_handler(ofile->filename,ofile->filetype,NULL);
+  if (plan->output_domain==LSX_DSD_NATIVE) {
+    sox_signalinfo_t out=ofile->signal;
+    sox_encodinginfo_t encoding=ofile->encoding;
+    out.rate=plan->native_output_hz;out.channels=plan->output_channels;out.precision=1;out.length=0;
+    encoding.encoding=SOX_ENCODING_DSD;encoding.bits_per_sample=1;
+    lsx_dsd_memory_release(pending_output.writer_hold);pending_output.writer_hold=0;
+    ofile->ft=lsx_pcm_f64_dsd_open_write(ofile->filename,&out,&encoding,ofile->filetype,
+        pending_output.layout,source->ft,dsd_report_path,overwrite_permitted,dsd_p08_cancel_requested);
+    discard_pending_output();
+  } else if (plan->output_domain==LSX_PCM_AUDIO && pcm64_native_wav(handler,plan->output_encoding)) {
+    pcm_f64_format format;
+    /* A pipe needs the length first. SoX knows it unless an effect does not. */
+    const int pipe=!strcmp(ofile->filename,"-") && signal->length!=SOX_UNKNOWN_LEN &&
+        signal->length!=SOX_UNSPEC;
+    uint32_t hz;
+    if (!lsx_dsd_integer_rate(signal->rate,&hz) ||
+        pcm_f64_format_init(&format,hz,signal->channels,pipe,
+          pipe?signal->length/signal->channels:0)!=PCM_F64_OK) return 0;
+    lsx_dsd_memory_release(pending_output.writer_hold);pending_output.writer_hold=0;
+    ofile->ft=lsx_pcm_f64_wav_open_write(ofile->filename,&format,plan->output_encoding,
+        plan->output_bits,ofile->encoding.reverse_bytes==MACHINE_IS_LITTLEENDIAN,
+        type && !strcasecmp(type,"wavpcm")?"wavpcm":type && !strcasecmp(type,"amb")?"amb":"wav",
+        pending_output.layout,alias,alias?NULL:(FILE *)source->ft->fp,
+        dsd_report_path,overwrite_permitted);
+    discard_pending_output();
+  } else {
+    if (!commit_output_file()) return 0;
+    if (ofile->ft->signal.rate!=plan->output_rate ||
+        ofile->ft->signal.channels!=plan->output_channels ||
+        ofile->ft->encoding.encoding!=plan->output_encoding ||
+        ofile->ft->encoding.bits_per_sample!=plan->output_bits) {
+      lsx_dsd_stage_refused();
+      lsx_fail("binary64 graph: output handler changed the planned format");return 0;
+    }
+    return 1;
+  }
+  if (ofile->ft) report_file_info(ofile);
+  return ofile->ft!=NULL;
+}
+
+static int dsd_run_native_graph(void)
+{
+  const lsx_dsd_plan *plan=&dsd_runtime_plan;
+  const int auto_headroom=dsd_policy.headroom==LSX_DSD_HEADROOM_AUTO && plan->encode_count;
+  graph_source source={0};
+  graph_sink sink={0};
+  lsx_f64_chain *chain=NULL;
+  lsx_dsd_team *team=NULL;
+  sox_signalinfo_t signal;
+  size_t i,capacity=0;
+  uint32_t pcm_hz=0;
+  uint64_t expected;
+  double decoded_hz=0,headroom=1.,peak=0.;
+  struct timeval progress_then={0},started={0},scanned={0},replayed={0};
+  int finished=0,done=0;
+  if (lsx_pcm_f64_check_dsp_env()!=PCM_F64_OK) {
+    lsx_fail("binary64 graph: arithmetic environment is unsupported before output");
+    return LSX_EFF_FATAL;
+  }
+  for (i=0;i<plan->step_count;++i)
+    if (!strcmp(plan->steps[i].name,"dsdpcm") || !strcmp(plan->steps[i].name,"implicit_dsdpcm") ||
+        !strcmp(plan->steps[i].name,"input_dsdpcm")) decoded_hz=plan->steps[i].rate_after;
+  sink.channels=plan->output_channels;
+  sink.encode=plan->encode_count!=0;
+  sink.round=lsx_pcm_writer_bits(plan->output_encoding,plan->output_bits);
+  sink.paired=plan->precision_graph_pairs;
+  sink.reference=getenv("SOX_DSD_F64_REFERENCE")!=NULL; /* docs/dsd/DSD_DESIGN.md */
+  if (sink.encode || decoded_hz) ofile->signal.length=SOX_UNKNOWN_LEN;
+  /* The effects negotiate against the output's signal before it is opened.
+   * A refusal below leaves the output path alone. */
+  if (!prepare_graph_output()) {
+    lsx_fail("DSD memory admission: writer startup cannot be admitted before graph construction");
+    goto done;
+  }
+  if (!(chain=lsx_f64_chain_create(sink.paired,decoded_hz,plan->native_output_hz))) goto done;
+  if (!effects_chain)
+    effects_chain=sox_create_effects_chain(&combiner_encoding,&graph_output()->encoding);
+  lsx_f64_chain_open(chain,effects_chain);
+  i=add_effects(effects_chain)==SOX_SUCCESS;
+  lsx_f64_chain_close();
+  if (!i) goto done;
+  signal=*lsx_f64_chain_signal(chain);
+  sink.half=sink.round<32?ROUND_UP:lsx_f64_chain_ends_with_rate(chain)?ROUND_EVEN:ROUND_AWAY;
+  if (signal.channels!=sink.channels || !lsx_dsd_integer_rate(signal.rate,&pcm_hz) ||
+      (!sink.encode && signal.rate!=plan->output_rate)) {
+    lsx_fail("binary64 graph: effects give %u channels at %g Hz, not the planned output",
+        signal.channels,signal.rate);
+    goto done;
+  }
+  if (!lsx_f64_chain_start(chain,&capacity) || !graph_source_open(&source,sink.paired,capacity)) goto done;
+  team=dsd_native_team();
+  i=source.dsd && lsx_dsd_f64_decode_threads(&source.decoder,team);
+  if (!(sink.pcm=lsx_dsd_malloc((sink.encode?LSX_DSD_F64_ENCODE_INPUT:capacity)*2*
+          sink.channels*sizeof(double)))) goto done;
+  if (sink.encode) {
+    if (dsd_policy.headroom==LSX_DSD_HEADROOM_FIXED)
+      headroom=dsd_coremath_gain_from_db(-dsd_policy.headroom_db);
+    else if (!auto_headroom && dsd_policy.clip==LSX_DSD_CLIP_WARN)
+      headroom=lsx_pcmdsd_profile_clip_ceiling(
+          lsx_pcmdsd_profile_find_id(plan->native_output_hz,plan->encoder_id))/.5;
+    if (!(headroom>0.) || headroom>1. ||
+        graph_encoder_start(&sink,pcm_hz,headroom)!=SOX_DSD_OK) {
+      lsx_fail("binary64 graph: selected encoder could not start");goto done;
+    }
+    if (auto_headroom) {
+      sink.scan=1;
+      if ((sink.paired?lsx_dsd_f64_spool_open_pair:lsx_dsd_f64_spool_open)(&sink.spool,pcm_hz,
+            sink.channels)!=PCM_F64_OK || lsx_dsd_f64_encode_scan_begin(&sink.encoder)!=SOX_DSD_OK) {
+        lsx_fail("binary64 graph: cannot begin the AUTO headroom scan");goto done;
+      }
+    }
+    i|=lsx_dsd_f64_encode_threads(&sink.encoder,team);
+    if (!(sink.bits=lsx_dsd_malloc((size_t)sink.channels*LSX_DSD_F64_ENCODE_OUTPUT*sizeof(*sink.bits)))) goto done;
+    if (plan->dop_count) {
+      sox_effect_t *e=sox_create_effect(sox_find_effect("dop"));
+      sox_signalinfo_t in=signal,out=graph_output()->signal;
+      in.rate=plan->native_output_hz;in.precision=1;in.mult=NULL;in.length=SOX_UNKNOWN_LEN;
+      if (lsx_effect_instantiate(effects_chain,e,&in,&out,&sink.dop)!=SOX_SUCCESS) goto done;
+      free(e);
+      sink.carrier_samples=(size_t)sink.channels*(LSX_DSD_F64_ENCODE_OUTPUT/16+2);
+      if (!(sink.carrier=lsx_dsd_malloc(sink.carrier_samples*sizeof(*sink.carrier)))) goto done;
+    }
+  }
+  dsd_native_team_report("binary64 graph",team,(int)i);
+  if (!auto_headroom) {
+    if (!graph_open_output(&source,&signal)) goto done;
+    dsd_report_refused=sox_false;
+    dsd_report_observe_output(ofile->ft);
+  }
+  if (show_progress==sox_option_default) show_progress=sox_option_no;
+  input_wide_samples=source.format.length_known?source.format.total_frames:0;
+  setsig(SIGTERM,sigint);setsig(SIGINT,sigint);
+  gettimeofday(&started,NULL);
+  while (!finished) {
+    const double *frames;
+    size_t n;
+    if (user_abort || user_skip) {lsx_fail("binary64 graph: cancelled");goto done;}
+    switch (lsx_f64_chain_pull(chain,&frames,&n)) {
+    case LSX_F64_CHAIN_OUTPUT:
+      if (!graph_sink_take(&sink,frames,n)) goto done;
+      break;
+    case LSX_F64_CHAIN_NEED_INPUT:
+      if (done) {lsx_f64_chain_eof(chain);break;}
+      if (!graph_source_read(&source,&n,&done)) goto done;
+      read_wide_samples+=n;
+      if (n && !lsx_f64_chain_push(chain,source.cont,source.ref,n)) {
+        lsx_fail("binary64 graph: nonfinite input sample");goto done;
+      }
+      break;
+    case LSX_F64_CHAIN_DONE: finished=1;break;
+    default: goto done;
+    }
+    if (show_progress && since(&progress_then,.1,sox_false)) {
+      fprintf(stderr,"\rbinary64 graph: %.1f%%, %" PRIu64 " frames written",
+          input_wide_samples?100.*read_wide_samples/input_wide_samples:0.,(uint64_t)output_samples);
+      fflush(stderr);
+    }
+  }
+  finished=0;
+  if (sink.encode && !graph_encode(&sink,NULL,0)) goto done;
+  if (auto_headroom) {
+    const lsx_pcmdsd *core=lsx_dsd_f64_encode_channel(&sink.encoder,0);
+    const lsx_pcmdsd_profile *profile=lsx_pcmdsd_profile_of(core);
+    char backend[48]={0};
+    const char *kernel=lsx_pcmdsd_kernel_name(core);
+    const uint64_t scanned_bits=sink.decisions;
+    pcm_f64_progress read;
+    gettimeofday(&scanned,NULL);
+    if (kernel) strncpy(backend,kernel,sizeof(backend)-1);
+    if (!profile || !kernel || lsx_dsd_f64_encode_scan_peak(&sink.encoder,&peak)!=SOX_DSD_OK ||
+        lsx_dsd_f64_encode_headroom_gain(&sink.encoder,peak,&headroom)!=SOX_DSD_OK ||
+        sink.spool.frames!=sink.frames || lsx_dsd_f64_spool_rewind(&sink.spool)!=PCM_F64_OK) {
+      lsx_fail("binary64 graph: AUTO headroom scan failed");goto done;
+    }
+    lsx_dsd_f64_encode_destroy(&sink.encoder);
+    if (graph_encoder_start(&sink,pcm_hz,headroom)!=SOX_DSD_OK ||
+        !dsd_p07_same_model(&sink.encoder,profile->id,backend) ||
+        !graph_open_output(&source,&signal)) goto done;
+    dsd_report_refused=sox_false;
+    dsd_report_observe_output(ofile->ft);
+    lsx_dsd_f64_encode_threads(&sink.encoder,team);
+    sink.scan=0;sink.decisions=0;
+    do {
+      read=lsx_dsd_f64_spool_read(&sink.spool,sink.pcm,LSX_DSD_F64_ENCODE_INPUT);
+      if (pcm_f64_is_failure(read.status) ||
+          (read.produced_frames && !graph_encode(&sink,sink.pcm,read.produced_frames))) goto done;
+    } while (read.status!=PCM_F64_DONE);
+    if (!graph_encode(&sink,NULL,0) || sink.decisions!=scanned_bits) goto done;
+    gettimeofday(&replayed,NULL);
+    lsx_dsd_report_note_headroom(peak,headroom,sink.spool.frames,scanned_bits,pcm_hz,
+        sink.channels,profile->id,backend,dsd_p07_seconds(&started,&scanned),
+        dsd_p07_seconds(&scanned,&replayed));
+  }
+  if (sink.encode && (!graph_drain_dop(&sink) ||
+      !lsx_dsd_count_convert(sink.frames,pcm_hz,plan->native_output_hz,&expected) ||
+      expected!=sink.decisions)) {
+    lsx_fail("binary64 graph: encoded frame count differs from the source");goto done;
+  }
+  if (show_progress)
+    fprintf(stderr,"\rbinary64 graph: 100.0%%, %" PRIu64 " frames written\n",(uint64_t)output_samples);
+  finished=1;
+done:
+  lsx_dsd_f64_encode_quiesce(&sink.encoder);
+  for (i=0;i<sink.encoder.channels;++i) {
+    const lsx_pcmdsd *core=lsx_dsd_f64_encode_channel(&sink.encoder,(unsigned)i);
+    lsx_pcmdsd_report record={0};
+    if (!core || lsx_pcmdsd_report_get(core,&record)!=SOX_DSD_OK) continue;
+    lsx_dsd_report_note_encode(core);
+    lsx_pcmdsd_warn_workers(core);
+    lsx_pcmdsd_warn_sdm10(core);
+    if (record.clipped_native_samples)
+      lsx_warn("binary64 graph: clipped %" PRIu64 " admitted native samples on channel %zu",
+          record.clipped_native_samples,i+1);
+  }
+  graph_source_close(&source);
+  lsx_dsd_f64_encode_destroy(&sink.encoder);
+  lsx_dsd_team_destroy(team);
+  if (sink.spool.file) (void)lsx_dsd_f64_spool_close(&sink.spool);
+  if (sink.dop) sox_delete_effect(sink.dop);
+  lsx_f64_chain_destroy(chain);
+  lsx_dsd_free(sink.pcm);lsx_dsd_free(sink.bits);lsx_dsd_free(sink.carrier);
+  if (!finished) output_eof=sox_true;
+  return finished?SOX_EOF:LSX_EFF_FATAL;
+}
+
 /* Reserve the writer's accounted instance and format storage while the
  * direct implicit decoder is constructed. The real graph starts only
  * after this check; no output descriptor is acquired by this probe.
@@ -6483,7 +7078,8 @@ static int process(void)
   }
   dsd_report_preflight_destination();
   if (dsd_native_pcm_active) {
-    int result=dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE?
+    int result=dsd_runtime_plan.precision_graph?dsd_run_native_graph():
+        dsd_runtime_plan.output_domain!=LSX_DSD_NATIVE?
         dsd_run_native_pcm():
         dsd_runtime_plan.precision_route &&
         !strcmp(dsd_runtime_plan.precision_route,"native-binary64-transcode")?
@@ -6740,7 +7336,7 @@ static void display_dsd_help(void)
        "  sox input.dsf output.dff               Repack native DSD bits\n"
        "  sox --dop input.dsf output.wav        Package DSD over PCM (24-bit)\n"
        "  sox --plan input.dsf output.wav       Inspect the processing graph\n"
-       "  sox --precision 64 input.dsf output.wav  Require native64 (PCM identity/gain in Phase 05A; DSD in 05B)\n"
+       "  sox --precision 64 input.dsf output.wav  Process in binary64 (see sox(1))\n"
        "  sox --report run.json input.dsf output.wav  Convert and report\n"
        "\n"
        "Automatic decoding uses unified mastering filters (1.1.2 at DSD256+). Advanced\n"

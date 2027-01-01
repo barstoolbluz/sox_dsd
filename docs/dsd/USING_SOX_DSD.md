@@ -182,8 +182,17 @@ guarantee that a particular DAC or media player can accept the stream.
 
 Subject to the codecs compiled into SoX, default-precision decoding can
 write WAV, AIFF, AU, W64, CAF, FLAC, WavPack, MP3, MP2, Ogg Vorbis and Opus.
-Strict binary64 decoding and the PCM64 graph retain their WAV-only output
-contract; they do not silently fall back to the legacy codec path.
+With `--precision 64` the same conversion writes WAV (RF64 above 4 GiB), W64,
+CAF, AIFF, AU, raw, FLAC, WavPack and the other integer, floating-point and
+companded PCM files, each sample rounded once to the format of the file.
+These effects run on binary64 samples: `trim`, `pad`, `fade`, `vol`, a fixed
+`gain`, `remix`, `channels`, `rate`, the biquad filters (`highpass`,
+`lowpass`, `equalizer`, `bass`, `treble`, `bandpass`, `bandreject`, `allpass`,
+`band`, `deemph`, `riaa`, `biquad`) and `dither`, which SoX also adds on its
+own below 24 bits unless `-D` is given. Nothing is clipped between them; the
+output file clips once and SoX reports it. Lossy codecs, other effects,
+`gain -n`/`-l`, `-G` and `--norm` are refused before any write. `dop` takes
+the bits of the binary64 encoder. Standard precision stays the default.
 
 ```sh
 sox source.dsf decoded.flac

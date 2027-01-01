@@ -6,6 +6,7 @@
 #include "dsd.h"
 #include "dsd_coremath_gain.h"
 #include "dsd_kernels.h"
+#include "effects_f64.h"
 #include "pcmdsd.h"
 #include "dsd_sdm7.h"
 #include <stdlib.h>
@@ -1100,8 +1101,9 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
 {
   size_t i, next_effect=0;
   const char *why=NULL;
-  int has_dsd=0, pcm=0, transformed=0, arithmetic=0, permuted=0;
+  int has_dsd=0, pcm=0, transformed=0, arithmetic=0, permuted=0, decoded=0;
   if (!spec || !p) return;
+  p->precision_graph=p->precision_graph_pairs=0;
   p->precision_requested=spec->precision;
   p->precision_compiled_capable=spec->arithmetic_compiled_capable;
   p->precision_runner_available=0; /* 05A PCM, 05B decode, 06A encode, 06B transcode. */
@@ -1182,15 +1184,15 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
   else if (p->output_domain==LSX_PCM_AUDIO && spec->output_pcm64_issue)
     why=spec->output_pcm64_issue;
   else if (p->output_domain==LSX_PCM_AUDIO && !spec->output_wav_header_feasible)
-    why="native WAV header/rate/layout or output encoding is unsupported";
+    why="the output format cannot state the requested rate, layout or encoding";
   else if (!spec->output_path_native_eligible)
     why=spec->output_path_status?spec->output_path_status:
         "native output destination is unavailable";
   else if (p->output_domain==LSX_DSD_NATIVE &&
       !spec->output_native64_dsd_capable)
     why="native binary64 DSD output requires DSF or DFF";
-  else if (p->output_domain==LSX_DOP_TRANSPORT)
-    why="binary64 graph cannot terminate in DoP transport";
+  else if (p->output_domain==LSX_DOP_TRANSPORT && !p->encode_count)
+    why="binary64 DoP output requires a terminal composite encoder";
   else if (p->encode_count && p->native_output_hz!=2822400u &&
       p->native_output_hz!=5644800u && p->native_output_hz!=11289600u &&
       p->native_output_hz!=22579200u && p->native_output_hz!=45158400u)
@@ -1210,45 +1212,50 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
     why="native binary64 requires an available composite encoder";
   else if (p->output_domain==LSX_DSD_NATIVE && !p->encode_count)
     why="native DSD output requires a terminal composite encoder";
-  else if (p->output_channels!=p->inputs[0].channels)
-    why="binary64 channel remixing is not supported";
+  /* A fixed gain and a pure permutation at the end have their own runners.
+   * Every other effect goes through the binary64 effects chain. */
+  if (p->output_channels!=p->inputs[0].channels || p->output_domain==LSX_DOP_TRANSPORT)
+    p->precision_graph=1;
   for (i=0;!why && i<p->step_count;i++) {
     lsx_dsd_plan_step *step=&p->steps[i];
     const char *name=step->name;
-    if (is(name,"implicit_pcm_rate")) why="implicit_pcm_rate is not a native binary64 SRC";
-    else if (is(name,"implicit_pcm_channels")) why="implicit_pcm_channels remixes channels";
-    else if (is(name,"gain") && !step->plain_fixed_gain)
-      why="gain requires scanning, limiting or a non-finite factor";
-    else if (is(name,"gain") && (!isfinite(step->gain_factor) || step->gain_factor<0))
-      why="gain factor is not finite and nonnegative";
-    else if (is(name,"remix") || is(name,"channels")) {
+    if (is(name,"dsdpcm") || is(name,"implicit_dsdpcm") || is(name,"input_dsdpcm")) decoded=1;
+    else if (is(name,"pcmdsd") || is(name,"implicit_pcmdsd") || is(name,"dop")) continue;
+    else if (is(name,"gain")) {
+      if (!step->plain_fixed_gain)
+        why="gain requires scanning, limiting or a non-finite factor";
+      else if (!isfinite(step->gain_factor) || step->gain_factor<0)
+        why="gain factor is not finite and nonnegative";
+    } else if (is(name,"remix") || is(name,"channels")) {
       /* A pure channel permutation may precede the *implicit* decoder:
        * every certified DSD channel is independently reconstructed and the
        * same role permutation can be applied at the encoder PCM boundary. */
-      if (i+1<p->step_count && !is(p->steps[i+1].name,"implicit_pcmdsd") &&
-          !is(p->steps[i+1].name,"pcmdsd") &&
-          !(is(name,"remix") && step->native_permutation &&
-            p->output_domain==LSX_DSD_NATIVE &&
-            spec->inputs[0].encoding==SOX_ENCODING_DSD &&
-            is(p->steps[i+1].name,"implicit_dsdpcm")))
-        why="channel operations require the terminal output-role mapping";
-      else if (step->channels_before!=step->channels_after)
-        why="binary64 channel remixing is not supported";
-      else if (is(name,"remix") && !step->native_permutation)
-        why="remix must be a proven, pure output-role permutation";
-    } else if (!is(name,"gain") && !is(name,"dsdpcm") &&
-        !is(name,"implicit_dsdpcm") && !is(name,"input_dsdpcm") && !is(name,"pcmdsd") &&
-        !is(name,"implicit_pcmdsd") && !is(name,"remix") &&
-        !is(name,"channels"))
-      why="conventional or unsupported effect in binary64 graph";
+      if ((i+1<p->step_count && !is(p->steps[i+1].name,"implicit_pcmdsd") &&
+           !is(p->steps[i+1].name,"pcmdsd") &&
+           !(is(name,"remix") && step->native_permutation &&
+             p->output_domain==LSX_DSD_NATIVE &&
+             spec->inputs[0].encoding==SOX_ENCODING_DSD &&
+             is(p->steps[i+1].name,"implicit_dsdpcm"))) ||
+          step->channels_before!=step->channels_after ||
+          (is(name,"remix") && !step->native_permutation)) p->precision_graph=1;
+    } else if (is(name,"implicit_pcm_rate") || is(name,"implicit_pcm_channels") ||
+        lsx_f64_effect_supported(name)) {
+      if (step->after!=LSX_PCM_AUDIO)
+        why="dither -p 1 is a low-level DSD encoder with no binary64 form";
+      p->precision_graph=1;
+      if (decoded && (is(name,"implicit_pcm_rate") || lsx_f64_effect_pairs(name)))
+        p->precision_graph_pairs=1;
+    } else why="conventional or unsupported effect in binary64 graph";
   }
+  if (decoded && p->encode_count) p->precision_graph_pairs=1;
   /* The legacy effects builder also inserts dither for an effect-free
    * precision reduction; no named plan step records that conversion. */
   if (!why && p->output_domain==LSX_PCM_AUDIO &&
-      p->output_encoding!=SOX_ENCODING_FLOAT && p->output_bits && p->output_bits<24 &&
+      sox_precision(p->output_encoding,p->output_bits)<24 &&
       !spec->policy.dither_disabled &&
-      (transformed || spec->inputs[0].native_signal.precision>p->output_bits))
-    why="implicit automatic dither is unsupported; use -D for integer output below 24 bits";
+      (transformed || spec->inputs[0].native_signal.precision>
+        sox_precision(p->output_encoding,p->output_bits)))
+    p->precision_graph=1; /* add_effects decides, by SoX's own rule */
   /* Graph shape, compiled arithmetic and runner availability are three
    * independent facts. An arithmetic-disabled build does not make an
    * otherwise supported graph structurally ineligible. */
@@ -1262,6 +1269,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
       p->output_encoding==SOX_ENCODING_FLOAT && p->output_bits==64)
     arithmetic=0;
   else arithmetic=1;
+  if (p->precision_graph) arithmetic=1;
   for (i=0;i<p->step_count;i++)
     if (is(p->steps[i].name,"gain") &&
         (!p->steps[i].plain_fixed_gain || p->steps[i].gain_factor!=1.))
@@ -1293,13 +1301,16 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         p->decoder_id && strcmp(p->decoder_id,"decode.legacy.generic") &&
         p->encoder_id &&
         lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
+    int dop=p->output_domain==LSX_DOP_TRANSPORT && p->encode_count==1 && p->encoder_id &&
+        lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->encoder_native_hz,p->encoder_id));
     p->precision_runner_available=!why &&
-        (transcode || pcm_to_dsd || ((pcm_only || dsd_decode) &&
+        (transcode || pcm_to_dsd || dop || ((pcm_only || dsd_decode) &&
          p->output_domain==LSX_PCM_AUDIO && !spec->output_pcm64_issue)) &&
         spec->input_count==1 &&
         (spec->arithmetic_compiled_capable || !arithmetic);
     if (spec->precision==LSX_PRECISION_64 && p->precision_runner_available) {
-      p->precision_route=transcode?"native-binary64-transcode":
+      p->precision_route=p->precision_graph?"native-binary64-graph":
+          transcode?"native-binary64-transcode":
           pcm_to_dsd?"native-binary64-encode":"native-binary64-pcm";
       p->precision_engine="ieee754.binary64";
     }

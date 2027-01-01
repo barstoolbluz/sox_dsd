@@ -66,6 +66,7 @@ typedef struct {
 
   sox_sample_t i1, i2;     /* Filter memory */
   double      o1, o2;      /* Filter memory */
+  double      w1, w2;      /* i1, i2 of the binary64 form */
 } biquad_t;
 
 int lsx_biquad_getopts(sox_effect_t * effp, int n, char **argv,

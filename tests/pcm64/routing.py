@@ -161,6 +161,11 @@ def main():
                           obj['inputs'][0]['native_domain']=='PCM_AUDIO' and
                           obj['output']['rate_hz'] in (2822400,5644800),
                           f'{name}: unqualified native encoder graph admitted: {prec}')
+                elif prec['actual_route']=='native-binary64-graph':
+                    check(prec['runner_available'] and prec['requested']=='64' and
+                          prec['actual_pcm_engine']=='ieee754.binary64' and
+                          prec['binary64_pcm_processing'] is True and prec['refused'] is False and
+                          len(obj['inputs'])==1,f'{name}: effects graph facts: {prec}')
                 else:
                     check(prec['actual_pcm_engine']!='ieee754.binary64' and
                           prec['binary64_pcm_processing'] is False,
@@ -217,7 +222,7 @@ def main():
             plan('dsd-explicit-decoder-gain',['--precision','64',*base,'dsdpcm','96000','gain','-3'],
                  policy='64',eligible=True,steps=['dsdpcm','gain'],pcm=True)
             plan('dsd-implicit-residual-src',['--precision','64','-D',dsd,'-r','96000','-b','24',output,'gain','-3'],
-                 policy='64',eligible=False,reason='implicit_pcm_rate',
+                 policy='64',eligible=True,
                  steps=['implicit_dsdpcm','gain','implicit_pcm_rate'])
             p=plan('dsd-ordered-gains',['--precision','64',*base,'dsdpcm','96000','gain','-3','gain','-6'],
                    policy='64',eligible=True,steps=['dsdpcm','gain','gain'])
@@ -310,8 +315,8 @@ def main():
             wav16=work/'source16.wav';little_wave(wav16,bits=16)
             for label,src in [('integer24',wav)]:
                 p=plan('implicit-dither-'+label,['--precision','64',src,'-b','16',output],
-                       policy='64',eligible=False,steps=[],reason='implicit automatic dither')
-                checks['effect_free_dither_refusal_'+label]='PASS'
+                       policy='64',eligible=True,steps=[])
+                checks['effect_free_dither_graph_'+label]='PASS'
                 plan('no-auto-dither-'+label,['--precision','64','-D',src,'-b','16',output],
                      policy='64',eligible=True,steps=[])
                 checks['effect_free_dither_disabled_'+label]='PASS'
@@ -344,7 +349,7 @@ def main():
             checks['float64_strict_exact_native_plan']='PASS'
             for label,src in [('float64',f64)]:
                 plan('float64-auto-dither',['--precision','64',src,'-b','16',output],
-                     policy='64',eligible=False,steps=[],reason='implicit automatic dither')
+                     policy='64',eligible=True,steps=[])
                 plan('float64-no-dither',['--precision','64','-D',src,'-b','16',output],
                      policy='64',eligible=True,steps=[])
                 checks['float64_dither_policy']='PASS'
@@ -480,23 +485,20 @@ def main():
                   'legacy automatic dither audio changed with precision policy')
             checks['implicit_dither_default_32_auto_audio_equal']='PASS'
             refusals=[
-                ('unsupported-rate',['--precision','64','-D',wav,'-r','48000',output],'implicit_pcm_rate'),
-                ('conventional-effect',['--precision','64','-D',wav,output,'highpass','300'],'conventional'),
-                ('explicit-rate',['--precision','64','-D',wav,output,'rate','96000'],'conventional'),
-                ('explicit-vol',['--precision','64','-D',wav,output,'vol','0.3'],'conventional'),
+                ('conventional-effect',['--precision','64','-D',wav,output,'echo','0.8','0.9','100','0.3'],'conventional'),
+                ('two-pass-effect',['--precision','64','-D',wav,output,'norm'],'conventional'),
+                ('limiter-gain',['--precision','64','-D',wav,output,'gain','-l','3'],'gain requires scanning'),
                 ('scanning-gain',['--precision','64','-D',wav,output,'gain','-n'],'gain requires scanning'),
-                ('auto-dither',['--precision','64',wav,'-b','16',output,'gain','-3'],'automatic dither'),
-                ('explicit-dither',['--precision','64','-D',wav,output,'dither'],'conventional'),
+                ('one-bit-dither',['--precision','64','-D',wav,'-r','2822400',output,'rate','2822400','dither','-p','1'],''),
                 ('guard',['--precision','64','-G',wav,output],'-G/--norm'),
                 ('norm',['--precision','64','--norm',wav,output],'-G/--norm'),
-                ('remix',['--precision','64','-D',wav,output,'remix','1'],'channel'),
-                ('unsupported-output',['--precision','64','-D',wav,work/'unsupported.aiff'],'native PCM output'),
+                ('unsupported-output',['--precision','64','-D',wav,work/'unsupported.ima'],'does not take binary64'),
                 ('unsupported-source',['--precision','64','-D','-t','raw','-r','44100','-c','2',
                                        '-e','floating-point','-b','64',wav,'-b','24',output],
                  'actual input handler/header'),
                 ('multi-input',['--precision','64','-D',wav,wav,output],'exactly one input')]
             for name,argv,want in refusals:
-                target=next((Path(x) for x in argv if str(x).endswith(('new-output.wav','unsupported.aiff'))),None)
+                target=next((Path(x) for x in argv if str(x).endswith(('new-output.wav','unsupported.ima'))),None)
                 check(target is not None,name+' target missing')
                 target.write_bytes(b'SENTINEL\x00\xff'+name.encode())
                 before=sha(target)
@@ -507,19 +509,15 @@ def main():
                 commands[-1]['destination_sha256_before_after']=before
                 checks['strict_refusal_'+name]='PASS'
                 target.unlink()
-            # An unsupported SRC must fail at planning/preflight even when
-            # the native coordinator is installed, for both destination states.
+            # A resampling effect runs in the effects graph, for both
+            # destination states (tests/dsd/test_f64_outputs.py has the audio).
             for existing in (False,True):
                 dest=work/('strict-existing.wav' if existing else 'strict-new.wav')
                 if existing:dest.write_bytes(b'PRESERVE-STRICT-PCM')
-                before=sha(dest) if existing else None
-                cp=run('unsupported-src-existing='+str(existing),
-                       ['--precision','64','-D',wav,'-r','48000',dest,'gain','-3'],2)
-                check('implicit_pcm_rate' in cp.stderr.decode('utf-8','replace'),
-                      f'wrong preflight SRC refusal: {cp.stderr[-500:]}')
-                check((sha(dest)==before if existing else not dest.exists()),
-                      f'unsupported SRC altered destination (existing={existing})')
-                checks['strict_unsupported_src_preserves_existing='+str(existing)]='PASS'
+                run('graph-src-existing='+str(existing),
+                    ['--precision','64','-D',wav,'-r','48000',dest,'gain','-3'],0)
+                check(dest.read_bytes()[:4]==b'RIFF',f'graph SRC output (existing={existing})')
+                checks['strict_graph_src_existing='+str(existing)]='PASS'
             # Path inspection must be static and must not claim fstat/seek.
             if hasattr(os,'mkfifo'):
                 fifo=work/'sink.fifo';os.mkfifo(fifo)
@@ -603,14 +601,16 @@ def main():
                                     ('combined',['1,2','1,2'])):
                 invalid=plan('nonpermutation-'+label,['--precision','64','-D',wav,
                              '-b','24',output,'remix',*arguments],policy='64',
-                             eligible=False,reason='pure output-role permutation')
+                             eligible=True)
                 check(invalid['steps'][0]['native_permutation'] is False,
                       'weighted channel mixing was certified as a pure map')
                 checks['nonpermutation_'+label]='PASS'
             p=plan('role-map-not-terminal',['--precision','64','-D',wav,
                    '-b','24',output,'remix','2','1','gain','-3'],
-                   policy='64',eligible=False,reason='terminal output-role mapping')
-            checks['role_mapping_must_be_terminal']='PASS'
+                   policy='64',eligible=True,steps=['remix','gain'])
+            check(p['precision']['actual_route']=='native-binary64-graph',
+                  'an inner channel map needs the effects graph')
+            checks['role_mapping_inside_graph']='PASS'
             for name,op in (('restart','restart'),('newfile','newfile'),('colon',':')):
                 p=plan('multiple-effects-chains-'+name,['--precision','64','-D',wav,
                        '-b','24',output,'gain','-3',op,'gain','-6'],policy='64',
@@ -669,10 +669,9 @@ def main():
                     dest=work/('pcm-endpoint-'+policy+extension)
                     obj=plan('pcm-nonnative-plan-'+extension+'-'+policy,
                              ['--precision',policy,'-D',wav,dest],
-                             policy=policy,eligible=False,
-                             reason='built-in WAV handler' if policy=='64' else None)
+                             policy=policy,eligible=True)
                     check(obj['precision']['actual_pcm_engine']==
-                          ('none' if policy=='64' else 'sox_sample_t.int32') and
+                          ('ieee754.binary64' if policy=='64' else 'sox_sample_t.int32') and
                           not dest.exists(),
                           'legacy non-WAV capability plan created output or misidentified engine')
                     checks['legacy_pcm_plan_'+extension+'_'+policy]='PASS'
@@ -691,12 +690,12 @@ def main():
             preserved=work/'strict64-existing.wav'
             preserved.write_bytes(b'pre-existing PCM output must survive strict64 refusal')
             original=sha(preserved)
-            refused=run('strict64-existing-output-unsupported-src',
-                        ['--precision','64','-R','-D',wav,'-r','48000',preserved],2)
+            refused=run('strict64-existing-output-unsupported-effect',
+                        ['--precision','64','-R','-D',wav,preserved,'reverb'],2)
             check(sha(preserved)==original and b'no output created' in refused.stderr,
-                  'strict64 unsupported-src refusal altered the existing destination')
+                  'strict64 unsupported-effect refusal altered the existing destination')
             commands[-1]['preserved_destination_sha256']=sha(preserved)
-            checks['strict64_src_existing_output_preserved']='PASS'
+            checks['strict64_effect_existing_output_preserved']='PASS'
             # D-08: the built-in WAV writer selects the source's ordinary
             # integer precision when a FLAC input supplies no -b option.
             if flac_available:
@@ -742,7 +741,7 @@ def main():
                 strict_flac.write_bytes(src.read_bytes())
                 previous_flac=sha(strict_flac)
                 run('strict-native-flac-existing',
-                    ['--precision','64','-R','-D',wav,strict_flac],2)
+                    ['--precision','64','-R','-D',wav,'-e','floating-point','-b','32',strict_flac],2)
                 check(strict_flac.exists() and sha(strict_flac)==previous_flac,
                       'unsupported native FLAC output altered existing file')
                 checks['strict64_flac_destination_preserved']='PASS'
@@ -750,8 +749,7 @@ def main():
                     dest=work/('pcm-flac-plan-'+policy+'.flac')
                     obj=plan('pcm-flac-plan-'+policy,
                              ['--precision',policy,'-D',wav,dest],
-                             policy=policy,eligible=False,
-                             reason='built-in WAV handler' if policy=='64' else None)
+                             policy=policy,eligible=True)
                     check(obj['precision']['actual_route'] != 'native-binary64' and
                           not dest.exists() and obj['output']['encoding'] != 1,
                           'PCM FLAC plan lied about the endpoint or wrote audio')
@@ -774,8 +772,7 @@ def main():
                         dest=work/('flac-effective-plan-'+label+'-'+policy+'.flac')
                         obj=plan('flac-effective-plan-'+label+'-'+policy,
                                  ['--precision',policy,'-R','-D',wav,*options,dest],
-                                 policy=policy,eligible=False,
-                                 reason='built-in WAV handler' if policy=='64' else None)
+                                 policy=policy,eligible=label in ('8','16','24'))
                         check(obj['output']['encoding']==5 and
                               obj['output']['bits_per_sample']==expected_bits,
                               'FLAC effective format does not match legacy fallback: '+

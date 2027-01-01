@@ -42,6 +42,7 @@
 #include "fft4g.h"
 #include "dft_filter.h"
 #include "rate_internal.h"
+#include "effects_f64.h"
 #include "dsd.h"
 #include "r7_spectral.h"
 #include "rate_lanes.h"
@@ -108,6 +109,7 @@ typedef struct { /* So generated filter coefs may be shared between channels */
   sample_t   * poly_fir_coefs;
   dft_filter_t dft_filter[2];
   unsigned paired; /* private finite SRC carrying lsx_rate_pair words */
+  unsigned f64;    /* the effect takes and gives binary64 samples */
 } rate_shared_t;
 
 struct stage;
@@ -660,12 +662,13 @@ typedef struct {
   int64_t    samples_in, samples_out, samples_out_max;
   int        num_stages;
   stage_t    * stages;
-  sox_sample_t *lpc_buffer;
+  void       *lpc_buffer; /* words of the effect's sample type */
+  size_t     word;        /* its size: sox_sample_t, or double (effects_f64.h) */
   size_t     lpc_length, lpc_trim, lpc_count, lpc_inratio;
   int checked;
   /* Zero-spill pairing (OI-W2-02): the reference stream's edge history
    * and extension (R15 Vorbis LPC), and conversion scratch. */
-  sox_sample_t *lpc_ref;
+  void       *lpc_ref;
   double     *scratch[2];
   size_t     scratch_cap;
 } rate_t;
@@ -716,11 +719,48 @@ static int lpc_length(int samples, int ideallength, int in_ratio)
   return min(c * in_ratio, samples);
 }
 
-static void extend_signal_out(sox_sample_t *x, int before, int after, int channels)
+/* The edge extension works on words of the effect's sample type. Predicted
+ * words lose their fraction, as SoX's always did, unless binary64 history
+ * already has words between the 32-bit integers. They saturate at full scale,
+ * or at the largest word of a history that goes beyond it. */
+static double word_get(void const *x, ptrdiff_t i, size_t word)
+{
+  return word == sizeof(double) ? ((double const *)x)[i] : ((sox_sample_t const *)x)[i];
+}
+
+static void word_zero(void *x, ptrdiff_t i, size_t n, size_t word)
+{
+  memset((char *)x + i * (ptrdiff_t)word, 0, n * word);
+}
+
+typedef struct {double lo, hi; int whole;} word_range;
+static word_range word_history(void const *x, int before, size_t word)
+{
+  word_range r = {SOX_SAMPLE_MIN, SOX_SAMPLE_MAX, 1};
+  int i;
+  if (word == sizeof(double)) for (i = -before; i < 0; ++i) {
+    const double v = ((double const *)x)[i];
+    if (v < r.lo) r.lo = v;
+    if (v > r.hi) r.hi = v;
+    if (v != rint(v)) r.whole = 0;
+  }
+  return r;
+}
+
+static void word_put(void *x, ptrdiff_t i, size_t word, double v, word_range const *r)
+{
+  /* saturate: the cast is undefined outside the int32 range */
+  v = v >= r->hi ? r->hi : v <= r->lo ? r->lo : v;
+  if (word == sizeof(double)) ((double *)x)[i] = r->whole ? trunc(v) : v;
+  else ((sox_sample_t *)x)[i] = (sox_sample_t)v;
+}
+
+static void extend_signal_out(void *x, int before, int after, int channels, size_t word)
 {
   sample_t *window;
   double *work, *pred, *wb; /* binary64 whatever sample_t is */
   int i, c;
+  const word_range range = word_history(x, before * channels, word);
 
   if (after == 0) return;
   work = (double *)calloc((size_t)before + (size_t)after, sizeof(double));
@@ -729,7 +769,7 @@ static void extend_signal_out(sox_sample_t *x, int before, int after, int channe
   wb = (double *)malloc(lsx_dsd_edge_work_doubles((size_t)before, (size_t)after) *
                         sizeof(double));
   if (!work || !window) {
-    for (i = 0; i < after * channels; i++) x[i] = 0;
+    word_zero(x, 0, (size_t)after * channels, word);
     free(work); free(window); free(pred); free(wb);
     return;
   }
@@ -752,7 +792,7 @@ static void extend_signal_out(sox_sample_t *x, int before, int after, int channe
     for (i = 0; i < after; i++) window[i] = 0.5 + 0.5 * window[i];
   }
   for (c = 0; c < channels; c++) {
-    for (i = 0; i < before; ++i) work[i] = (double)x[(i - before) * channels + c] / (double)(1ul << 31ul);
+    for (i = 0; i < before; ++i) work[i] = word_get(x, (i - before) * channels + c, word) / (double)(1ul << 31ul);
     /* Tapered, double-double linear prediction (dsd_edge.c) in place of the
      * unwindowed Vorbis LPC (its own FIXME: "Apply a window to the input"),
      * whose leakage and -120 dB floor limit the extension's accuracy. */
@@ -761,12 +801,8 @@ static void extend_signal_out(sox_sample_t *x, int before, int after, int channe
       for (i = 0; i < after; i++) work[i + before] = pred[i];
     else
       for (i = 0; i < after; i++) work[i + before] = 0;
-    for (i = 0; i < after; i++) {
-      const double v = work[i + before] * (double)(1ul << 31ul) * window[i];
-      /* saturate: the cast is undefined outside the int32 range */
-      x[i * channels + c] = v >= (double)SOX_SAMPLE_MAX ? SOX_SAMPLE_MAX :
-          v <= (double)SOX_SAMPLE_MIN ? SOX_SAMPLE_MIN : (sox_sample_t)v;
-    }
+    for (i = 0; i < after; i++)
+      word_put(x, i * channels + c, word, work[i + before] * (double)(1ul << 31ul) * window[i], &range);
   }
   free(work);
   free(pred);
@@ -863,11 +899,12 @@ done:
   free(aut);
 }
 
-static void extend_signal_out_r15(sox_sample_t *x, int before, int after, int channels)
+static void extend_signal_out_r15(void *x, int before, int after, int channels, size_t word)
 {
   sample_t *work, *window, *lpc;
   int lpc_order = 512;
   int i, c;
+  const word_range range = word_history(x, before * channels, word);
 
   if (after == 0) return;
   if ((before - 1) / 2 < lpc_order) lpc_order = (before - 1) / 2;
@@ -875,7 +912,7 @@ static void extend_signal_out_r15(sox_sample_t *x, int before, int after, int ch
   window = (sample_t *)malloc(after * sizeof(sample_t));
   lpc = (sample_t *)malloc((lpc_order > 0 ? lpc_order : 1) * sizeof(sample_t));
   if (before < 2 * lpc_order || !work || !window || !lpc) { /* was 4 */
-    for (i = 0; i < after * channels; i++) x[i] = 0;
+    word_zero(x, 0, (size_t)after * channels, word);
     if (!work || !window || !lpc) {
       free(work); free(lpc); free(window);
       return;
@@ -900,7 +937,7 @@ static void extend_signal_out_r15(sox_sample_t *x, int before, int after, int ch
     for (i = 0; i < after; i++) window[i] = 0.5 + 0.5 * window[i];
   }
   for (c = 0; c < channels; c++) {
-    for (i = 0; i < before; ++i) work[i] = (sample_t)x[(i - before) * channels + c] / (sample_t)(1ul << 31ul);
+    for (i = 0; i < before; ++i) work[i] = (sample_t)word_get(x, (i - before) * channels + c, word) / (sample_t)(1ul << 31ul);
     vorbis_lpc_from_data(work, lpc, before, lpc_order, 1);
     for (i = 0; i < after; i++) {
       sample_t sum = 0;
@@ -909,57 +946,44 @@ static void extend_signal_out_r15(sox_sample_t *x, int before, int after, int ch
       for (j = 0; j < lpc_order; j++) sum -= work[before + i - j - 1] * lpc[j];
       work[i + before] = sum;
     }
-    for (i = 0; i < after; i++) {
-      const sample_t v = work[i + before] * (sample_t)(1ul << 31ul) * window[i];
-      x[i * channels + c] = v >= (sample_t)SOX_SAMPLE_MAX ? SOX_SAMPLE_MAX :
-          v <= (sample_t)SOX_SAMPLE_MIN ? SOX_SAMPLE_MIN : (sox_sample_t)v;
-    }
+    for (i = 0; i < after; i++)
+      word_put(x, i * channels + c, word, work[i + before] * (sample_t)(1ul << 31ul) * window[i], &range);
   }
   free(work);
   free(lpc);
   free(window);
 }
 
-static void extend_signal_in_with(sox_sample_t *x, int before, int after, int channels,
-    void (*extend_out)(sox_sample_t *, int, int, int));
-
-static void extend_signal_in(sox_sample_t *x, int before, int after, int channels)
+/* The reverse of the history, extended, and reversed back. */
+static void extend_signal_in_with(void *x, int before, int after, int channels, size_t word,
+    void (*extend_out)(void *, int, int, int, size_t))
 {
-  extend_signal_in_with(x, before, after, channels, extend_signal_out);
-}
-
-static void extend_signal_in_r15(sox_sample_t *x, int before, int after, int channels)
-{
-  extend_signal_in_with(x, before, after, channels, extend_signal_out_r15);
-}
-
-static void extend_signal_in_with(sox_sample_t *x, int before, int after, int channels,
-    void (*extend_out)(sox_sample_t *, int, int, int))
-{
-  sox_sample_t *rev;
-  int i, c;
+  const size_t frame = channels * word;
+  char *rev, *at = x;
+  int i;
 
   if (after == 0) return;
-  rev = (sox_sample_t *)malloc((before + after) * channels * sizeof(sox_sample_t));
+  rev = (char *)malloc((before + after) * frame);
   if (!rev) {
-    for (i = 0; i < after * channels; ++i) x[i - after * channels] = 0;
+    word_zero(x, -(ptrdiff_t)after * channels, (size_t)after * channels, word);
     return;
   }
-  for (c = 0; c < channels; c++) {
-    for (i = 0; i < before; i++) {
-      rev[i * channels + c] = x[(before - i - 1) * channels + c];
-    }
-  }
-
-  extend_out(rev + before * channels, before, after, channels);
-
-  for (c = 0; c < channels; c++) {
-    for (i = 0; i < after; i++) {
-      x[(i - after) * channels + c] = rev[(before + after - i - 1) * channels + c];
-    }
-  }
-
+  for (i = 0; i < before; i++)
+    memcpy(rev + i * frame, at + (before - i - 1) * frame, frame);
+  extend_out(rev + before * frame, before, after, channels, word);
+  for (i = 0; i < after; i++)
+    memcpy(at - (after - i) * frame, rev + (before + after - i - 1) * frame, frame);
   free(rev);
+}
+
+static void extend_signal_in(void *x, int before, int after, int channels, size_t word)
+{
+  extend_signal_in_with(x, before, after, channels, word, extend_signal_out);
+}
+
+static void extend_signal_in_r15(void *x, int before, int after, int channels, size_t word)
+{
+  extend_signal_in_with(x, before, after, channels, word, extend_signal_out_r15);
 }
 
 static int rate_init(
@@ -1056,11 +1080,12 @@ static int rate_init(
 
   if (!disable_lpc)
     calc_optimal_lpc_buffer_sizes((size_t)inrate, (size_t)outrate, &p->lpc_length, &p->lpc_trim, &p->lpc_inratio);
+  p->word = shared->f64 ? sizeof(double) : sizeof(sox_sample_t);
   if (p->lpc_length > 0) {
-    p->lpc_buffer = (sox_sample_t *)malloc(p->lpc_length * 2 * sizeof(sox_sample_t));
+    p->lpc_buffer = malloc(p->lpc_length * 2 * p->word);
     if (!p->lpc_buffer) return SOX_ENOMEM;
     if (shared->paired) {
-      p->lpc_ref = (sox_sample_t *)malloc(p->lpc_length * 2 * sizeof(sox_sample_t));
+      p->lpc_ref = malloc(p->lpc_length * 2 * p->word);
       if (!p->lpc_ref) return SOX_ENOMEM;
     }
   }
@@ -1631,30 +1656,47 @@ static int rate_scratch(rate_t *rp, size_t n)
   return 1;
 }
 
-static int rate_load(rate_t *rp, void *t, sox_sample_t const *ref,
-    sox_sample_t const *cont, size_t n)
+/* Words of the effect's sample type (rate_t.word) to and from the stages. */
+static void rate_get_words(rate_t const *rp, double *t, void const *in, size_t n)
+{
+  if (rp->word == sizeof(double)) memcpy(t, in, n * sizeof(double));
+  else lsx_load_samples(t, in, n);
+}
+
+static void rate_put_words(rate_t const *rp, void *out, double const *t, size_t n,
+    sox_uint64_t *clips)
+{
+  if (rp->word == sizeof(double)) memcpy(out, t, n * sizeof(double));
+  else lsx_save_samples(out, t, n, clips);
+}
+
+#define WORDS(base, n) ((void *)((char *)(base) + (ptrdiff_t)(n) * (ptrdiff_t)rp->word))
+#define CWORDS(base, n) ((void const *)((char const *)(base) + (ptrdiff_t)(n) * (ptrdiff_t)rp->word))
+
+static int rate_load(rate_t *rp, void *t, void const *ref,
+    void const *cont, size_t n)
 {
   lsx_rate_pair *w = t;
   size_t i;
-  if (!rate_is_paired(rp)) {lsx_load_samples(t, cont, n); return 1;}
+  if (!rate_is_paired(rp)) {rate_get_words(rp, t, cont, n); return 1;}
   if (!rate_scratch(rp, n)) return 0;
-  lsx_load_samples(rp->scratch[0], ref, n);
-  lsx_load_samples(rp->scratch[1], cont, n);
+  rate_get_words(rp, rp->scratch[0], ref, n);
+  rate_get_words(rp, rp->scratch[1], cont, n);
   for (i = 0; i < n; ++i)
     w[i] = (lsx_rate_pair){rp->scratch[0][i], rp->scratch[1][i]};
   return 1;
 }
 
-static int rate_save(sox_effect_t *effp, rate_t *rp, sox_sample_t *obuf,
-    sox_sample_t *oref, void const *s, size_t n)
+static int rate_save(sox_effect_t *effp, rate_t *rp, void *obuf,
+    void *oref, void const *s, size_t n)
 {
   lsx_rate_pair const *w = s;
   sox_uint64_t ref_clips = 0;
   size_t i;
   if (!n) return 1;
   if (!rate_is_paired(rp)) {
-    lsx_save_samples(obuf, s, n, &effp->clips);
-    if (oref) lsx_save_samples(oref, s, n, &ref_clips); /* streams agree */
+    rate_put_words(rp, obuf, s, n, &effp->clips);
+    if (oref) rate_put_words(rp, oref, s, n, &ref_clips); /* streams agree */
     return 1;
   }
   if (!rate_scratch(rp, n)) return 0;
@@ -1662,15 +1704,15 @@ static int rate_save(sox_effect_t *effp, rate_t *rp, sox_sample_t *obuf,
     rp->scratch[0][i] = w[i].reference;
     rp->scratch[1][i] = w[i].continued;
   }
-  lsx_save_samples(obuf, rp->scratch[1], n, &effp->clips);
-  if (oref) lsx_save_samples(oref, rp->scratch[0], n, &ref_clips);
+  rate_put_words(rp, obuf, rp->scratch[1], n, &effp->clips);
+  if (oref) rate_put_words(rp, oref, rp->scratch[0], n, &ref_clips);
   return 1;
 }
 
 #define RATE_ITEMS(s, k) ((void const *)((char const *)(s) + (k) * rp->stages[0].fifo.item_size))
 
-static int rate_flow_impl(sox_effect_t * effp, const sox_sample_t * iref,
-    const sox_sample_t * ibuf, sox_sample_t * oref, sox_sample_t * obuf,
+static int rate_flow_impl(sox_effect_t * effp, void const * iref,
+    void const * ibuf, void * oref, void * obuf,
     size_t * isamp, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
@@ -1684,27 +1726,27 @@ static int rate_flow_impl(sox_effect_t * effp, const sox_sample_t * iref,
   if (rp->lpc_count < rp->lpc_length) {
     const size_t fill_buffer = (rp->lpc_count + iavail < rp->lpc_length) ? iavail : rp->lpc_length - rp->lpc_count;
     /* initially fill the end to leave room for backwards extrapolation */
-    memcpy(rp->lpc_buffer + rp->lpc_length + rp->lpc_count, ibuf, fill_buffer * sizeof(*ibuf));
+    memcpy(WORDS(rp->lpc_buffer, rp->lpc_length + rp->lpc_count), ibuf, fill_buffer * rp->word);
     if (rp->lpc_ref)
-      memcpy(rp->lpc_ref + rp->lpc_length + rp->lpc_count, iref, fill_buffer * sizeof(*iref));
-    ibuf += fill_buffer;
-    iref += fill_buffer;
+      memcpy(WORDS(rp->lpc_ref, rp->lpc_length + rp->lpc_count), iref, fill_buffer * rp->word);
+    ibuf = CWORDS(ibuf, fill_buffer);
+    iref = CWORDS(iref, fill_buffer);
     rp->lpc_count += fill_buffer;
     iavail -= fill_buffer;
     used += fill_buffer;
     if (rp->lpc_count == rp->lpc_length) {
       void *t;
-      extend_signal_in(rp->lpc_buffer + rp->lpc_length, rp->lpc_length, rp->lpc_length, 1);
+      extend_signal_in(WORDS(rp->lpc_buffer, rp->lpc_length), rp->lpc_length, rp->lpc_length, 1, rp->word);
       if (rp->lpc_ref)
-        extend_signal_in_r15(rp->lpc_ref + rp->lpc_length, rp->lpc_length, rp->lpc_length, 1);
+        extend_signal_in_r15(WORDS(rp->lpc_ref, rp->lpc_length), rp->lpc_length, rp->lpc_length, 1, rp->word);
       t = rate_input(rp, NULL, rp->lpc_length * 2);
       if (!rate_load(rp, t, rp->lpc_ref ? rp->lpc_ref : rp->lpc_buffer, rp->lpc_buffer, rp->lpc_length * 2))
         return LSX_EFF_FATAL;
       rate_process(&p->rate);
       if (rate_failed(rp)) return LSX_EFF_FATAL;
-      memmove(rp->lpc_buffer, rp->lpc_buffer + rp->lpc_length, rp->lpc_length * sizeof(sox_sample_t));
+      memmove(rp->lpc_buffer, WORDS(rp->lpc_buffer, rp->lpc_length), rp->lpc_length * rp->word);
       if (rp->lpc_ref)
-        memmove(rp->lpc_ref, rp->lpc_ref + rp->lpc_length, rp->lpc_length * sizeof(sox_sample_t));
+        memmove(rp->lpc_ref, WORDS(rp->lpc_ref, rp->lpc_length), rp->lpc_length * rp->word);
       rp->samples_in -= rp->lpc_length;
     } else {
       *isamp = used;
@@ -1736,15 +1778,15 @@ static int rate_flow_impl(sox_effect_t * effp, const sox_sample_t * iref,
      * would duplicate them and make the end extension depend on buffering. */
     const size_t keep_new_samples = (iavail < (size_t)rp->lpc_length) ? iavail : (size_t)rp->lpc_length;
     if (keep_new_samples < (size_t)rp->lpc_length) {
-      memmove(rp->lpc_buffer, rp->lpc_buffer + keep_new_samples, ((size_t)rp->lpc_length - keep_new_samples) * sizeof(sox_sample_t));
+      memmove(rp->lpc_buffer, WORDS(rp->lpc_buffer, keep_new_samples), ((size_t)rp->lpc_length - keep_new_samples) * rp->word);
       if (rp->lpc_ref)
-        memmove(rp->lpc_ref, rp->lpc_ref + keep_new_samples, ((size_t)rp->lpc_length - keep_new_samples) * sizeof(sox_sample_t));
+        memmove(rp->lpc_ref, WORDS(rp->lpc_ref, keep_new_samples), ((size_t)rp->lpc_length - keep_new_samples) * rp->word);
     }
-    memcpy(rp->lpc_buffer + (rp->lpc_length - keep_new_samples), (ibuf + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
+    memcpy(WORDS(rp->lpc_buffer, rp->lpc_length - keep_new_samples), CWORDS(ibuf, iavail - keep_new_samples), keep_new_samples * rp->word);
     if (rp->lpc_ref)
-      memcpy(rp->lpc_ref + (rp->lpc_length - keep_new_samples), (iref + iavail - keep_new_samples), keep_new_samples * sizeof(sox_sample_t));
+      memcpy(WORDS(rp->lpc_ref, rp->lpc_length - keep_new_samples), CWORDS(iref, iavail - keep_new_samples), keep_new_samples * rp->word);
     if (rp->lpc_ref && !rate_is_paired(rp) && iref != ibuf &&
-        memcmp(iref, ibuf, iavail * sizeof(*ibuf)) && !rate_set_paired(rp))
+        memcmp(iref, ibuf, iavail * rp->word) && !rate_set_paired(rp))
       return LSX_EFF_FATAL;
     t = rate_input(&p->rate, NULL, iavail);
     if (!rate_load(rp, t, iref, ibuf, iavail)) return LSX_EFF_FATAL;
@@ -1780,8 +1822,8 @@ static size_t drain_read_limit(const rate_t *rp, size_t capacity)
   return real + min(rp->lpc_trim, capacity - real);
 }
 
-static int rate_drain_impl(sox_effect_t * effp, sox_sample_t * oref,
-    sox_sample_t * obuf, size_t * osamp)
+static int rate_drain_impl(sox_effect_t * effp, void * oref,
+    void * obuf, size_t * osamp)
 {
   priv_t * p = (priv_t *)effp->priv;
   rate_t * rp = (rate_t *)&p->rate;
@@ -1792,7 +1834,7 @@ static int rate_drain_impl(sox_effect_t * effp, sox_sample_t * oref,
   int short_fill = 0; /* the one-time short-input support fill below */
 #define RATE_SAVE(N) do { \
     if (!rate_save(effp, rp, obuf, oref, s, (N))) return LSX_EFF_FATAL; \
-    obuf += (N); if (oref) oref += (N); \
+    obuf = WORDS(obuf, N); if (oref) oref = WORDS(oref, N); \
   } while (0)
   if (rp->lpc_ref && !rate_is_paired(rp) && !rate_set_paired(rp)) return LSX_EFF_FATAL;
   if (!p->drain_started) {
@@ -1811,18 +1853,18 @@ static int rate_drain_impl(sox_effect_t * effp, sox_sample_t * oref,
   if ((rp->lpc_count > 0) && (rp->lpc_count < rp->lpc_length) && (rp->lpc_trim > 0)) { /* not extrapolated yet */
     void *t;
     const int use_samples = lpc_length(rp->lpc_count, rp->lpc_length, rp->lpc_inratio);
-    extend_signal_in(rp->lpc_buffer + rp->lpc_length, use_samples, use_samples, 1);
+    extend_signal_in(WORDS(rp->lpc_buffer, rp->lpc_length), use_samples, use_samples, 1, rp->word);
     if (rp->lpc_ref)
-      extend_signal_in_r15(rp->lpc_ref + rp->lpc_length, use_samples, use_samples, 1);
+      extend_signal_in_r15(WORDS(rp->lpc_ref, rp->lpc_length), use_samples, use_samples, 1, rp->word);
     t = rate_input(&p->rate, NULL, use_samples + rp->lpc_count);
-    if (!rate_load(rp, t, (rp->lpc_ref ? rp->lpc_ref : rp->lpc_buffer) + (rp->lpc_length - use_samples),
-            rp->lpc_buffer + (rp->lpc_length - use_samples), use_samples + rp->lpc_count))
+    if (!rate_load(rp, t, CWORDS(rp->lpc_ref ? rp->lpc_ref : rp->lpc_buffer, rp->lpc_length - use_samples),
+            CWORDS(rp->lpc_buffer, rp->lpc_length - use_samples), use_samples + rp->lpc_count))
       return LSX_EFF_FATAL;
     rate_process(&p->rate);
     if (rate_failed(rp)) return LSX_EFF_FATAL;
-    memmove(rp->lpc_buffer, rp->lpc_buffer + rp->lpc_length, rp->lpc_count * sizeof(sox_sample_t));
+    memmove(rp->lpc_buffer, WORDS(rp->lpc_buffer, rp->lpc_length), rp->lpc_count * rp->word);
     if (rp->lpc_ref)
-      memmove(rp->lpc_ref, rp->lpc_ref + rp->lpc_length, rp->lpc_count * sizeof(sox_sample_t));
+      memmove(rp->lpc_ref, WORDS(rp->lpc_ref, rp->lpc_length), rp->lpc_count * rp->word);
     rp->samples_in -= use_samples;
     rp->lpc_trim = use_samples / rp->factor + .5;
   }
@@ -1861,12 +1903,12 @@ static int rate_drain_impl(sox_effect_t * effp, sox_sample_t * oref,
       void *t;
       const int use_samples = lpc_length(rp->lpc_count, rp->lpc_length, rp->lpc_inratio);
       size_t skip;
-      extend_signal_out(rp->lpc_buffer + rp->lpc_count, use_samples, use_samples, 1);
+      extend_signal_out(WORDS(rp->lpc_buffer, rp->lpc_count), use_samples, use_samples, 1, rp->word);
       if (rp->lpc_ref)
-        extend_signal_out_r15(rp->lpc_ref + rp->lpc_count, use_samples, use_samples, 1);
+        extend_signal_out_r15(WORDS(rp->lpc_ref, rp->lpc_count), use_samples, use_samples, 1, rp->word);
       t = rate_input(&p->rate, NULL, use_samples);
-      if (!rate_load(rp, t, (rp->lpc_ref ? rp->lpc_ref : rp->lpc_buffer) + rp->lpc_count,
-              rp->lpc_buffer + rp->lpc_count, use_samples))
+      if (!rate_load(rp, t, CWORDS(rp->lpc_ref ? rp->lpc_ref : rp->lpc_buffer, rp->lpc_count),
+              CWORDS(rp->lpc_buffer, rp->lpc_count), use_samples))
         return LSX_EFF_FATAL;
       rp->lpc_count = 0;
       rate_process(&p->rate);
@@ -1954,6 +1996,32 @@ int lsx_rate_drain_lane(sox_effect_t * effp, sox_sample_t * oref,
     lsx_fail("rate: lane drain needs a paired rate effect");
     return LSX_EFF_FATAL;
   }
+  return rate_drain_impl(effp, oref, obuf, osamp);
+}
+
+/* Binary64 form (effects_f64.h): the same stages, without the conversion from
+ * and to 32-bit samples. */
+void lsx_rate_enable_f64(sox_effect_t * effp)
+{
+  ((priv_t *)effp->priv)->shared.f64 = 1;
+}
+
+size_t lsx_rate_f64_history(const sox_effect_t * effp)
+{
+  rate_t const * rp = &((priv_t const *)effp->priv)->rate;
+  return effp->flows * 2 * rp->lpc_length * rp->word * (rp->lpc_ref ? 2 : 1);
+}
+
+int lsx_rate_flow_f64(sox_effect_t * effp, const double * iref,
+    const double * ibuf, double * oref, double * obuf,
+    size_t * isamp, size_t * osamp)
+{
+  return rate_flow_impl(effp, iref, ibuf, oref, obuf, isamp, osamp);
+}
+
+int lsx_rate_drain_f64(sox_effect_t * effp, double * oref, double * obuf,
+    size_t * osamp)
+{
   return rate_drain_impl(effp, oref, obuf, osamp);
 }
 

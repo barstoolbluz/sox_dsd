@@ -21,6 +21,7 @@
 
 #include "sox_i.h"
 #include "sdm.h"
+#include "effects_f64.h"
 
 #undef RANQD1
 #define RANQD1 ranqd1(p->ranqd1)
@@ -1478,43 +1479,8 @@ static int flow_sdm(sox_effect_t * effp, const sox_sample_t * ibuf,
   return sdm_process(p->sdm, ibuf, obuf, isamp, osamp);
 }
 
-static int flow_no_shape(sox_effect_t * effp, const sox_sample_t * ibuf,
-    sox_sample_t * obuf, size_t * isamp, size_t * osamp)
-{
-  priv_t * p = (priv_t *)effp->priv;
-  size_t len = *isamp = *osamp = min(*isamp, *osamp);
-
-  while (len--) {
-    if (p->auto_detect) {
-      p->history = (p->history << 1) +
-          !!(*ibuf & (((unsigned)-1) >> p->precision));
-      if (p->history && p->dither_off) {
-        p->dither_off = sox_false;
-        lsx_debug("flow %" PRIuPTR ": on  @ %" PRIu64, effp->flow, p->num_output);
-      } else if (!p->history && !p->dither_off) {
-        p->dither_off = sox_true;
-        lsx_debug("flow %" PRIuPTR ": off @ %" PRIu64, effp->flow, p->num_output);
-      }
-    }
-
-    if (!p->dither_off) {
-      int32_t r = RANQD1 >> p->precision;
-      double d = ((double)*ibuf++ + r + (p->alt_tpdf? -p->r : (RANQD1 >> p->precision))) / (1 << (32 - p->precision));
-      int i = d < 0? d - .5 : d + .5;
-      p->r = r;
-      if (i <= (int)((unsigned)-1 << (p->precision-1)))
-        ++effp->clips, *obuf = SOX_SAMPLE_MIN;
-      else if (i > (int)SOX_INT_MAX(p->precision))
-        ++effp->clips, *obuf = SOX_INT_MAX(p->precision) << (32 - p->precision);
-      else *obuf = i << (32 - p->precision);
-      ++obuf;
-    }
-    else
-      *obuf++ = *ibuf++;
-    ++p->num_output;
-  }
-  return SOX_SUCCESS;
-}
+#define NAME flow_no_shape
+#include "dither.h"
 
 static int getopts_dither(sox_effect_t * effp, int argc, char * * argv)
 {
@@ -1627,6 +1593,26 @@ static int flow_dither(sox_effect_t * effp, const sox_sample_t * ibuf,
 {
   priv_t * p = (priv_t *)effp->priv;
   return p->flow(effp, ibuf, obuf, isamp, osamp);
+}
+
+/* Binary64 form (effects_f64.h) of the kernel that start_dither chose. */
+int lsx_dither_flow_f64(sox_effect_t * effp, const double * ibuf,
+    double * obuf, size_t * isamp, size_t * osamp)
+{
+#define PAIR(f) {f, f##_f64}
+  static struct {sox_effect_handler_flow flow; lsx_f64_flow_fn wide;} const forms[] = {
+    PAIR(flow_no_shape), PAIR(flow_iir_4), PAIR(flow_fir_5), PAIR(flow_fir_9),
+    PAIR(flow_fir_11), PAIR(flow_fir_12), PAIR(flow_fir_15), PAIR(flow_fir_16),
+    PAIR(flow_fir_19), PAIR(flow_fir_20), PAIR(flow_fir_23), PAIR(flow_fir_24),
+    PAIR(flow_fir_28), PAIR(flow_fir_31), PAIR(flow_fir_32), PAIR(flow_fir_44),
+    PAIR(flow_fir_54)};
+#undef PAIR
+  priv_t * p = (priv_t *)effp->priv;
+  size_t i;
+  for (i = 0; i < array_length(forms); ++i)
+    if (forms[i].flow == p->flow) return forms[i].wide(effp, ibuf, obuf, isamp, osamp);
+  lsx_fail("dither: no binary64 form of this quantizer");
+  return LSX_EFF_FATAL;
 }
 
 static int drain_dither(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)

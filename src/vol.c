@@ -9,6 +9,7 @@
 
 #include "sox_i.h"
 #include "dsd.h"
+#include "effects_f64.h"
 
 typedef enum {vol_amplitude, vol_dB, vol_power} vol_type_t;
 
@@ -215,6 +216,30 @@ static int flow_vol(sox_effect_t * effp, const sox_sample_t *ibuf, sox_sample_t 
         }
     }
     return SOX_SUCCESS;
+}
+
+/* Binary64 form (effects_f64.h): the product itself, where flow_vol drops its
+ * fraction; nothing is clipped here. */
+int lsx_vol_flow_f64(sox_effect_t * effp, const double *ibuf, double *obuf,
+                size_t *isamp, size_t *osamp)
+{
+  priv_t * vol = (priv_t *) effp->priv;
+  size_t len = *isamp = *osamp = min(*isamp, *osamp);
+  if (!vol->uselimiter) {
+    for (; len; --len) *obuf++ = vol->gain * *ibuf++;
+    return SOX_SUCCESS;
+  }
+  vol->totalprocessed += vol->lane_n ? len / 2 : len;
+  for (; len; --len) {
+    double sample = *ibuf++;
+    if (fabs(sample) > vol->limiterthreshhold) {
+      const double over = vol->limitergain * (SOX_SAMPLE_MAX - fabs(sample));
+      sample = sample < 0 ? -(SOX_SAMPLE_MAX - over) : SOX_SAMPLE_MAX - over;
+      if (lsx_dsd_lane_count(vol->lane_n, len)) vol->limited++;
+    } else sample *= vol->gain;
+    *obuf++ = sample;
+  }
+  return SOX_SUCCESS;
 }
 
 static int stop_vol(sox_effect_t * effp)

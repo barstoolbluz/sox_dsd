@@ -374,6 +374,8 @@ SOX_DSD_SDM_LANES=0|avx2|avx512   one-bit modulators with look-ahead; 0: the one
 SOX_DSD_CASCADE=0|avx2|avx512     decoder filters over long spans; 0: the one-window kernels
 ```
 
+One test control changes the output of the binary64 effects graph: with `SOX_DSD_F64_REFERENCE` set, a PCM file behind a DSD decode and a filter or a `rate` effect holds the zero-spill reference words (`ZERO_SPILL.md`) instead of the continued words.
+
 For `SOX_DSD_KERNEL_*`, unsupported forced tiers fail before processing. They do not fall back silently. Values apply to newly created DSD contexts only and are resolved once. Reports show the actual selected kernel for each family. Library option fields take precedence over environment variables.
 
 Examples, after the qualified release:

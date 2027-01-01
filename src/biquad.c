@@ -16,6 +16,7 @@
  */
 
 #include "biquad.h"
+#include "effects_f64.h"
 
 typedef biquad_t priv_t;
 
@@ -99,6 +100,7 @@ static int start(sox_effect_t * effp)
   p->a1 /= p->a0;
 
   p->o2 = p->o1 = p->i2 = p->i1 = 0;
+  p->w1 = p->w2 = 0;
   return SOX_SUCCESS;
 }
 
@@ -182,6 +184,21 @@ int lsx_biquad_flow(sox_effect_t * effp, const sox_sample_t *ibuf,
     p->i2 = p->i1, p->i1 = *ibuf++;
     p->o2 = p->o1, p->o1 = o0;
     *obuf++ = SOX_ROUND_CLIP_COUNT(o0, effp->clips);
+  }
+  return SOX_SUCCESS;
+}
+
+/* Binary64 form (effects_f64.h). */
+int lsx_biquad_flow_f64(sox_effect_t * effp, const double *ibuf,
+    double *obuf, size_t *isamp, size_t *osamp)
+{
+  priv_t * p = (priv_t *)effp->priv;
+  size_t len = *isamp = *osamp = min(*isamp, *osamp);
+  while (len--) {
+    double o0 = *ibuf*p->b0 + p->w1*p->b1 + p->w2*p->b2 - p->o1*p->a1 - p->o2*p->a2;
+    p->w2 = p->w1, p->w1 = *ibuf++;
+    p->o2 = p->o1, p->o1 = o0;
+    *obuf++ = o0;
   }
   return SOX_SUCCESS;
 }

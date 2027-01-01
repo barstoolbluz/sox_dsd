@@ -16,6 +16,7 @@
  */
 
 #include "sox_i.h"
+#include "effects_f64.h"
 
 typedef struct {
   unsigned npads;     /* Number of pads requested */
@@ -147,23 +148,25 @@ static int start_pad(sox_effect_t * effp)
   return SOX_EFF_NULL;
 }
 
-static int flow_pad(sox_effect_t * effp, const sox_sample_t * ibuf,
-    sox_sample_t * obuf, size_t * isamp, size_t * osamp)
+/* Samples of the given width; zero is all bits zero in both forms. */
+static int pad_copy(sox_effect_t * effp, const char * ibuf, char * obuf,
+    size_t * isamp, size_t * osamp, size_t width)
 {
   priv_t * p = (priv_t *)effp->priv;
-  size_t c, idone = 0, odone = 0;
+  size_t idone = 0, odone = 0;
+  const size_t frame = effp->in_signal.channels * width;
   *isamp /= effp->in_signal.channels;
   *osamp /= effp->in_signal.channels;
 
   do {
     /* Copying: */
     for (; idone < *isamp && odone < *osamp && !(p->pads_pos != p->npads && p->in_pos == p->pads[p->pads_pos].start); ++idone, ++odone, ++p->in_pos)
-      for (c = 0; c < effp->in_signal.channels; ++c) *obuf++ = *ibuf++;
+      memcpy(obuf, ibuf, frame), obuf += frame, ibuf += frame;
 
     /* Padding: */
     if (p->pads_pos != p->npads && p->in_pos == p->pads[p->pads_pos].start) {
       for (; odone < *osamp && p->pad_pos < p->pads[p->pads_pos].pad; ++odone, ++p->pad_pos)
-        for (c = 0; c < effp->in_signal.channels; ++c) *obuf++ = 0;
+        memset(obuf, 0, frame), obuf += frame;
       if (p->pad_pos == p->pads[p->pads_pos].pad) { /* Move to next pad? */
         ++p->pads_pos;
         p->pad_pos = 0;
@@ -178,7 +181,19 @@ static int flow_pad(sox_effect_t * effp, const sox_sample_t * ibuf,
   return SOX_SUCCESS;
 }
 
-static int drain_pad(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
+static int flow_pad(sox_effect_t * effp, const sox_sample_t * ibuf,
+    sox_sample_t * obuf, size_t * isamp, size_t * osamp)
+{
+  return pad_copy(effp, (const char *)ibuf, (char *)obuf, isamp, osamp, sizeof(*obuf));
+}
+
+int lsx_pad_flow_f64(sox_effect_t * effp, const double * ibuf,
+    double * obuf, size_t * isamp, size_t * osamp)
+{
+  return pad_copy(effp, (const char *)ibuf, (char *)obuf, isamp, osamp, sizeof(*obuf));
+}
+
+static int pad_drain(sox_effect_t * effp, char * obuf, size_t * osamp, size_t width)
 {
   priv_t * p = (priv_t *)effp->priv;
   static size_t isamp = 0;
@@ -188,7 +203,17 @@ static int drain_pad(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
         pad_align(p->pads[p->pads_pos].align, p->pads[p->pads_pos].align);
     p->in_pos = UINT64_MAX;  /* Invoke the final pad (with no given start) */
   }
-  return flow_pad(effp, 0, obuf, &isamp, osamp);
+  return pad_copy(effp, 0, obuf, &isamp, osamp, width);
+}
+
+static int drain_pad(sox_effect_t * effp, sox_sample_t * obuf, size_t * osamp)
+{
+  return pad_drain(effp, (char *)obuf, osamp, sizeof(*obuf));
+}
+
+int lsx_pad_drain_f64(sox_effect_t * effp, double * obuf, size_t * osamp)
+{
+  return pad_drain(effp, (char *)obuf, osamp, sizeof(*obuf));
 }
 
 static int stop_pad(sox_effect_t * effp)

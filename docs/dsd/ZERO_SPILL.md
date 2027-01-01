@@ -50,6 +50,12 @@ The input combiner supports concatenate, mix, merge, multiply and input
 volume, including mixed PCM and DSD. The decoder and encoder carry the
 pair through private SRC, packed and stereo pumps, and checkpoints.
 
+The binary64 effects graph (`--precision 64`, `src/dsd_f64_chain.c`) keeps the
+same classes: biquads, TPDF dither, vol, gain, trim, pad and fade are double,
+remix and channels are shadow, rate is native, noise-shaped and automatic
+dither are unpaired. The decoder gives both streams whenever a filter, a rate
+effect or an encoder follows; words are compared as binary64.
+
 ## Reach and settle providers
 
 * Decoder: source edge length and paired numeric-zero reconstruction;

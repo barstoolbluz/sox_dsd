@@ -9,6 +9,7 @@
  */
 
 #include "sox_i.h"
+#include "effects_f64.h"
 
 /* Fade curves */
 #define FADE_QUARTER    'q'     /* Quarter of sine wave, 0 to pi/2 */
@@ -32,6 +33,7 @@ typedef struct { /* These are measured as samples */
 } priv_t;
 
 /* prototypes */
+static int sox_fade_drain(sox_effect_t * effp, sox_sample_t *obuf, size_t *osamp);
 static double fade_gain(uint64_t index, uint64_t range, int fadetype);
 
 /*
@@ -293,6 +295,36 @@ static int sox_fade_flow(sox_effect_t * effp, const sox_sample_t *ibuf, sox_samp
         return SOX_EOF;
     else
         return SOX_SUCCESS;
+}
+
+/* Binary64 form (effects_f64.h): the product itself, where sox_fade_flow
+ * drops its fraction. Whole frames only. */
+int lsx_fade_flow_f64(sox_effect_t * effp, const double *ibuf, double *obuf,
+                 size_t *isamp, size_t *osamp)
+{
+  priv_t * fade = (priv_t *) effp->priv;
+  const size_t channels = effp->in_signal.channels;
+  size_t c, done, frames = min(*isamp, *osamp) / channels;
+  for (done = 0; done < frames; ++done) {
+    const uint64_t at = fade->samplesdone;
+    double gain = 1;
+    if (fade->do_out && at >= fade->out_stop) break;
+    if (at < fade->in_stop)
+      gain = fade_gain(at - fade->in_start, fade->in_stop - fade->in_start, fade->in_fadetype);
+    else if (fade->do_out && at >= fade->out_start)
+      gain = fade_gain(fade->out_stop - at, fade->out_stop - fade->out_start, fade->out_fadetype);
+    for (c = 0; c < channels; ++c) *obuf++ = gain == 1 ? *ibuf : *ibuf * gain, ++ibuf;
+    ++fade->samplesdone;
+  }
+  *isamp = *osamp = done * channels;
+  return fade->do_out && fade->samplesdone >= fade->out_stop ? SOX_EOF : SOX_SUCCESS;
+}
+
+int lsx_fade_drain_f64(sox_effect_t * effp, double *obuf, size_t *osamp)
+{
+  /* The integer drain writes zeros only, half as wide as a double. */
+  memset(obuf, 0, *osamp * sizeof(*obuf));
+  return sox_fade_drain(effp, (sox_sample_t *)obuf, osamp);
 }
 
 /*
