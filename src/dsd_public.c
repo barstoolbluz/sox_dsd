@@ -409,12 +409,15 @@ static sox_dsd_status_t push_block(sox_dsd_decoder_t *ctx)
 static sox_dsd_status_t push_straight(sox_dsd_decoder_t *ctx, double *output, double *output_ref,
     size_t room, size_t *made)
 {
-  size_t n = min(ctx->mid_n - ctx->mid_pos, MID_STRAIGHT), i, k = 0;
+  size_t n = 0, i, k = 0;
   const double *x = ctx->intermediate + ctx->mid_pos;
   const uint64_t left = ctx->target - ctx->delivered;
   size_t produced = min(room, OUT_STRAIGHT);
   sox_dsd_status_t st;
   if (produced > left) produced = (size_t)left;
+  /* First what the SRC still has of earlier input: a block can give more than
+   * one call takes, and what stays behind would grow with the stream. */
+  if (!lsx_rate_f64_waiting(ctx->src[0])) n = min(ctx->mid_n - ctx->mid_pos, MID_STRAIGHT);
   if (ctx->paired) {
     lsx_rate_pair w[MID_STRAIGHT], y[OUT_STRAIGHT];
     for (i = 0; i < n; ++i) w[i].reference = w[i].continued = x[i];

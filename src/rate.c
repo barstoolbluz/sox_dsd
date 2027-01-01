@@ -2506,6 +2506,17 @@ void lsx_rate_f64_batch(lsx_rate_f64_t *ctx,size_t batch)
   if (rate_prepare_pair_scratch(&ctx->rate,batch)) ctx->batch=batch;
 }
 
+/* Output frames that a process call would give without new input. */
+size_t lsx_rate_f64_waiting(const lsx_rate_f64_t *ctx)
+{
+  uint64_t allowed;
+  size_t held;
+  if (!ctx || ctx->identity || ctx->error || !lsx_dsd_count_convert(ctx->accepted,
+        ctx->input_hz,ctx->output_hz,&allowed) || allowed<=ctx->delivered) return 0;
+  held=lsx_fifo_occupancy((fifo_t *)&ctx->rate.stages[ctx->rate.num_stages].fifo);
+  return (size_t)min((uint64_t)held,allowed-ctx->delivered);
+}
+
 static size_t lsx_rate_f64_available(lsx_rate_f64_t *ctx, void *output,
     size_t limit, uint64_t allowed)
 {

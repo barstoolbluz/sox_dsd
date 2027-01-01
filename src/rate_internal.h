@@ -44,6 +44,7 @@ sox_dsd_status_t lsx_rate_f64_create_decoder_pair(const lsx_rate_f64_config *,
 sox_dsd_status_t lsx_rate_f64_process_pair(lsx_rate_f64_t *,const lsx_rate_pair *,
     size_t *,lsx_rate_pair *,size_t *);
 void lsx_rate_f64_batch(lsx_rate_f64_t *,size_t);
+size_t lsx_rate_f64_waiting(const lsx_rate_f64_t *);
 sox_dsd_status_t lsx_rate_f64_finish_pair(lsx_rate_f64_t *,uint64_t,lsx_rate_pair *,size_t *);
 /* The final stage of an integer interpolator as independent blocks. The
  * overlap-save grid of such a stage never moves, so block k of the stream
