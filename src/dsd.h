@@ -346,6 +346,8 @@ int lsx_dsdpcm_engine_flow(lsx_dsdpcm_engine *, const sox_sample_t *ibuf, sox_sa
     size_t *in_frames, size_t *out_frames);
 /* Before the flows are stopped. */
 void lsx_dsdpcm_engine_destroy(lsx_dsdpcm_engine *);
+/* 0: the graph behind the source needs the blocks of the flows themselves. */
+void lsx_dsdpcm_engine_allow(int);
 /* The worker team of the effects graph, made on the first call. */
 struct lsx_dsd_team *lsx_dsd_graph_team(void);
 void lsx_dsd_graph_team_end(void);

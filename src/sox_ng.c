@@ -7193,10 +7193,10 @@ done:
   return ok;
 }
 
-/* For the worker team of the decoders, which starts with the first input:
- * what the effects graph can still claim. An output in memory counts with its
+/* For the decoders, before the first input: whether the source may use other
+ * blocks, and for their worker team what the graph can still claim. An output in memory counts with its
  * size; with an effect that can make it longer, the size is unknown. */
-static void standard_graph_memory(void)
+static void standard_graph_decoders(void)
 {
   static char const *const kept[]={"allpass","band","bandpass","bandreject","bass","biquad",
     "channels","compand","contrast","dcshift","deemph","dither","dsdpcm","equalizer","fade","fir",
@@ -7206,6 +7206,10 @@ static void standard_graph_memory(void)
   const unsigned bits=out->encoding.bits_per_sample;
   unsigned channels=out->signal.channels;
   double seconds=0.,bytes;
+  /* Two writers make other bytes of the same samples in other blocks, and a
+   * plugin may: there the decoder's flows keep their blocks, without the
+   * team. Every other writer and effect was compared. */
+  int any_blocks=strcmp(out->handler.names[0],"vorbis") && strcmp(out->handler.names[0],"mul");
   size_t i,j;
   for (i=0;i<input_count;++i) {
     const sox_signalinfo_t *in=&files[i]->ft->signal;
@@ -7217,9 +7221,11 @@ static void standard_graph_memory(void)
   for (i=1;i+1<effects_chain->length;++i) {  /* not the input and the output */
     for (j=0;j<array_length(kept) && strcmp(kept[j],effects_chain->effects[i]->handler.name);++j);
     if (j==array_length(kept)) seconds=HUGE_VAL;
+    if (!strcmp(effects_chain->effects[i]->handler.name,"ladspa")) any_blocks=0;
   }
   bytes=seconds*out->signal.rate*out->signal.channels*(bits?bits:64)/8+out->signal.channels*16384.+1048576.;
   lsx_dsd_memory_optional(channels,NULL,0,ofile->filename,bytes<4e18?(uint64_t)bytes:UINT64_MAX);
+  lsx_dsdpcm_engine_allow(any_blocks);
 }
 
 static int process(void)
@@ -7401,7 +7407,7 @@ static int process(void)
 #endif
 #endif
 
-  if (dsd_runtime_active) standard_graph_memory();
+  if (dsd_runtime_active) standard_graph_decoders();
   setsig(SIGTERM, sigint); /* Stop gracefully, as soon as we possibly can. */
   setsig(SIGINT , sigint); /* Either skip current input or behave as SIGTERM. */
   if (very_first_effchain) {

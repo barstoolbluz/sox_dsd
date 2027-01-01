@@ -272,6 +272,8 @@ struct lsx_dsdpcm_engine {
   int failed,done;
 };
 
+static int engine_allowed;
+void lsx_dsdpcm_engine_allow(int allow) {engine_allowed=allow;}
 lsx_dsdpcm_engine *lsx_dsdpcm_engine_create(sox_effect_t *flows,unsigned channels,size_t frames)
 {
   sox_dsd_decoder_t *lane[LSX_DSD_RECONSTRUCTION_MAX_CHANNELS];
@@ -280,7 +282,7 @@ lsx_dsdpcm_engine *lsx_dsdpcm_engine_create(sox_effect_t *flows,unsigned channel
   uint32_t hz;
   unsigned c;
   const size_t bytes=frames*channels*sizeof(double);
-  if (!channels || channels>LSX_DSD_RECONSTRUCTION_MAX_CHANNELS ||
+  if (!engine_allowed || !channels || channels>LSX_DSD_RECONSTRUCTION_MAX_CHANNELS ||
       !lsx_dsd_integer_rate(flows->in_signal.rate,&hz)) return NULL;
   for (c=0;c<channels;++c) {
     const lsx_dsdpcm_private *p=flows[c].priv;

@@ -82,6 +82,8 @@ def main():
             print('FAIL' if bad else 'PASS', name, *bad, sep='\n    ' if bad else ' ', flush=True)
 
         s, w24 = src['stereo'], ('-b', 24, '@')
+        formats = subprocess.run([sox, '--help'], env=env0, capture_output=True, text=True).stdout
+        formats = set(re.search(r'^AUDIO FILE FORMATS:(.*)$', formats, re.M)[1].split())
         for rate in (44100, 48000, 88200, 96000, 176400, 192000, 352800, 705600):
             case(f'decode to {rate}', s, '-r', rate, *w24)
             case(f'decode to {rate}, 16 bits', s, '-r', rate, '-b', 16, '@')
@@ -97,6 +99,13 @@ def main():
                        'remix 2 1', 'remix 1', 'rate -v 48000 dither -s', 'highpass 30', 'reverb', 'norm -1',
                        'tempo 1.1', 'silence 1 0.1 1%', 'fade h 0.1 0 0.2', 'repeat 1', 'stat'):
             case(effect, s, *w24, *effect.split(), team=':' not in effect)
+        # This writer depends on the blocks of the graph: no team. So does
+        # mul, whose bytes are not even the same in two equal runs (OI-IO-15).
+        if 'ogg' in formats:
+            case('to ogg', s, '-r', 48000, '@', ext='ogg', team=False)
+        for name in ('wv', 'flac', 'mp3', 'opus'):
+            if name in formats:
+                case(f'to {name}', s, '-r', 48000, '@', ext=name)
         case('two in a row', s, s, *w24)
         case('a sequence', '--combine', 'sequence', s, s, *w24)
         case('input volume', '-v', .5, s, *w24)

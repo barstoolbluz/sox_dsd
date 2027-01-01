@@ -401,7 +401,8 @@ The report records actual backend and effective worker range for eligible calls.
 where supported by the legacy SoX effects chain. The decoders of DSD inputs
 use all threads, also for one channel, at both precisions. At standard
 precision a command with several effects chains (`:`) and a DSD-to-DSD
-conversion without effects use one thread per channel instead. With
+conversion without effects use one thread per channel instead, and Ogg
+Vorbis output from a single source uses one thread. With
 `--precision 64` it runs the front end and the modulator of every encoder
 channel, and every decoder channel, in their own threads, up to
 `OMP_NUM_THREADS` and the permitted CPUs. Speculative SDM-7 and SDM-12
