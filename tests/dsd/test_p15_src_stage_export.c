@@ -50,6 +50,7 @@ static double *p15_capture_design_lpf_checked(double, double, double, double, in
 #define lsx_rate_flow_f64 p15_local_rate_flow_f64
 #define lsx_rate_f64_history p15_local_rate_f64_history
 #define lsx_rate_enable_f64 p15_local_rate_enable_f64
+#define lsx_rate_f64_waiting p15_local_rate_f64_waiting
 /* rate.c uses the W2 compat trigonometry (4eb9ce3). The shared library does
  * not export it, so compile a renamed private copy into this test too. */
 #define dsd_compat_sin p15_local_dsd_compat_sin

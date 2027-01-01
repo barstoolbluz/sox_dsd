@@ -175,6 +175,11 @@ def main():
             assert digest(output) == default_hash, 'default must equal explicit unity'
             assert declined(run(sox, '--dsd-clip', 'error', hot, '-r', rate,
                                 output), 'strict').returncode == 2
+            # Owner decision, OI-W10-17: a failed job keeps the existing file.
+            assert digest(output) == default_hash, 'failed strict conversion changed the old file'
+            output.unlink()
+            assert declined(run(sox, '--dsd-clip', 'error', hot, '-r', rate,
+                                output), 'strict').returncode == 2
             assert not output.exists(), 'failed strict conversion left a partial file'
             if native in (64, 128, 256):
                 # The binary64 route names the failed channel and cause, as
