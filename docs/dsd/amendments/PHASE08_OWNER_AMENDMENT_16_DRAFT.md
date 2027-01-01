@@ -8,7 +8,7 @@ The ledger records changes to pinned paths only. No guard or sealed reference ed
 
 Ledger: `docs/dsd/amendments/ledger-2.0.4.tsv`
 
-Ledger SHA-256: `e30e93369dcb9fef194e319dcd3021133ffe1d8257663755639c732ca6d0f639`
+Ledger SHA-256: `5e56ae9b3fce7ec01dba74a1d11b41bc7e71d1be7c26a845327bb1a82f73d890`
 
 These hashes replace those of the Amendment 15 draft for the same path; its other paths are unchanged.
 
@@ -22,7 +22,7 @@ These hashes replace those of the Amendment 15 draft for the same path; its othe
 | `src/dsd_sdm7.c` | `d2e423338a463981d70f1f6a25319fab02557109560cf9456df9f47dff49581d` |
 | `src/dsd_sdm7.h` | `b89524131e4c451e6072bc7dffa226b8bc69b0d2965b2cac6d91580791e4deb2` |
 | `src/effects.c` | `8174b7ed076d037f2bb6fc9b527b4e5352c44f0ad4e917cb5bad13147c753482` |
-| `src/pcmdsd.c` | `f712e425e8ddeb806ddb61d8107082abff0071f8554f7d5614c21cc8123b9897` |
+| `src/pcmdsd.c` | `4edf077e862ac2c6947481d12e64e5dde6769410fea6f4ad0fe70b8654bf747d` |
 | `src/pcmdsd.h` | `74db5a49b81e621b40bd1b7b4523cc5b28de0e432327b80a0545fe0cb57dc734` |
 | `src/rate.c` | `7b8110d74e6a58495e89dbebf4a3132925c40f45fcef4df0a731255472ecb423` |
 | `src/rate_internal.h` | `149caddcdc6b1c7351f445bc57077b59e12d03d2df66c4e9bccf76fd9d204579` |
