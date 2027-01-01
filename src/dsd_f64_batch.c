@@ -29,6 +29,7 @@ enum { LOW, SHAPE, BACK };
 typedef struct {
   size_t used,blocks,out;
   uint64_t clipped[MAX_PARTS];
+  double most[2][MAX_PARTS];  /* largest magnitude per SHAPE task, by mid buffer */
   sox_dsd_status_t low,back;
   char apart[64];             /* lanes finish in different threads */
 } lane;
@@ -53,6 +54,15 @@ struct lsx_dsd_f64_batch {
   lane state[];
 };
 
+/* The largest magnitude in one channel of a mid buffer. */
+static double known(const lsx_dsd_f64_batch *b,unsigned c,unsigned mid)
+{
+  double most=0.;
+  unsigned k;
+  for (k=0;k<b->parts;++k) most=max(most,b->state[c].most[mid][k]);
+  return most;
+}
+
 static void run(void *opaque,unsigned index)
 {
   lsx_dsd_f64_batch *b=opaque;
@@ -72,19 +82,22 @@ static void run(void *opaque,unsigned index)
     const size_t total=(b->mid_n[b->mid_w]+b->shape.kept-1)/b->shape.kept,groups=(total+GROUP-1)/GROUP;
     const size_t first=min(total,groups*t.part/b->parts*GROUP),end=min(total,groups*(t.part+1u)/b->parts*GROUP);
     double *scratch=b->scratch+(c*b->parts+t.part)*b->shape.scratch;
+    l->most[b->mid_w][t.part]=0.;
     l->clipped[t.part]=first<end?lsx_pcmdsd_shape(p,b->low[from]+c*b->low_words+first*b->shape.hop,
         end-first,min(b->mid_n[b->mid_w],end*b->shape.kept)-first*b->shape.kept,
-        b->mid[b->mid_w]+c*b->mid_words+first*b->shape.kept,scratch):0;
+        b->mid[b->mid_w]+c*b->mid_words+first*b->shape.kept,scratch,&l->most[b->mid_w][t.part]):0;
   } else {
     const unsigned from=two?!b->mid_w:0;
     const double *in=b->mid[from]+c*b->mid_words;
     const size_t n=b->mid_n[from];
     const int last=b->mid_last[from];
     uint8_t *out=b->out[b->out_w]+c*b->stride;
+    lsx_pcmdsd_back_known(p,known(b,c,from));
     if (b->paired && c+1<b->channels) {
       size_t made[2];
       sox_dsd_status_t status[2];
       memset(out,0,2*b->stride);
+      lsx_pcmdsd_back_known(b->channel[c+1],known(b,c+1,from));
       lsx_pcmdsd_back_pair(p,b->channel[c+1],in,in+b->mid_words,n,last,out,b->stride,made,status);
       l->back=status[0];l[1].back=status[1];l->out=made[0];l[1].out=made[1];
     } else {

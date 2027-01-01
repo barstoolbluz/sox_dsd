@@ -165,15 +165,18 @@ int lsx_pcmdsd_low_query(const lsx_pcmdsd *,lsx_rate_f64_blocks *);
  * of *blocks blocks. SOX_DSD_DONE: these hold the last native word. */
 sox_dsd_status_t lsx_pcmdsd_low(lsx_pcmdsd *,const double *,size_t *n,int finish,
     size_t max,double *low,size_t *blocks);
-/* The first n native words of the blocks at low; returns the clip count. */
+/* The first n native words of the blocks at low; returns the clip count.
+ * *most: the largest magnitude of the n words, or infinite if not known. */
 uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *,const double *low,size_t blocks,size_t n,
-    double *native,double *scratch);
+    double *native,double *scratch,double *most);
 /* Account for words that lsx_pcmdsd_shape made. */
 void lsx_pcmdsd_shaped(lsx_pcmdsd *,uint64_t clipped);
 /* Native words of the stream that blocks of kept words hold: all of them,
  * or fewer at its end. Counts them as made. */
 size_t lsx_pcmdsd_low_words(lsx_pcmdsd *,size_t words);
 size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *);
+/* The largest magnitude of the words of the next call below, if known. */
+void lsx_pcmdsd_back_known(lsx_pcmdsd *,double top);
 sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *,const double *,size_t,int last,uint8_t *,size_t *);
 int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *,const lsx_pcmdsd *);
 int lsx_pcmdsd_back_single(const lsx_pcmdsd *);

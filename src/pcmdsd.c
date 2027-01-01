@@ -145,6 +145,8 @@ struct lsx_pcmdsd {
   uint32_t input_hz;
   double scale, gain, envelope, clip_ceiling, bounds[8];
   int clip_overload, peak_only;
+  double known; /* the largest magnitude of the words of this call, if is_known */
+  int is_known;
   unsigned guarded, finishing, done, source_done;
   lsx_rate_f64_t *source, *interpolator;
   double *ring;
@@ -546,7 +548,9 @@ static void append_msb(uint8_t *out,size_t at,const uint8_t *bits,size_t n)
 static int lane_block(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,size_t n,uint64_t *w)
 {
   const lsx_pcmdsd_profile *profile=l->profile;
-  const double x=lsx_dsd_abs_max(a,n,0.),y=r?lsx_dsd_abs_max(b,n,0.):0.;
+  /* A maximum that is known for the whole call is reported at its end. */
+  const double x=l->is_known?l->known:lsx_dsd_abs_max(a,n,0.);
+  const double y=!r?0.:r->is_known?r->known:lsx_dsd_abs_max(b,n,0.);
   if (!n || !(x<=l->envelope) || !(y<=l->envelope) || n>UINT64_MAX-l->sdm.frames ||
       (r && n>UINT64_MAX-r->sdm.frames)) return 0;
   if (profile->resonator) {
@@ -556,8 +560,8 @@ static int lane_block(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *
   } else if (profile->sdm1024) {
     if (!lsx_sdm1024_block(&l->sdm1024,r?&r->sdm1024:NULL,a,b,n,w)) return 0;
   } else return 0;
-  l->sdm.frames+=n;if (x>l->report.peak) l->report.peak=x;
-  if (r) {r->sdm.frames+=n;if (y>r->report.peak) r->report.peak=y;}
+  l->sdm.frames+=n;if (!l->is_known && x>l->report.peak) l->report.peak=x;
+  if (r) {r->sdm.frames+=n;if (!r->is_known && y>r->report.peak) r->report.peak=y;}
   return 1;
 }
 
@@ -1380,7 +1384,7 @@ size_t lsx_pcmdsd_low_words(lsx_pcmdsd *p,size_t words)
   return words;
 }
 uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *p,const double *low,size_t blocks,size_t n,
-    double *native,double *scratch)
+    double *native,double *scratch,double *most)
 {
   uint64_t clipped=0;
   size_t i;
@@ -1389,6 +1393,7 @@ uint64_t lsx_pcmdsd_shape(const lsx_pcmdsd *p,const double *low,size_t blocks,si
     for (i=0;i<n;++i) if (isfinite(native[i]) && fabs(native[i])>p->clip_ceiling) {
       native[i]=copysign(p->clip_ceiling,native[i]);++clipped;
     }
+  *most=n<blocks*p->low.kept || !(top<=DBL_MAX)?INFINITY:clipped?p->clip_ceiling:top;
   return clipped;
 }
 void lsx_pcmdsd_shaped(lsx_pcmdsd *p,uint64_t clipped)
@@ -1440,18 +1445,34 @@ static sox_dsd_status_t predictive_back(lsx_pcmdsd *p,const double *native,size_
     return fail_stream(p,LSX_PCMDSD_STREAM_ERROR,0,UINT_MAX);
   return SOX_DSD_OK;
 }
+/* top: the largest magnitude of the words of the next lsx_pcmdsd_back or
+ * lsx_pcmdsd_back_pair call, so that it need not look; infinite: unknown. */
+void lsx_pcmdsd_back_known(lsx_pcmdsd *p,double top)
+{
+  p->known=top;p->is_known=top<=p->envelope;
+}
+/* Count a known maximum into the report: after a failure, only what the n
+ * words before it hold. */
+static void settle_known(lsx_pcmdsd *p,const double *native,uint64_t n)
+{
+  if (!p->is_known) return;
+  p->is_known=0;
+  p->report.peak=p->error?lsx_dsd_abs_max(native,(size_t)n,p->report.peak):max(p->report.peak,p->known);
+}
 /* Modulate n native words into zeroed MSB-first storage for at least
  * n + lsx_pcmdsd_back_pending() decisions. last ends the stream. */
 sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *p,const double *native,size_t n,
     int last,uint8_t *packed,size_t *made)
 {
   size_t at=0,produced=0;
+  const uint64_t frames=p->sdm.frames;
   sox_dsd_status_t rc;
   *made=0;
   if (!p->split) return SOX_DSD_BAD_ARGUMENT;
   if (p->error) return p->error;
   if (!p->sdm12 && !p->sdm7 && !p->profile->sdm512_r15) {
     rc=modulate(p,native,NULL,packed,0,n);
+    settle_known(p,native,p->sdm.frames-frames);
     p->modulated+=n;produced=n;
   } else rc=predictive_back(p,native,n,last,packed,&at,&produced);
   if (rc!=SOX_DSD_OK) return rc;
@@ -1469,13 +1490,12 @@ int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *l,const lsx_pcmdsd *r)
       (l->profile->sdm256_r5 && l->sdm256.lanes && r->sdm256.lanes) ||
       (l->profile->sdm512_r15 && l->sdm512.lanes && r->sdm512.lanes);
 }
-/* 1 if two channels cost the pair kernel no more than one. */
 /* Whether one stream alone has a kernel that is faster than a pair's. */
 int lsx_pcmdsd_back_single(const lsx_pcmdsd *p)
 {
   return (p->profile->resonator && p->resonator.mono) || (p->profile->sdm1024 && p->sdm1024.alone);
 }
-
+/* 1 if two channels cost the pair kernel no more than one. */
 int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *p) {return !p->profile->sdm512_r15;}
 /* 1 if modulating long stretches of one channel after another cannot change
  * which ordinary failure is reported: overshoot is clipped, there is only
@@ -1520,6 +1540,7 @@ void lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const doub
     size_t n,int last,uint8_t *packed,size_t stride,size_t made[2],sox_dsd_status_t status[2])
 {
   size_t at=0,ml=0,mr=0;
+  const uint64_t fl=l->sdm.frames,fr=r->sdm.frames;
   made[0]=made[1]=0;
   status[0]=l->error;status[1]=r->error;
   if (!l->split || !r->split) {status[0]=status[1]=SOX_DSD_BAD_ARGUMENT;return;}
@@ -1529,11 +1550,13 @@ void lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const doub
     for (;at<n;at+=min(n-at,(size_t)LSX_SDM1024_BATCH))
       /* a multiple of eight except in the last step */
       if (pair_modulate(l,r,a+at,b+at,min(n-at,(size_t)LSX_SDM1024_BATCH),NULL,NULL,packed+at/8,stride,1)!=SOX_DSD_OK) {
+        settle_known(l,a,l->sdm.frames-fl);settle_known(r,b,r->sdm.frames-fr);
         status[0]=status[1]=l->error;return;
       }
     ml=mr=n;
   } else if (l->profile->sdm512_r15) {
     size_t atr;
+    l->is_known=r->is_known=0;
     if (!l->error && !r->error) r15_back_pair(l,r,a,b,n,packed,stride,&at,&ml);
     atr=at;mr=ml;
     if (!l->error) predictive_back(l,a,n,last,packed,&at,&ml);
@@ -1551,6 +1574,7 @@ void lsx_pcmdsd_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const doub
     }
     ml=mr=n;
   }
+  settle_known(l,a,l->sdm.frames-fl);settle_known(r,b,r->sdm.frames-fr);
   status[0]=l->error;status[1]=r->error;
   if (!l->profile->sdm512_r15) {l->modulated+=n;r->modulated+=n;}
   if (!l->error) {l->report.committed_frames+=ml;made[0]=ml;}
