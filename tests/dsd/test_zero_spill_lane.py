@@ -203,7 +203,8 @@ def main():
         if 'ladspa' in available:
             c=root/'identity.c'
             c.write_text(LADSPA_FIXTURE)
-            subprocess.run([os.environ.get('CC','cc'),'-shared','-fPIC',str(c),'-o',str(plugin)],
+            subprocess.run([os.environ.get('CC','cc'),'-shared','-fPIC','-I',
+                            str(Path(__file__).resolve().parents[2]/'src'),str(c),'-o',str(plugin)],
                            check=True,capture_output=True)
         for name, fx in UNPAIRED:
             effect=name.split('-')[0]

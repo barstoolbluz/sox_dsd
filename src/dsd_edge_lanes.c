@@ -232,7 +232,7 @@ size_t lsx_dsd_edge_lanes_extrapolate(lsx_dsd_edge_share *s,double *y,double *ou
     unsigned t,turns=0;
     s->base=y+i;
     __atomic_store_n(&s->done,0,__ATOMIC_RELAXED);
-    __atomic_store_n(&s->ticket,(s->ticket|255)+1,__ATOMIC_RELEASE);
+    __atomic_store_n(&s->ticket,(__atomic_load_n(&s->ticket,__ATOMIC_RELAXED)|255)+1,__ATOMIC_RELEASE);
     while (take(s)) {}
     while (__atomic_load_n(&s->done,__ATOMIC_ACQUIRE)<LSX_DSD_EDGE_CHUNKS) idle(&turns);
     for (t=0;t<block;++t) {
