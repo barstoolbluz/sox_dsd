@@ -675,6 +675,7 @@ static void plan_spans(lsx_dsd_reconstruction *ctx, const char *requested)
   const unsigned need = ctx->fir->required_features;
   unsigned j;
   ctx->plan.tier = ctx->direct ? span_tier(ctx->fir, requested) : 0;
+  if (ctx->plan.tier) ctx->avx = 1; /* the half-band block kernel gives the same words */
   ctx->plan.stages = ctx->info.stages;
   ctx->plan.single = ctx->direct;
   ctx->plan.sums = need & LSX_DSD_CPU_AVX512F ? 8 : need & (LSX_DSD_CPU_AVX2 | LSX_DSD_CPU_AVX1) ? 4 :
