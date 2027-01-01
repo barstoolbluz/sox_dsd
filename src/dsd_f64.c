@@ -13,6 +13,7 @@
 #include "sox_i.h" /* owned temporary file lifecycle */
 #include "dsd_team.h"
 #include "dsd_f64_batch.h"
+#include "dsd_fir_batch.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -349,6 +350,20 @@ static int encoder_finite_word(const double *word)
   return (bits & UINT64_C(0x7ff0000000000000))!=UINT64_C(0x7ff0000000000000);
 }
 
+/* The first word of a source block that is not finite. */
+static size_t poison(lsx_dsd_f64_encoder *e,const double *input,size_t n)
+{
+  const unsigned w=e->edge_planar?2u:1u;
+  size_t i;
+  if (e->poisoned) return 0;
+  for (i=0;i<n*e->channels*w;++i) if (!encoder_finite_word(&input[i])) {
+    e->poisoned=true;e->poison=input[i];
+    e->poison_channel=(unsigned)(i/w%e->channels);
+    return i/w/e->channels; /* the frames before it */
+  }
+  return n;
+}
+
 static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input,
     size_t available,bool owned,uint64_t generation,size_t offset,size_t *at)
 {
@@ -377,11 +392,11 @@ static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input
       return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     for (frame=0;frame<available;frame++) for (c=0;c<e->channels;c++) {
       const double *word=input+(frame*e->channels+c)*(e->edge_planar?2:1);
-      if (!encoder_finite_word(word))
-        return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+      if (!encoder_finite_word(word) || (e->edge_planar && !encoder_finite_word(word+1))) {
+        poison(e,input,available);
+        return SOX_DSD_OK;
+      }
       if (e->edge_planar) {
-        if (!encoder_finite_word(word+1))
-          return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
         e->edge_planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=(lsx_rate_pair){word[0],word[1]};
       } else e->planar[c*LSX_DSD_F64_ENCODE_INPUT+frame]=*word;
     }
@@ -403,17 +418,25 @@ static sox_dsd_status_t encoder_admit(lsx_dsd_f64_encoder *e,const double *input
  * thread count cannot reach a decision. Two buffers per connection let the
  * coordinator fill and drain while a round runs. */
 #define TEAM_DECISIONS 65536u         /* target decisions per channel and round */
-#define TEAM_NATIVE (3u*TEAM_DECISIONS/2u) /* room for one late SRC block */
+#define SERIAL_DECISIONS 4096u        /* the same without a team: in the caller */
+#define TEAM_ROOM(n) ((size_t)3*(n)/2) /* room for one late SRC block */
 enum { TEAM_BACK, TEAM_FRONT, TEAM_SCAN };
 typedef struct {
   size_t used,made,out;
+  double top[2];                      /* largest magnitude in each mid buffer */
+  uint64_t before[2];                 /* clipped words before each of them */
   sox_dsd_status_t front,back;
   char apart[64];                     /* lanes finish in different threads */
 } encode_lane;
 struct lsx_dsd_f64_encode_team {
-  lsx_dsd_team *team;
+  lsx_dsd_team *team;                 /* NULL: the caller runs the tasks */
   lsx_dsd_team_job job;
   size_t batch,width,stride;          /* frames, doubles per word, bytes */
+  size_t room;                        /* words per channel of a mid buffer */
+  size_t cut;                         /* words that the modulators may take */
+  uint64_t modulated;                 /* native words so far */
+  int flush,dry,broken;               /* as in dsd_f64_batch.c */
+  sox_dsd_status_t stop;              /* follows the waiting decisions */
   double *in[2],*mid[2];              /* planar per channel */
   uint8_t *out[2];                    /* planar MSB-first decisions */
   size_t in_n[2],in_at,mid_n[2],out_n,out_at;
@@ -431,30 +454,35 @@ static void encode_task(void *opaque,unsigned index)
   encode_lane *l=&t->lane[c];
   lsx_pcmdsd *p=e->channel[c];
   if (t->task[index].kind==TEAM_BACK) {
-    const double *in=t->mid[!t->mid_w]+(size_t)c*TEAM_NATIVE;
-    const size_t n=t->mid_n[!t->mid_w];
+    const double *in=t->mid[!t->mid_w]+c*t->room;
+    const size_t n=t->cut;
+    const int last=t->front_done && n==t->mid_n[!t->mid_w] && !t->broken;
     uint8_t *out=t->out[t->out_w]+c*t->stride;
+    lsx_pcmdsd_back_known(p,l->top[!t->mid_w]);
     if (c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(p,e->channel[c+1])) {
       size_t made[2];
       sox_dsd_status_t status[2];
-      lsx_pcmdsd_back_pair(p,e->channel[c+1],in,in+TEAM_NATIVE,n,t->front_done,out,t->stride,made,status);
+      lsx_pcmdsd_back_known(e->channel[c+1],l[1].top[!t->mid_w]);
+      lsx_pcmdsd_back_pair(p,e->channel[c+1],in,in+t->room,n,last,out,t->stride,made,status);
       l->back=status[0];l[1].back=status[1];l->out=made[0];l[1].out=made[1];
     } else {
+      if (!t->team && e->channels>1) lsx_pcmdsd_serial_handoff(p,e->channel[c?c-1:e->channels-1]);
       memset(out,0,t->stride);
-      l->back=lsx_pcmdsd_back(p,in,n,t->front_done,out,&l->out);
+      l->back=lsx_pcmdsd_back(p,in,n,last,out,&l->out);
     }
   } else {
     const double *in=t->in[!t->stage]+(c*t->batch+t->in_at)*t->width;
     const size_t offered=t->in_n[!t->stage]-t->in_at;
     const int scan=t->task[index].kind==TEAM_SCAN;
-    double *out=scan?NULL:t->mid[t->mid_w]+(size_t)c*TEAM_NATIVE;
+    double *out=scan?NULL:t->mid[t->mid_w]+c*t->room;
     size_t used=0,made=0;
     sox_dsd_status_t rc=SOX_DSD_NEED_INPUT;
     sox_sample_t discard[LSX_DSD_F64_ENCODE_OUTPUT];
+    l->before[t->mid_w]=lsx_pcmdsd_clipped(p);
     for (;;) {
       const int finish=used==offered && t->final;
-      size_t ni=offered-used,no=scan?LSX_DSD_F64_ENCODE_OUTPUT:TEAM_NATIVE-made;
-      if (used==offered && !finish) break;
+      size_t ni=offered-used,no=scan?LSX_DSD_F64_ENCODE_OUTPUT:t->room-made;
+      if (used==offered && !finish && !t->flush) break;
       if (!no) {rc=SOX_DSD_NEED_OUTPUT;break;}
       if (!scan) rc=lsx_pcmdsd_front(p,finish?NULL:in+used*t->width,&ni,out+made,&no,finish);
       else if (finish) {ni=0;rc=lsx_pcmdsd_finish(p,discard,&no);}
@@ -463,10 +491,46 @@ static void encode_task(void *opaque,unsigned index)
       if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT && rc!=SOX_DSD_DONE) break;
       used+=ni;made+=no;
       if (rc==SOX_DSD_DONE) break;
-      if (!ni && !no) {rc=SOX_DSD_NUMERIC_ERROR;break;}
+      if (!ni && !no) {
+        if (t->flush && used==offered) rc=SOX_DSD_NEED_INPUT;
+        else rc=SOX_DSD_NUMERIC_ERROR;
+        break;
+      }
     }
+    if (!scan) l->top[t->mid_w]=lsx_dsd_abs_max(out,made,0.);
     l->used=used;l->made=made;l->front=rc;
   }
+}
+
+static void team_run(lsx_dsd_f64_encoder *e)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  unsigned i;
+  if (t->team) lsx_dsd_team_submit(t->team,&t->job);
+  else for (i=0;i<t->job.tasks;++i) encode_task(e,i);
+}
+static void team_finished(lsx_dsd_f64_encoder *e)
+{
+  if (e->team->team) lsx_dsd_team_wait(e->team->team,&e->team->job);
+  e->team->running=0;
+}
+
+/* Source frames before native word at. */
+static uint64_t source_position(const lsx_dsd_f64_encoder *e,uint64_t at)
+{
+  return at/e->native_hz*e->source_hz+at%e->native_hz*e->source_hz/e->native_hz;
+}
+
+/* The stream fails at native word t->modulated, word cut of the modulators'
+ * buffer. The report of every channel holds what comes before it. */
+static void team_failed(lsx_dsd_f64_encoder *e,sox_dsd_status_t why)
+{
+  struct lsx_dsd_f64_encode_team *t=e->team;
+  const unsigned from=!t->mid_w;
+  unsigned c;
+  t->stop=why;
+  for (c=0;c<e->channels;++c) lsx_pcmdsd_rewind(e->channel[c],source_position(e,t->modulated),
+      t->lane[c].before[from]+lsx_pcmdsd_clips(e->channel[c],t->mid[from]+c*t->room,t->cut));
 }
 
 /* Wait for the running round and take its results. A failure in an earlier
@@ -477,14 +541,48 @@ static sox_dsd_status_t team_settle(lsx_dsd_f64_encoder *e)
   const encode_lane *l=t->lane;
   unsigned c;
   if (!t->running) return e->error;
-  lsx_dsd_team_wait(t->team,&t->job);
-  t->running=0;
+  team_finished(e);
   if (t->ran_back) {
-    for (c=0;c<e->channels;++c) if (l[c].back!=SOX_DSD_OK) return encoder_failure(e,l[c].back);
+    const size_t n=t->mid_n[!t->mid_w];
+    for (c=0;c<e->channels;++c) if (l[c].back!=SOX_DSD_OK) {
+      team_failed(e,l[c].back);
+      return encoder_failure(e,l[c].back);
+    }
     for (c=1;c<e->channels;++c) if (l[c].out!=l->out) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     t->out_n=l->out;t->out_at=0;t->out_w^=1u;
+    t->modulated+=t->cut;
+    if (t->cut<n) {
+      for (c=0;c<e->channels;++c) {
+        const double *x=t->mid[!t->mid_w]+c*t->room+t->cut;
+        if (!lsx_pcmdsd_admissible(e->channel[c],x,1)) {lsx_pcmdsd_refuse(e->channel[c],*x);break;}
+      }
+      team_failed(e,SOX_DSD_NUMERIC_ERROR);
+      return SOX_DSD_OK;
+    }
+    if (t->broken && t->front_done) {
+      for (c=0;c<e->channels;++c) if (lsx_pcmdsd_front_settle(e->channel[c])!=SOX_DSD_OK) break;
+      team_failed(e,SOX_DSD_NUMERIC_ERROR);
+      return SOX_DSD_OK;
+    }
     t->mid_n[!t->mid_w]=0;
     if (t->front_done) t->back_done=1;
+  }
+  if (t->ran_front && !t->scan) {
+    size_t used=l->used,made=l->made;
+    int ends=0;
+    for (c=0;c<e->channels;++c) t->broken|=lsx_pcmdsd_front_ends(e->channel[c]);
+    if (t->broken) {
+      /* The channels that go on take the same input; the words that all have
+       * are the last. */
+      for (c=0;c<e->channels;++c) {
+        used=max(used,l[c].used);
+        if (l[c].made<made) made=l[c].made;
+        ends|=lsx_pcmdsd_front_ends(e->channel[c]) && l[c].made<t->room;
+      }
+      t->in_at+=used;t->front_done=ends;
+      t->mid_n[t->mid_w]=made;t->mid_w^=1u;
+      return SOX_DSD_OK;
+    }
   }
   if (t->ran_front) {
     for (c=0;c<e->channels;++c)
@@ -499,6 +597,7 @@ static sox_dsd_status_t team_settle(lsx_dsd_f64_encoder *e)
         return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
     t->in_at+=l->used;
     t->front_done=l->front==SOX_DSD_DONE;
+    t->dry=!l->made;
     if (t->scan) {
       t->out_n=l->made;t->out_at=0;t->back_done=t->front_done;
     } else {
@@ -514,16 +613,22 @@ static sox_dsd_status_t team_advance(lsx_dsd_f64_encoder *e)
 {
   struct lsx_dsd_f64_encode_team *t=e->team;
   unsigned c,active,n=0;
-  sox_dsd_status_t rc=team_settle(e);
-  if (rc!=SOX_DSD_OK) return rc;
-  if (t->in_at==t->in_n[!t->stage] && (t->in_n[t->stage]==t->batch || t->eof)) {
+  sox_dsd_status_t rc=t->stop?encoder_failure(e,t->stop):team_settle(e);
+  if (rc!=SOX_DSD_OK || t->stop) return rc;
+  if (t->in_at==t->in_n[!t->stage] && (t->in_n[t->stage]==t->batch || t->eof || t->flush)) {
     t->in_n[!t->stage]=t->in_at=0;
     t->stage^=1u;
   }
   active=!t->stage;
   t->final=t->eof && !t->in_n[t->stage];
-  t->ran_front=!t->front_done && (t->in_at<t->in_n[active] || t->final);
+  t->ran_front=!t->front_done && (t->in_at<t->in_n[active] || t->final || (t->flush && !t->dry));
   t->ran_back=!t->scan && !t->back_done && (t->mid_n[!t->mid_w] || t->front_done);
+  if (t->ran_back) {
+    t->cut=t->mid_n[!t->mid_w];
+    for (c=0;c<e->channels;++c)
+      if (!(t->lane[c].top[!t->mid_w]<=lsx_pcmdsd_input_limit(e->channel[c])))
+        t->cut=lsx_pcmdsd_admissible(e->channel[c],t->mid[!t->mid_w]+c*t->room,t->cut);
+  }
   if (t->ran_back) for (c=0;c<e->channels;++c) {
     t->task[n].kind=TEAM_BACK;t->task[n++].channel=(unsigned char)c;
     if (c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1])) ++c;
@@ -533,7 +638,7 @@ static sox_dsd_status_t team_advance(lsx_dsd_f64_encoder *e)
   }
   if (!n) return SOX_DSD_OK;
   t->job.tasks=n;t->running=1;
-  lsx_dsd_team_submit(t->team,&t->job);
+  team_run(e);
   return SOX_DSD_OK;
 }
 
@@ -585,6 +690,7 @@ static int team_stage(lsx_dsd_f64_encoder *e,const double *input,size_t n)
     }
   }
   if (bad) return 0;
+  t->dry=0;
   t->in_n[t->stage]+=n;
   return 1;
 }
@@ -604,7 +710,11 @@ static sox_dsd_status_t batch_process(lsx_dsd_f64_encoder *e,const double *input
     }
     if (!made) made=lsx_dsd_f64_batch_drain(b,output,packed,capacity);
     used=min(available,lsx_dsd_f64_batch_space(b));
-    if (used && !lsx_dsd_f64_batch_admit(b,input,used)) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    if (used && !lsx_dsd_f64_batch_admit(b,input,used)) {
+      used=poison(e,input,used);
+      if (used) lsx_dsd_f64_batch_admit(b,input,used);
+      break;
+    }
   } while (available && !used && !made);
   if ((uint64_t)made>UINT64_MAX-e->encoded_frames) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   e->source_frames+=used;e->encoded_frames+=made;
@@ -636,10 +746,14 @@ static sox_dsd_status_t team_process(lsx_dsd_f64_encoder *e,const double *input,
   if (available && pcm_f64_check_ieee_storage()!=PCM_F64_OK)
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   do {
-    if (t->in_n[t->stage]==t->batch && !t->out_n && team_advance(e)!=SOX_DSD_OK) return e->error;
+    if ((t->in_n[t->stage]==t->batch || t->stop) && !t->out_n && team_advance(e)!=SOX_DSD_OK) return e->error;
     if (!made) made=team_drain(e,output,packed,capacity);
-    used=min(available,t->batch-t->in_n[t->stage]);
-    if (used && !team_stage(e,input,used)) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
+    used=t->stop?0:min(available,t->batch-t->in_n[t->stage]);
+    if (used && !team_stage(e,input,used)) {
+      used=poison(e,input,used);
+      if (used) team_stage(e,input,used);
+      break;
+    }
   } while (available && !used && !made);
   if ((uint64_t)made>UINT64_MAX-e->encoded_frames) return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   e->source_frames+=used;e->encoded_frames+=made;
@@ -666,7 +780,7 @@ static void encode_team_destroy(lsx_dsd_f64_encoder *e)
   struct lsx_dsd_f64_encode_team *t=e->team;
   unsigned i;
   if (!t) return;
-  if (t->running) lsx_dsd_team_wait(t->team,&t->job);
+  if (t->running) team_finished(e);
   for (i=0;i<2;++i) {lsx_dsd_free(t->in[i]);lsx_dsd_free(t->mid[i]);lsx_dsd_free(t->out[i]);}
   lsx_dsd_free(t);
   e->team=NULL;
@@ -680,41 +794,45 @@ int lsx_dsd_f64_encode_threads(lsx_dsd_f64_encoder *e,lsx_dsd_team *team)
   struct lsx_dsd_f64_encode_team *t;
   size_t pending=0,in_bytes,mid_bytes,out_bytes;
   uint64_t batch;
-  unsigned c,i;
+  unsigned c,i,decisions;
   if (!e || e->team || e->batch || !e->channels || e->error ||
       e->source_frames || e->encoded_frames || e->finishing || e->done || e->owned_frames) return 0;
   if (lsx_dsd_team_size(team)<2) team=NULL;
+  decisions=team?TEAM_DECISIONS:SERIAL_DECISIONS;
   if (!e->peak_only && !e->edge_planar) {
     e->batch=lsx_dsd_f64_batch_create(e->channel,e->channels,e->source_hz,e->native_hz,team);
     if (e->batch) return team!=NULL;
   }
-  if (!team) return 0;
+  if (!team && e->peak_only) return 0; /* the same counts frame by frame */
   if (!e->peak_only) for (c=0;c<e->channels;++c) {
     const size_t n=lsx_pcmdsd_back_pending(e->channel[c]);
     if (!lsx_pcmdsd_split(e->channel[c],0)) return 0;
     if (n>pending) pending=n;
   }
-  batch=((uint64_t)TEAM_DECISIONS*e->source_hz+e->native_hz-1)/e->native_hz;
+  batch=((uint64_t)decisions*e->source_hz+e->native_hz-1)/e->native_hz;
   if (batch<1) batch=1;
-  if (batch>TEAM_DECISIONS) batch=TEAM_DECISIONS;
+  if (batch>decisions) batch=decisions;
   in_bytes=(size_t)batch*e->channels*(e->edge_planar?2u:1u)*sizeof(double);
-  mid_bytes=e->peak_only?0:(size_t)TEAM_NATIVE*e->channels*sizeof(double);
-  out_bytes=e->peak_only?0:((TEAM_NATIVE+pending)/8+8)*e->channels;
+  mid_bytes=e->peak_only?0:TEAM_ROOM(decisions)*e->channels*sizeof(double);
+  out_bytes=e->peak_only?0:((TEAM_ROOM(decisions)+pending)/8+8)*e->channels;
   if (!lsx_dsd_memory_fits(2*(uint64_t)(in_bytes+mid_bytes+out_bytes)+sizeof(*t))) return 0;
   t=lsx_dsd_calloc(1,sizeof(*t));
   if (!t) return 0;
   e->team=t;
   t->team=team;t->job.task=encode_task;t->job.context=e;
   t->batch=(size_t)batch;t->width=e->edge_planar?2u:1u;t->scan=e->peak_only;
-  t->stride=out_bytes/e->channels;
+  t->stride=out_bytes/e->channels;t->room=TEAM_ROOM(decisions);
   for (i=0;i<2;++i) {
     t->in[i]=lsx_dsd_malloc(in_bytes);
     t->mid[i]=mid_bytes?lsx_dsd_malloc(mid_bytes):NULL;
     t->out[i]=out_bytes?lsx_dsd_malloc(out_bytes):NULL;
     if (!t->in[i] || (mid_bytes && (!t->mid[i] || !t->out[i]))) {encode_team_destroy(e);return 0;}
   }
-  if (!e->peak_only) for (c=0;c<e->channels;++c) lsx_pcmdsd_split(e->channel[c],1);
-  return 1;
+  if (!e->peak_only) for (c=0;c<e->channels;++c) {
+    lsx_pcmdsd_split(e->channel[c],1);
+    if (team) lsx_pcmdsd_concurrent(e->channel[c],c,e->channels);
+  }
+  return team!=NULL;
 }
 
 /* Stop the team's use of the channels, for reports after an early exit. */
@@ -724,7 +842,7 @@ void lsx_dsd_f64_encode_quiesce(lsx_dsd_f64_encoder *e)
     if (lsx_dsd_f64_batch_quiesce(e->batch) && !e->error) e->error=SOX_DSD_IO_ERROR;
   }
   if (e && e->team && e->team->running) {
-    lsx_dsd_team_wait(e->team->team,&e->team->job);e->team->running=0;
+    team_finished(e);
     if (!e->error) e->error=SOX_DSD_IO_ERROR; /* the round's results are dropped */
   }
 }
@@ -734,6 +852,68 @@ size_t lsx_dsd_f64_encode_capacity(const lsx_dsd_f64_encoder *e,int packed)
 {
   return !e || !packed?LSX_DSD_F64_ENCODE_OUTPUT:e->batch?lsx_dsd_f64_batch_capacity(e->batch):
       e->team?e->team->stride*8:LSX_DSD_F64_ENCODE_OUTPUT;
+}
+
+static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *,const double *,size_t *,
+    bool,uint64_t,size_t,sox_sample_t *,sox_dsd_packed_block_t *,size_t *);
+
+/* After a failure: the source frames before it. */
+static void encoder_position(lsx_dsd_f64_encoder *e)
+{
+  if (!e->error) return;
+  if (e->batch) e->source_frames=lsx_dsd_f64_batch_failed_at(e->batch);
+  else if (e->team && e->team->stop) e->source_frames=source_position(e,e->team->modulated);
+}
+
+sox_dsd_status_t lsx_dsd_f64_encode_flush(lsx_dsd_f64_encoder *e,sox_sample_t *output,
+    sox_dsd_packed_block_t *packed,size_t *output_frames)
+{
+  size_t capacity,made=0;
+  if (packed) sox_dsd_packed_block_init(packed);
+  if (!e || !output_frames) return SOX_DSD_BAD_ARGUMENT;
+  capacity=*output_frames;*output_frames=0;
+  if (e->error) return e->error;
+  if (!capacity || (!output && !packed) || e->finishing) return SOX_DSD_BAD_ARGUMENT;
+  e->owned_frames=e->owned_at=0;
+  if (e->batch) {
+    lsx_dsd_f64_batch *b=e->batch;
+    while (!lsx_dsd_f64_batch_waiting(b) && lsx_dsd_f64_batch_flush(b))
+      if (lsx_dsd_f64_batch_advance(b,0)!=SOX_DSD_OK) {
+        encoder_failure(e,SOX_DSD_NUMERIC_ERROR);encoder_position(e);return e->error;
+      }
+    made=lsx_dsd_f64_batch_drain(b,output,packed,capacity);
+  } else if (e->team) {
+    struct lsx_dsd_f64_encode_team *t=e->team;
+    if (!t->flush) {t->flush=1;t->dry=0;}
+    while (!t->out_n && (t->running || t->stop || !t->dry || t->mid_n[0] || t->mid_n[1] ||
+        t->in_n[!t->stage]!=t->in_at || t->in_n[t->stage]))
+      if (team_advance(e)!=SOX_DSD_OK) {encoder_position(e);return e->error;}
+    made=team_drain(e,output,packed,capacity);
+  } else {
+    const bool poisoned=e->poisoned;
+    size_t none=0;
+    sox_dsd_status_t rc;
+    e->poisoned=false;*output_frames=capacity;
+    rc=encode_process(e,NULL,&none,false,0,0,output,packed,output_frames);
+    e->poisoned=poisoned;
+    return rc;
+  }
+  e->encoded_frames+=made;
+  *output_frames=made;
+  return SOX_DSD_NEED_INPUT;
+}
+
+/* A source word is not finite: first what came before it. */
+static sox_dsd_status_t poison_step(lsx_dsd_f64_encoder *e,sox_sample_t *output,
+    sox_dsd_packed_block_t *packed,size_t *output_frames,size_t capacity)
+{
+  sox_dsd_status_t rc;
+  *output_frames=capacity;
+  rc=lsx_dsd_f64_encode_flush(e,output,packed,output_frames);
+  if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) return rc;
+  if (*output_frames) return SOX_DSD_NEED_OUTPUT;
+  lsx_pcmdsd_refuse(e->channel[e->poison_channel],e->poison);
+  return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
 }
 
 static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
@@ -757,11 +937,14 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (owned && (!available || available>LSX_DSD_F64_ENCODE_INPUT))
     return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
+  if (e->poisoned) return poison_step(e,output,packed,output_frames,capacity);
   if (e->team || e->batch) {
     if ((uint64_t)available>UINT64_MAX-e->source_frames ||
         (owned && (generation>e->source_frames || e->source_frames-generation!=offset)))
       return encoder_failure(e,SOX_DSD_BAD_ARGUMENT);
-    return (e->batch?batch_process:team_process)(e,input,input_frames,available,output,packed,output_frames,capacity);
+    rc=(e->batch?batch_process:team_process)(e,input,input_frames,available,output,packed,output_frames,capacity);
+    encoder_position(e);
+    return e->poisoned && !e->error && !*output_frames?poison_step(e,output,packed,output_frames,capacity):rc;
   }
   if (available>LSX_DSD_F64_ENCODE_INPUT) available=LSX_DSD_F64_ENCODE_INPUT;
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
@@ -769,6 +952,7 @@ static sox_dsd_status_t encode_process(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_NUMERIC_ERROR);
   rc=encoder_admit(e,input,available,owned,generation,offset,&at);
   if (rc!=SOX_DSD_OK) return rc;
+  if (e->poisoned) return poison_step(e,output,packed,output_frames,capacity);
   for (c=0;c<e->channels;c++) {
     size_t n=available, m=capacity;
     int pair=c+1<e->channels && lsx_pcmdsd_sdm1024_pair_supported(e->channel[c],e->channel[c+1]);
@@ -859,7 +1043,7 @@ static sox_dsd_status_t encode_finish(lsx_dsd_f64_encoder *e,
     return encoder_failure(e,SOX_DSD_UNSUPPORTED);
   if (e->team || e->batch) {
     rc=(e->batch?batch_finish:team_finish)(e,output,packed,capacity,&produced);
-    if (rc!=SOX_DSD_DONE && rc!=SOX_DSD_NEED_OUTPUT) return rc;
+    if (rc!=SOX_DSD_DONE && rc!=SOX_DSD_NEED_OUTPUT) {encoder_position(e);return rc;}
   }
   if (capacity>LSX_DSD_F64_ENCODE_OUTPUT) capacity=LSX_DSD_F64_ENCODE_OUTPUT;
   if (!e->team && !e->batch) for (c=0;c<e->channels;c++) {
@@ -1110,11 +1294,16 @@ static sox_dsd_status_t transcode_enqueue(lsx_dsd_f64_transcode *t,
   words=frames*t->encoder.channels; /* init has already bounded this product */
   for (i=0;i<words;i++) {
     double v=t->decoded[i]*t->adapter_volume;
-    if (!isfinite(v)) return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
-    if (fabs(v)>t->decoder_peak) t->decoder_peak=fabs(v);
-    if (v>=1. || v< -1.) {
-      if (t->decoder_nominal_clips!=UINT64_MAX) ++t->decoder_nominal_clips;
-      if (t->clip_error) return transcode_error(t,SOX_DSD_NUMERIC_ERROR);
+    const int clip=v>=1. || v< -1.;
+    if (isfinite(v) && fabs(v)>t->decoder_peak) t->decoder_peak=fabs(v);
+    if (clip && t->decoder_nominal_clips!=UINT64_MAX) ++t->decoder_nominal_clips;
+    if (!isfinite(v) || (clip && t->clip_error)) {
+      /* Only the frames before it go on. */
+      t->stop=SOX_DSD_NUMERIC_ERROR;t->excursion=clip!=0;
+      t->excursion_at=t->decoder.pcm_seen-frames+i/t->encoder.channels;
+      t->excursion_channel=(unsigned)(i%t->encoder.channels);
+      frames=i/t->encoder.channels;words=frames*t->encoder.channels;
+      if (!frames) return SOX_DSD_OK;
     }
   }
   p=lsx_dsd_f64_process(&t->pcm,(pcm_f64_input){t->decoded,frames},
@@ -1160,6 +1349,46 @@ static sox_dsd_status_t transcode_drain(lsx_dsd_f64_transcode *t,
   return st;
 }
 
+/* Nothing waits in the FIFO and the stream stops here: the decisions that are
+ * left, then the failure. 1: there is no more. */
+static int transcode_stopped(lsx_dsd_f64_transcode *t,sox_sample_t *bits,
+    size_t *capacity,size_t *produced)
+{
+  size_t made=*capacity;
+  const sox_dsd_status_t st=lsx_dsd_f64_encode_flush(&t->encoder,bits,NULL,&made);
+  *produced=0;
+  if (st!=SOX_DSD_NEED_INPUT && st!=SOX_DSD_NEED_OUTPUT) {transcode_error(t,st);return 1;}
+  *produced=made;*capacity-=made;
+  if (!made && t->stop) transcode_error(t,t->stop);
+  return !made;
+}
+
+sox_dsd_status_t lsx_dsd_f64_transcode_flush(lsx_dsd_f64_transcode *t,
+    sox_sample_t *bits,size_t *bf)
+{
+  size_t cap,total=0;
+  if (!t || !bf || !bits) return SOX_DSD_BAD_ARGUMENT;
+  cap=*bf;*bf=0;
+  while (cap && !t->error) {
+    size_t made=0;
+    if (t->fifo_frames) {
+      transcode_drain(t,bits+total*t->encoder.channels,&cap,&made);
+      total+=made;
+    } else if (!t->flushed && !t->stop) {
+      made=t->fifo_capacity;
+      if (lsx_dsd_f64_decode_flush_ref(&t->decoder,t->decoded,
+            t->edge_words?t->reference_decoded:NULL,&made)!=SOX_DSD_OK || !made) t->flushed=true;
+      else transcode_enqueue(t,made);
+    } else {
+      const int last=transcode_stopped(t,bits+total*t->encoder.channels,&cap,&made);
+      total+=made;
+      if (last) break;
+    }
+  }
+  *bf=total;
+  return total || !t->error?SOX_DSD_NEED_OUTPUT:t->error;
+}
+
 void lsx_dsd_f64_transcode_capture(lsx_dsd_f64_transcode *t,
     lsx_dsd_f64_spool *spool)
 {
@@ -1194,11 +1423,20 @@ sox_dsd_status_t lsx_dsd_f64_transcode_process(lsx_dsd_f64_transcode *t,
       size_t made=0;
       sox_dsd_status_t st=transcode_drain(t,bits+made_total*t->encoder.channels,
           &cap,&made);
-      if (t->error) return t->error;
+      /* A failure follows the decisions that this call already has. */
+      if (t->error) {if (made_total) break; return t->error;}
       made_total+=made;
       if (!cap) break;
       if (t->fifo_frames) continue;
       (void)st;
+    }
+    if (t->stop) {
+      size_t made=0;
+      const int last=transcode_stopped(t,bits+made_total*t->encoder.channels,&cap,&made);
+      made_total+=made;
+      if (last && !made_total) return t->error;
+      if (last || !cap) break;
+      continue;
     }
     if (!remaining) break;
     {
@@ -1219,7 +1457,7 @@ sox_dsd_status_t lsx_dsd_f64_transcode_process(lsx_dsd_f64_transcode *t,
     }
   }
   *nf=used_total;*bf=made_total;
-  return cap?SOX_DSD_NEED_INPUT:SOX_DSD_NEED_OUTPUT;
+  return cap && !t->error?SOX_DSD_NEED_INPUT:SOX_DSD_NEED_OUTPUT;
 }
 
 sox_dsd_status_t lsx_dsd_f64_transcode_finish(lsx_dsd_f64_transcode *t,
@@ -1237,10 +1475,18 @@ sox_dsd_status_t lsx_dsd_f64_transcode_finish(lsx_dsd_f64_transcode *t,
     if (t->fifo_frames) {
       size_t made=0;
       transcode_drain(t,bits+made_total*t->encoder.channels,&cap,&made);
-      if (t->error) return t->error;
+      if (t->error) {if (made_total) break; return t->error;}
       made_total+=made;
       if (!cap) break;
       if (t->fifo_frames) continue;
+    }
+    if (t->stop) {
+      size_t made=0;
+      const int last=transcode_stopped(t,bits+made_total*t->encoder.channels,&cap,&made);
+      made_total+=made;
+      if (last && !made_total) return t->error;
+      if (last || !cap) break;
+      continue;
     }
     if (!t->decoder_done) {
       size_t made=t->fifo_capacity;

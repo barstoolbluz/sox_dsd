@@ -503,6 +503,39 @@ serial:
   return 0;
 }
 
+sox_dsd_status_t lsx_dsd_f64_decode_flush_ref(lsx_dsd_f64_decode *d,
+    double *pcm,double *ref,size_t *pf)
+{
+  struct lsx_dsd_f64_decode_team *t;
+  size_t made=0;
+  if (!d || !pf) return SOX_DSD_BAD_ARGUMENT;
+  t=d->team;
+  if (d->error) return d->error;
+  if (!*pf || d->finishing) return SOX_DSD_BAD_ARGUMENT;
+  if (!t) {
+    size_t none=0;
+    const sox_dsd_status_t st=ref?lsx_dsd_f64_decode_process_ref(d,NULL,&none,pcm,ref,pf):
+        lsx_dsd_f64_decode_process(d,NULL,&none,pcm,pf);
+    return st==SOX_DSD_NEED_INPUT || st==SOX_DSD_NEED_OUTPUT?SOX_DSD_OK:st;
+  }
+  while (!t->out_n) {
+    if (t->open && t->round[t->fill%t->rounds].n) submit_round(t);
+    if (t->drain==t->fill) break;
+    if (team_advance(d)!=SOX_DSD_OK) return d->error;
+  }
+  if (t->out_n) made=team_drain(t,pcm,ref,*pf);
+  d->pcm_seen+=made;*pf=made;
+  return SOX_DSD_OK;
+}
+
+uint64_t lsx_dsd_f64_decode_report_at(lsx_dsd_f64_decode *d,uint64_t pcm)
+{
+  uint64_t native=0;
+  if (d && d->api && lsx_dsd_count_convert(pcm,d->options.output_hz,d->options.native_hz,&native))
+    lsx_dsd_decoder_report_at(d->api,native,pcm);
+  return native;
+}
+
 /* Stop the team's use of the decoders, for reports after an early exit. */
 void lsx_dsd_f64_decode_quiesce(lsx_dsd_f64_decode *d)
 {

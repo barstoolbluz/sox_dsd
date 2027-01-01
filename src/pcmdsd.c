@@ -177,7 +177,8 @@ struct lsx_pcmdsd {
   uint64_t modulated;
   sox_dsd_status_t front_error;
   lsx_pcmdsd_failure front_failure;
-  double front_value;
+  double front_value,poison;   /* poison: the word that ends the front end */
+  int poisoned;
   lsx_pcmdsd_report report;
   sox_dsd_status_t error;
   lsx_pcmdsd_stage_observer observer;
@@ -1035,7 +1036,9 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
         for (;index<p->working_n;++index) {
           double x=p->working[index];
           if (!isfinite(x) || (edge && !isfinite(edge->working[index].reference))) {
-            pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,x);goto failed;
+            if (!front) {pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,x);goto failed;}
+            p->poisoned=1;p->poison=x;p->working_n=index; /* what precedes it goes on */
+            break;
           }
         }
         index=p->working_pos;
@@ -1052,6 +1055,10 @@ static sox_dsd_status_t pump(lsx_pcmdsd *p,const void *input,size_t *input_n,
         observe(p,LSX_PCMDSD_STAGE_PREFILTER,p->filtered,p->filtered_n);
         continue;
       }
+    }
+    if (p->poisoned) {
+      if (produced) break; /* the next call fails */
+      pump_failure(p,front,LSX_PCMDSD_INPUT_NONFINITE,p->poison);goto failed;
     }
     if (p->working_pos==p->working_n && !p->source_done) {
       p->working_pos=p->working_n=0;
@@ -1285,6 +1292,38 @@ sox_dsd_status_t lsx_pcmdsd_r5_state_get(const lsx_pcmdsd *p,lsx_r5_state *s)
   if (!p || !s || !p->profile->sdm256_r5) return SOX_DSD_BAD_ARGUMENT;
   *s=p->sdm256.state;return SOX_DSD_OK;
 }
+size_t lsx_pcmdsd_admissible(const lsx_pcmdsd *p,const double *x,size_t n)
+{
+  size_t i;
+  if (lsx_dsd_abs_max(x,n,0.)<=p->envelope) return n;
+  for (i=0;i<n;++i) if (!(fabs(x[i])<=p->envelope)) break;
+  return i;
+}
+double lsx_pcmdsd_input_limit(const lsx_pcmdsd *p) {return p->envelope;}
+void lsx_pcmdsd_refuse(lsx_pcmdsd *p,double value)
+{
+  const int finite=isfinite(value)!=0;
+  if (p->error) return;
+  if (finite && fabs(value)>p->report.peak) p->report.peak=fabs(value);
+  if (p->profile->sdm256_r5) p->report.sdm256_status=1;
+  if (p->profile->sdm1024) p->report.sdm1024_status=1;
+  fail_stream(p,finite?LSX_PCMDSD_INTERPOLATION_OVERLOAD:LSX_PCMDSD_INPUT_NONFINITE,value,UINT_MAX);
+  p->report.first_bad_frame=p->split?p->modulated:max(p->native_received,p->sdm.frames);
+}
+uint64_t lsx_pcmdsd_clips(const lsx_pcmdsd *p,const double *x,size_t n)
+{
+  uint64_t k=0;
+  size_t i;
+  if (p->clip_overload) for (i=0;i<n;++i) k+=fabs(x[i])==p->clip_ceiling;
+  return k;
+}
+uint64_t lsx_pcmdsd_clipped(const lsx_pcmdsd *p) {return p->report.clipped_native_samples;}
+void lsx_pcmdsd_rewind(lsx_pcmdsd *p,uint64_t source_frames,uint64_t clipped)
+{
+  p->report.input_frames=source_frames;
+  p->report.clipped_native_samples=clipped;
+}
+int lsx_pcmdsd_front_ends(const lsx_pcmdsd *p) {return p->poisoned || p->front_error;}
 /* Split operation. Call before the first input frame; every later call for
  * this channel must use the two halves below. A diagnostic observer keeps
  * the channel serial. commit 0 only asks. */
@@ -1296,6 +1335,10 @@ int lsx_pcmdsd_split(lsx_pcmdsd *p,int commit)
   p->split=!!commit;
   if (commit && !lsx_pcmdsd_low_query(p,&p->low)) memset(&p->low,0,sizeof(p->low));
   return 1;
+}
+void lsx_pcmdsd_concurrent(lsx_pcmdsd *p,unsigned lane,unsigned lanes)
+{
+  if (p->sdm7) lsx_sdm7_stream_cores(p->sdm7,lane,lanes);
 }
 /* Source words to scaled, clipped native words: input is double or, for a
  * paired channel, lsx_rate_pair. The same scheduler as the serial pump. */
@@ -1314,7 +1357,7 @@ static int low_feed(lsx_pcmdsd *p,const double *x,size_t n)
 {
   size_t i,made;
   if (x) for (i=0;i<n;++i) if (!isfinite(x[i])) {
-    pump_failure(p,1,LSX_PCMDSD_INPUT_NONFINITE,x[i]);return 0;
+    p->poisoned=1;p->poison=x[i];n=i;break;
   }
   made=feed_fir(p,x,NULL,n);
   if (lsx_rate_f64_feed(p->interpolator,p->filtered,made)!=SOX_DSD_OK) {
@@ -1328,31 +1371,34 @@ sox_dsd_status_t lsx_pcmdsd_low(lsx_pcmdsd *p,const double *in,size_t *n,int fin
   const size_t offered=*n;
   size_t used=0,ready=lsx_rate_f64_blocks_ready(p->interpolator);
   const lsx_rate_f64_blocks b=p->low;
+  int more=1;  /* the source SRC may have more output than one call takes */
   *n=*blocks=0;
   if (p->front_error) return p->front_error;
   if (!p->split || !p->low.kept || (!in && offered)) return SOX_DSD_BAD_ARGUMENT;
-  while (ready<max && used<offered) {
+  while (ready<max && (used<offered || (more && !p->finishing)) && !p->poisoned) {
     size_t i,take=min(offered-used,(size_t)PCMDSD_BATCH),got=PCMDSD_BATCH;
     sox_dsd_status_t rc;
     if (take>UINT64_MAX-p->report.input_frames) goto stream_error;
-    for (i=0;i<take;++i) if (!isfinite(in[used+i])) {
-      pump_failure(p,1,LSX_PCMDSD_INPUT_NONFINITE,in[used+i]);return p->front_error;
-    }
+    for (i=0;i<take;++i) if (!isfinite(in[used+i])) goto stream_error; /* the encoder checked */
     rc=lsx_rate_f64_process(p->source,in+used,&take,p->working,&got);
     if (rc!=SOX_DSD_NEED_INPUT && rc!=SOX_DSD_NEED_OUTPUT) goto stream_error;
-    if (!take && !got) goto stream_error;
+    if (!take && !got) {
+      if (used==offered) break;
+      goto stream_error;
+    }
+    more=got==PCMDSD_BATCH;
     used+=take;p->report.input_frames+=take;
     if (got && !low_feed(p,p->working,got)) return p->front_error;
     ready=lsx_rate_f64_blocks_ready(p->interpolator);
   }
-  if (finish && used==offered) {
+  if (finish && used==offered && !p->poisoned) {
     if (!p->finishing) {
       if (!ceil_working(p,&p->working_limit) ||
           !lsx_dsd_count_convert(p->report.input_frames,p->input_hz,
               p->profile->native_hz,&p->native_limit)) goto stream_error;
       p->finishing=1;
     }
-    while (ready<max && ready*b.kept<p->native_limit-p->native_received) {
+    while (ready<max && ready*b.kept<p->native_limit-p->native_received && !p->poisoned) {
       if (!p->source_done) {
         size_t got=PCMDSD_BATCH;
         const sox_dsd_status_t rc=lsx_rate_f64_finish(p->source,p->working_limit,p->working,&got);
@@ -1372,6 +1418,9 @@ sox_dsd_status_t lsx_pcmdsd_low(lsx_pcmdsd *p,const double *in,size_t *n,int fin
   }
   *n=used;*blocks=min(ready,max);
   if (*blocks) lsx_rate_f64_blocks_take(p->interpolator,*blocks,low);
+  else if (p->poisoned) {
+    pump_failure(p,1,LSX_PCMDSD_INPUT_NONFINITE,p->poison);return p->front_error;
+  }
   return p->finishing && *blocks*b.kept>=p->native_limit-p->native_received?SOX_DSD_DONE:SOX_DSD_NEED_INPUT;
 stream_error:
   pump_failure(p,1,LSX_PCMDSD_STREAM_ERROR,0);
@@ -1405,7 +1454,9 @@ sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *p)
 {
   if (!p->front_error || p->error) return p->error;
   if (p->front_failure==LSX_PCMDSD_NO_ERROR) return p->error=p->front_error;
-  return fail_stream(p,p->front_failure,p->front_value,UINT_MAX);
+  fail_stream(p,p->front_failure,p->front_value,UINT_MAX);
+  p->report.first_bad_frame=p->modulated; /* the frames before it are done */
+  return p->error;
 }
 /* Largest number of decisions that a modulator can hold back. */
 size_t lsx_pcmdsd_back_pending(const lsx_pcmdsd *p)
@@ -1497,13 +1548,6 @@ int lsx_pcmdsd_back_single(const lsx_pcmdsd *p)
 }
 /* 1 if two channels cost the pair kernel no more than one. */
 int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *p) {return !p->profile->sdm512_r15;}
-/* 1 if modulating long stretches of one channel after another cannot change
- * which ordinary failure is reported: overshoot is clipped, there is only
- * one channel, or the DSD1024 stereo controller stops both at once. */
-int lsx_pcmdsd_back_order_free(lsx_pcmdsd *const *p,unsigned channels)
-{
-  return channels==1 || (p[0]->profile->sdm1024?channels==2:p[0]->clip_overload);
-}
 /* Two R15 streams that hold the same number of words, block by block. Stops
  * where the streams part; the caller finishes each one by itself. */
 static void r15_back_pair(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *b,

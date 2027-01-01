@@ -134,6 +134,16 @@ int lsx_sdm7_stream_create(unsigned workers,unsigned channel,unsigned channels,l
 #endif
     *out=p;return 0;
 }
+void lsx_sdm7_stream_cores(lsx_sdm7_stream *p,unsigned lane,unsigned lanes)
+{
+#ifdef SDM7_X86_WORKERS
+    if (!p || p->pool || p->tier!=T_AVX512 || !lanes || lane>=lanes) return;
+    p->ncpus=0;
+    allocate(p,lane,lanes);
+#else
+    (void)p;(void)lane;(void)lanes;
+#endif
+}
 void lsx_sdm7_stream_destroy(lsx_sdm7_stream *p)
 {
     if (!p) return;

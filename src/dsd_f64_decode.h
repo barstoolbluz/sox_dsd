@@ -34,6 +34,13 @@ sox_dsd_status_t lsx_dsd_f64_decode_finish(lsx_dsd_f64_decode *d,
 struct lsx_dsd_team;
 int lsx_dsd_f64_decode_threads(lsx_dsd_f64_decode *,struct lsx_dsd_team *);
 void lsx_dsd_f64_decode_quiesce(lsx_dsd_f64_decode *);
+/* A native source that failed: the PCM of the frames that came, without an
+ * end of the stream; 0 frames: no more. */
+sox_dsd_status_t lsx_dsd_f64_decode_flush_ref(lsx_dsd_f64_decode *d,
+    double *pcm,double *ref,size_t *pcm_frames);
+/* A job that failed downstream reports the decoder at its PCM frame `pcm',
+ * not at the frame that buffering reached. Returns the native frames of it. */
+uint64_t lsx_dsd_f64_decode_report_at(lsx_dsd_f64_decode *d,uint64_t pcm);
 void lsx_dsd_f64_decode_destroy(lsx_dsd_f64_decode *d);
 /* Zero-spill pairing: a paired decoder; *_ref also deliver its reference words. */
 sox_dsd_status_t lsx_dsd_f64_decode_init_paired(lsx_dsd_f64_decode *d,

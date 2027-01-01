@@ -387,6 +387,8 @@ void lsx_dsd_memory_end_detection(void)
   mem_unlock();
 }
 
+static uint64_t dsd_mem_peak;  /* lsx_dsd_memory_growth */
+
 int lsx_dsd_memory_check(uint64_t bytes)
 {
   int ok;
@@ -402,6 +404,7 @@ int lsx_dsd_memory_claim(uint64_t bytes)
   mem_lock();
   ok=dsd_mem_used<=dsd_mem_limit && bytes<=dsd_mem_limit-dsd_mem_used;
   if (ok) dsd_mem_used+=bytes;
+  if (dsd_mem_used>dsd_mem_peak) dsd_mem_peak=dsd_mem_used;
   mem_unlock();
   return ok?1:mem_refuse();
 }
@@ -409,13 +412,72 @@ int lsx_dsd_memory_claim(uint64_t bytes)
 /* Would an optional claim leave the mandatory path room to grow? Optional
  * storage (worker teams) must never cause a refusal that serial operation
  * would not see, so this check neither refuses nor latches. Keep half of
- * the remaining budget, and at least 16 MiB, for the job itself. */
+ * the remaining budget for the job itself, and at least a bound of what it
+ * can still claim: the instance of the output's codec and the growth of the
+ * streams' queues, which depend on the channel count and not on the length
+ * (test_mandatory_growth.py), and files in memory that no job admission
+ * holds already. */
+static uint64_t dsd_mem_floor=UINT64_C(16)*1024*1024,dsd_mem_mark;
+
+#if defined(__linux__)
+static int dsd_path_in_memory(const char *path)
+{
+  struct statfs fs;
+  char *parent,*slash;
+  int rc;
+  if (statfs(path,&fs)) {
+    if (!(parent=strdup(path))) return 1;
+    slash=strrchr(parent,'/');
+    if (slash) slash[slash==parent]='\0';
+    rc=statfs(slash?parent:".",&fs);
+    free(parent);
+    if (rc) return 1;
+  }
+  return (unsigned long)fs.f_type==TMPFS_MAGIC || (unsigned long)fs.f_type==RAMFS_MAGIC;
+}
+#endif
+
+void lsx_dsd_memory_optional(unsigned channels,FILE *spool,uint64_t spool_bytes,
+    const char *output,uint64_t output_bytes)
+{
+  uint64_t bytes=(4+UINT64_C(6)*channels)*1024*1024;
+  if (!lsx_dsd_memory_active()) return;
+  if (bytes<UINT64_C(16)*1024*1024) bytes=UINT64_C(16)*1024*1024;
+#if defined(__linux__)
+  if (!dsd_job_admitted) {
+    struct statfs fs;
+    if (spool && (fstatfs(fileno(spool),&fs) || (unsigned long)fs.f_type==TMPFS_MAGIC ||
+          (unsigned long)fs.f_type==RAMFS_MAGIC))
+      bytes=spool_bytes>UINT64_MAX-bytes?UINT64_MAX:bytes+spool_bytes;
+    if (output && strcmp(output,"-") && dsd_path_in_memory(output))
+      bytes=output_bytes>UINT64_MAX-bytes?UINT64_MAX:bytes+output_bytes;
+  }
+#else
+  (void)spool;(void)spool_bytes;(void)output;(void)output_bytes;
+#endif
+  mem_lock();
+  dsd_mem_floor=bytes;
+  mem_unlock();
+}
+void lsx_dsd_memory_mark(void)
+{
+  mem_lock();
+  dsd_mem_mark=dsd_mem_peak=dsd_mem_used;
+  mem_unlock();
+}
+void lsx_dsd_memory_growth(uint64_t *grown,uint64_t *kept)
+{
+  mem_lock();
+  *grown=dsd_mem_mark?dsd_mem_peak-dsd_mem_mark:0;*kept=dsd_mem_floor;
+  mem_unlock();
+}
+
 int lsx_dsd_memory_fits(uint64_t bytes)
 {
-  const uint64_t floor=UINT64_C(16)*1024*1024;
-  uint64_t left;
+  uint64_t left,floor;
   mem_lock();
   left=!dsd_mem_active?UINT64_MAX:dsd_mem_used<dsd_mem_limit?dsd_mem_limit-dsd_mem_used:0;
+  floor=dsd_mem_active?dsd_mem_floor:0;
   mem_unlock();
   return left>floor && bytes<=left-floor && bytes<=left/2;
 }

@@ -70,6 +70,8 @@ int lsx_dsd_decoder_paired(const sox_dsd_decoder_t *);
  * because another thread than the coordinator may run it. */
 void lsx_dsd_decoder_set_member(sox_dsd_decoder_t *, unsigned channels);
 /* Nonzero once the reference is parked; gives the native frame of that. */
+/* The counts that sox_dsd_decoder_report gives from now on. */
+void lsx_dsd_decoder_report_at(sox_dsd_decoder_t *, uint64_t native, uint64_t pcm);
 int lsx_dsd_decoder_parked(const sox_dsd_decoder_t *, uint64_t *native_frame);
 sox_dsd_status_t lsx_dsd_decoder_process_ref(sox_dsd_decoder_t *,
     const sox_sample_t *, size_t *, double *, double *, size_t *);

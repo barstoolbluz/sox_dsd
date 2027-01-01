@@ -48,6 +48,8 @@ struct sox_dsd_decoder {
   unsigned *qhead, *qlen; /* per channel: channels may run a few frames apart */
   unsigned front_done, src_done, finishing, done;
   uint64_t native_frames, intermediate_frames, delivered, target;
+  uint64_t reported_native, reported_pcm;
+  int reported;                        /* give these two in the report */
   uint64_t native_limit; /* same finite-tail reserve as the reconstruction */
   uint32_t intermediate_hz;
   double pass_hz, gain;
@@ -741,6 +743,13 @@ sox_dsd_status_t lsx_dsd_decoder_finish_ref(sox_dsd_decoder_t *ctx,
   return decoder_finish(ctx, output, output_ref, output_frames);
 }
 
+void lsx_dsd_decoder_report_at(sox_dsd_decoder_t *ctx, uint64_t native, uint64_t pcm)
+{
+  ctx->reported = 1;
+  ctx->reported_native = native;
+  ctx->reported_pcm = pcm;
+}
+
 sox_dsd_status_t sox_dsd_decoder_report(const sox_dsd_decoder_t *ctx,
     sox_dsd_report_t *out)
 {
@@ -757,5 +766,12 @@ sox_dsd_status_t sox_dsd_decoder_report(const sox_dsd_decoder_t *ctx,
   out->effective_passband_hz = ctx->pass_hz;
   out->status = ctx->error ? ctx->error : ctx->done ? SOX_DSD_DONE :
                 ctx->finishing ? SOX_DSD_NEED_OUTPUT : SOX_DSD_NEED_INPUT;
+  if (ctx->reported) {
+    out->native_frames = ctx->reported_native;
+    out->output_frames = ctx->reported_pcm;
+    if (!lsx_dsd_count_convert(ctx->reported_pcm, ctx->cfg.output_hz,
+          ctx->intermediate_hz, &out->intermediate_frames)) out->intermediate_frames = 0;
+    if (!ctx->error) out->status = SOX_DSD_NEED_INPUT;
+  }
   return SOX_DSD_OK;
 }

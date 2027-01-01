@@ -84,6 +84,13 @@ int lsx_dsd_memory_check(uint64_t);
 int lsx_dsd_memory_refuse(void);
 int lsx_dsd_memory_claim(uint64_t);
 int lsx_dsd_memory_fits(uint64_t);
+/* Before the optional claims of a job: what they must leave for the job. The
+ * byte counts bound files that may be in memory; UINT64_MAX: unknown. */
+void lsx_dsd_memory_optional(unsigned channels,FILE *spool,uint64_t spool_bytes,
+    const char *output,uint64_t output_bytes);
+/* After them: growth counts the claims from here on. */
+void lsx_dsd_memory_mark(void);
+void lsx_dsd_memory_growth(uint64_t *grown,uint64_t *kept);
 void lsx_dsd_memory_release(uint64_t);
 uint64_t lsx_dsd_memory_used(void);
 size_t lsx_dsd_alloc_charge(size_t);

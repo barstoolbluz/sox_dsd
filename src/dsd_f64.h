@@ -82,7 +82,11 @@ typedef struct {
    * means no live block. A generation is its first absolute source frame. */
   uint64_t owned_generation;
   size_t owned_frames, owned_at;
-  bool finishing, done, peak_only;
+  bool finishing, done, peak_only, flushing;
+  /* A source word that is not finite: it fails once all before it is done. */
+  bool poisoned;
+  unsigned poison_channel;
+  double poison;
   sox_dsd_status_t error;
 } lsx_dsd_f64_encoder;
 
@@ -110,12 +114,19 @@ sox_dsd_status_t lsx_dsd_f64_encode_process_owned(lsx_dsd_f64_encoder *,
     sox_sample_t *, size_t *);
 /* Batch operation, with a worker team (dsd_team.h) or in the caller's thread
  * (NULL), given before the first input frame. Decisions, reports and failures
- * are those of the serial encoder; only the delay between a source frame and
- * its decisions differs. Returns 1 if the team is in use. */
+ * do not depend on the team; only the delay between a source frame and its
+ * decisions differs. A failure is that of the first frame, then the first
+ * channel, that the modulators refuse; it follows the decisions of the frames
+ * before it. Returns 1 if the team is in use. */
 struct lsx_dsd_team;
 int lsx_dsd_f64_encode_threads(lsx_dsd_f64_encoder *,struct lsx_dsd_team *);
 void lsx_dsd_f64_encode_quiesce(lsx_dsd_f64_encoder *);
 size_t lsx_dsd_f64_encode_capacity(const lsx_dsd_f64_encoder *,int packed);
+/* The source failed: no more input, and no end of the stream either. Gives the
+ * decisions of the frames that came, as one of the calls below; 0 frames: no
+ * more. Then the report of a failed job is the same for every thread count. */
+sox_dsd_status_t lsx_dsd_f64_encode_flush(lsx_dsd_f64_encoder *,sox_sample_t *,
+    sox_dsd_packed_block_t *,size_t *output_frames);
 sox_dsd_status_t lsx_dsd_f64_encode_finish(lsx_dsd_f64_encoder *encoder,
     sox_sample_t *interleaved_dsd, size_t *output_frames);
 /* Optional private packed result, borrowed until the next encoder call.
@@ -163,10 +174,17 @@ typedef struct {
   lsx_dsd_f64_spool *spool; /* capture only after all PCM transformations */
   double adapter_volume, decoder_peak;
   uint64_t decoder_nominal_clips;
-  sox_dsd_status_t error;
+  /* stop: this failure follows the decisions of the frames before it. A
+   * reconstructed excursion is at frame excursion_at, excursion_channel. */
+  sox_dsd_status_t stop, error;
+  uint64_t excursion_at;
+  unsigned excursion_channel;
+  bool excursion, flushed;
   bool clip_error, finishing, decoder_done, pcm_done, done;
 } lsx_dsd_f64_transcode;
 
+/* As lsx_dsd_f64_encode_flush, for a native source that failed. */
+sox_dsd_status_t lsx_dsd_f64_transcode_flush(lsx_dsd_f64_transcode *,sox_sample_t *,size_t *output_frames);
 int lsx_dsd_f64_transcode_pair_supported(uint32_t,sox_dsd_decode_profile_t,uint32_t,uint32_t,const char *);
 sox_dsd_status_t lsx_dsd_f64_transcode_init(lsx_dsd_f64_transcode *,
     const sox_dsd_decode_options_t *decoder_options,

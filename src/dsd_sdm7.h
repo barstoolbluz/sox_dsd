@@ -12,6 +12,9 @@ typedef struct lsx_sdm7_stream lsx_sdm7_stream;
 int lsx_sdm7_stream_create(unsigned workers,unsigned channel,unsigned channels,
     lsx_sdm7_stream **out);
 void lsx_sdm7_stream_destroy(lsx_sdm7_stream *);
+/* Before the first input: lane `lane' of `lanes' that run at the same time gets
+ * workers on cores of its own, as at creation. */
+void lsx_sdm7_stream_cores(lsx_sdm7_stream *,unsigned lane,unsigned lanes);
 /* Transfer a quiescent pool between consecutive serial lanes. No stream
  * state, worker request or numerical/report state is transferred. */
 void lsx_sdm7_stream_handoff(lsx_sdm7_stream *next,lsx_sdm7_stream *previous);

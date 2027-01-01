@@ -29,6 +29,7 @@ enum { LOW, SHAPE, BACK };
 typedef struct {
   size_t used,blocks,out;
   uint64_t clipped[MAX_PARTS];
+  uint64_t before[2];         /* clipped words before each mid buffer */
   double most[2][MAX_PARTS];  /* largest magnitude per SHAPE task, by mid buffer */
   sox_dsd_status_t low,back;
   char apart[64];             /* lanes finish in different threads */
@@ -48,7 +49,11 @@ struct lsx_dsd_f64_batch {
   int low_last[2],mid_last[2];
   unsigned in_w,low_w,mid_w,out_w; /* buffers being filled */
   int eof,final,low_done,back_done,running,ran_low,ran_shape,ran_back,paired;
-  sox_dsd_status_t error;
+  int flush,dry,broken;            /* dry: LOW has no more blocks without input; broken: LOW failed */
+  size_t cut;                      /* words of the BACK buffer that the modulators may take */
+  sox_dsd_status_t stop,error;     /* stop: the failure that follows the waiting decisions */
+  uint32_t source_hz,native_hz;
+  uint64_t failed_at,modulated;    /* source frames; native words so far */
   unsigned tasks;
   task *list;
   lane state[];
@@ -89,8 +94,8 @@ static void run(void *opaque,unsigned index)
   } else {
     const unsigned from=two?!b->mid_w:0;
     const double *in=b->mid[from]+c*b->mid_words;
-    const size_t n=b->mid_n[from];
-    const int last=b->mid_last[from];
+    const size_t n=b->cut;
+    const int last=b->mid_last[from] && n==b->mid_n[from] && !b->broken;
     uint8_t *out=b->out[b->out_w]+c*b->stride;
     lsx_pcmdsd_back_known(p,known(b,c,from));
     if (b->paired && c+1<b->channels) {
@@ -114,6 +119,19 @@ static sox_dsd_status_t fail(lsx_dsd_f64_batch *b,sox_dsd_status_t why)
   return b->error;
 }
 
+/* The stream fails at native word b->modulated, which is word cut of the BACK
+ * buffer. The report of every channel holds what comes before it. */
+static void failed(lsx_dsd_f64_batch *b,sox_dsd_status_t why)
+{
+  const unsigned from=b->team?!b->mid_w:0;
+  const uint64_t at=b->modulated;
+  unsigned c;
+  b->stop=why;
+  b->failed_at=at/b->native_hz*b->source_hz+at%b->native_hz*b->source_hz/b->native_hz;
+  for (c=0;c<b->channels;++c) lsx_pcmdsd_rewind(b->channel[c],b->failed_at,
+      b->state[c].before[from]+lsx_pcmdsd_clips(b->channel[c],b->mid[from]+c*b->mid_words,b->cut));
+}
+
 /* The results of the finished tasks. The modulator holds the earlier part of
  * the stream, so its failure is reported before one of the front end. */
 static sox_dsd_status_t settle(lsx_dsd_f64_batch *b)
@@ -123,12 +141,27 @@ static sox_dsd_status_t settle(lsx_dsd_f64_batch *b)
   unsigned c,k;
   if (b->ran_back) {
     b->ran_back=0;
-    for (c=0;c<b->channels;++c) if (l[c].back!=SOX_DSD_OK) return fail(b,l[c].back);
+    for (c=0;c<b->channels;++c) if (l[c].back!=SOX_DSD_OK) {
+      failed(b,l[c].back);
+      return fail(b,l[c].back);
+    }
     for (c=1;c<b->channels;++c) if (l[c].out!=l->out) return fail(b,SOX_DSD_NUMERIC_ERROR);
     b->out_n=l->out;b->out_at=0;
+    b->modulated+=b->cut;
+    if (b->cut<b->mid_n[two?!b->mid_w:0]) {
+      for (c=0;c<b->channels;++c) {
+        const double *x=b->mid[two?!b->mid_w:0]+c*b->mid_words+b->cut;
+        if (!lsx_pcmdsd_admissible(b->channel[c],x,1)) {lsx_pcmdsd_refuse(b->channel[c],*x);break;}
+      }
+      failed(b,SOX_DSD_NUMERIC_ERROR);
+    } else if (b->broken && b->mid_last[two?!b->mid_w:0]) {
+      for (c=0;c<b->channels;++c) if (lsx_pcmdsd_front_settle(b->channel[c])!=SOX_DSD_OK) break;
+      failed(b,SOX_DSD_NUMERIC_ERROR);
+    }
     b->back_done=b->mid_last[two?!b->mid_w:0];
     b->mid_n[two?!b->mid_w:0]=0;b->mid_last[two?!b->mid_w:0]=0;
     if (two) b->out_w^=1u;
+    if (b->stop) return SOX_DSD_OK;
   }
   if (b->ran_shape) {
     b->ran_shape=0;
@@ -137,16 +170,28 @@ static sox_dsd_status_t settle(lsx_dsd_f64_batch *b)
     if (two) b->mid_w^=1u;
   }
   if (b->ran_low) {
+    size_t used=l->used,blocks=l->blocks;
     b->ran_low=0;
-    for (c=0;c<b->channels;++c) if (l[c].low!=SOX_DSD_NEED_INPUT && l[c].low!=SOX_DSD_DONE) {
-      const sox_dsd_status_t why=lsx_pcmdsd_front_settle(b->channel[c]);
-      return fail(b,why!=SOX_DSD_OK?why:SOX_DSD_NUMERIC_ERROR);
+    for (c=0;c<b->channels;++c) b->broken|=lsx_pcmdsd_front_ends(b->channel[c]);
+    if (b->broken) {
+      /* The channels that go on take the same input; the blocks that all
+       * have are the last. */
+      int short_of=0;
+      for (c=0;c<b->channels;++c) {
+        used=max(used,l[c].used);
+        if (l[c].blocks<blocks) blocks=l[c].blocks;
+        short_of|=lsx_pcmdsd_front_ends(b->channel[c]) && l[c].blocks<b->blocks;
+      }
+      b->low_done=short_of;
+    } else {
+      for (c=0;c<b->channels;++c) if (l[c].low!=SOX_DSD_NEED_INPUT && l[c].low!=SOX_DSD_DONE) return fail(b,SOX_DSD_NUMERIC_ERROR);
+      for (c=1;c<b->channels;++c)
+        if (l[c].used!=l->used || l[c].blocks!=l->blocks || l[c].low!=l->low) return fail(b,SOX_DSD_NUMERIC_ERROR);
+      b->low_done=l->low==SOX_DSD_DONE;
     }
-    for (c=1;c<b->channels;++c)
-      if (l[c].used!=l->used || l[c].blocks!=l->blocks || l[c].low!=l->low) return fail(b,SOX_DSD_NUMERIC_ERROR);
-    b->in_at+=l->used;
-    b->low_done=l->low==SOX_DSD_DONE;
-    b->low_n[b->low_w]=l->blocks;b->low_last[b->low_w]=b->low_done;
+    b->in_at+=used;
+    b->dry=!blocks;
+    b->low_n[b->low_w]=blocks;b->low_last[b->low_w]=b->low_done;
     if (two) b->low_w^=1u;
   }
   return SOX_DSD_OK;
@@ -162,6 +207,10 @@ static void plan_back(lsx_dsd_f64_batch *b)
   unsigned c;
   if (b->back_done || !(b->mid_n[from] || b->mid_last[from])) return;
   b->ran_back=1;
+  b->cut=b->mid_n[from];
+  for (c=0;c<b->channels;++c)
+    if (!(known(b,c,from)<=lsx_pcmdsd_input_limit(b->channel[c]))) /* or unknown */
+      b->cut=lsx_pcmdsd_admissible(b->channel[c],b->mid[from]+c*b->mid_words,b->cut);
   for (c=0;c<b->channels;c+=b->paired && c+1<b->channels?2:1) add(b,BACK,c,0);
 }
 static sox_dsd_status_t plan_shape(lsx_dsd_f64_batch *b)
@@ -177,6 +226,7 @@ static sox_dsd_status_t plan_shape(lsx_dsd_f64_batch *b)
   }
   b->mid_n[b->mid_w]=n;b->mid_last[b->mid_w]=b->low_last[from];
   b->ran_shape=1;
+  for (c=0;c<b->channels;++c) b->state[c].before[b->mid_w]=lsx_pcmdsd_clipped(b->channel[c]);
   for (c=0;c<b->channels;++c) for (k=0;k<b->parts;++k) {b->state[c].clipped[k]=0;if (n) add(b,SHAPE,c,k);}
   return SOX_DSD_OK;
 }
@@ -185,12 +235,12 @@ static void plan_low(lsx_dsd_f64_batch *b)
   const unsigned two=b->team!=NULL,from=two?!b->in_w:0;
   unsigned c;
   if (two) {
-    if (b->in_at==b->in_n[from] && (b->in_n[b->in_w]==b->batch || b->eof)) {
+    if (b->in_at==b->in_n[from] && (b->in_n[b->in_w]==b->batch || b->eof || b->flush)) {
       b->in_n[from]=b->in_at=0;b->in_w^=1u;
     }
   } else if (b->in_at==b->in_n[0]) b->in_n[0]=b->in_at=0;
   b->final=b->eof && (!two || !b->in_n[b->in_w]);
-  if (b->low_done || (b->in_at==b->in_n[two?!b->in_w:0] && !b->final)) return;
+  if (b->low_done || (b->in_at==b->in_n[two?!b->in_w:0] && !b->final && (!b->flush || b->dry))) return;
   b->ran_low=1;
   for (c=0;c<b->channels;++c) add(b,LOW,c,0);
 }
@@ -199,10 +249,12 @@ sox_dsd_status_t lsx_dsd_f64_batch_advance(lsx_dsd_f64_batch *b,int eof)
 {
   unsigned i;
   if (b->error) return b->error;
+  if (b->stop) return fail(b,b->stop);
   if (eof) b->eof=1;
   if (b->team) {
     if (b->running) {lsx_dsd_team_wait(b->team,&b->job);b->running=0;}
     if (settle(b)!=SOX_DSD_OK) return b->error;
+    if (b->stop) return SOX_DSD_OK;
     b->tasks=0;
     /* the longest tasks first */
     plan_back(b);
@@ -228,7 +280,7 @@ sox_dsd_status_t lsx_dsd_f64_batch_advance(lsx_dsd_f64_batch *b,int eof)
 
 size_t lsx_dsd_f64_batch_space(const lsx_dsd_f64_batch *b)
 {
-  if (b->eof) return 0;
+  if (b->eof || b->stop) return 0;
   return b->team?b->batch-b->in_n[b->in_w]:b->in_at?0:b->batch-b->in_n[0];
 }
 /* Copy one offered block into the staging batch, all channels or none. */
@@ -284,6 +336,15 @@ size_t lsx_dsd_f64_batch_drain(lsx_dsd_f64_batch *b,sox_sample_t *output,
   return n;
 }
 
+int lsx_dsd_f64_batch_flush(lsx_dsd_f64_batch *b)
+{
+  const unsigned two=b->team!=NULL;
+  if (!b->flush) {b->flush=1;b->dry=0;}
+  return b->out_n || b->running || b->stop || !b->dry || b->mid_n[0] || b->mid_n[1] ||
+      b->low_n[0] || b->low_n[1] || b->in_n[two?!b->in_w:0]!=b->in_at || (two && b->in_n[b->in_w]);
+}
+uint64_t lsx_dsd_f64_batch_failed_at(const lsx_dsd_f64_batch *b) {return b->failed_at;}
+
 int lsx_dsd_f64_batch_quiesce(lsx_dsd_f64_batch *b)
 {
   if (!b->running) return 0;
@@ -318,9 +379,6 @@ lsx_dsd_f64_batch *lsx_dsd_f64_batch_create(lsx_pcmdsd *const *channel,unsigned 
     shape=one;
     pending=max(pending,lsx_pcmdsd_back_pending(channel[c]));
   }
-  /* Without a team, the first failure in stream order must be the one that a
-   * frame-by-frame encoder meets first. */
-  if (!team && !lsx_pcmdsd_back_order_free(channel,channels)) return NULL;
   blocks=team?TEAM_BLOCKS:SERIAL_BLOCKS;
   parts=team?min(MAX_PARTS,max(1u,threads/channels)):1;
   words=(size_t)blocks*shape.kept;
@@ -337,6 +395,7 @@ lsx_dsd_f64_batch *lsx_dsd_f64_batch_create(lsx_pcmdsd *const *channel,unsigned 
   if (!b) return NULL;
   memcpy(b->channel,channel,channels*sizeof(*channel));
   b->channels=channels;b->parts=parts;b->blocks=blocks;b->shape=shape;
+  b->source_hz=source_hz;b->native_hz=native_hz;
   b->team=team;b->job.task=run;b->job.context=b;
   b->batch=batch;b->low_words=low;b->mid_words=mid;b->stride=stride;
   b->paired=channels>1 && lsx_pcmdsd_back_pair_supported(channel[0],channel[1]) &&
@@ -353,7 +412,10 @@ lsx_dsd_f64_batch *lsx_dsd_f64_batch_create(lsx_pcmdsd *const *channel,unsigned 
     if (!b->in[i] || !b->low[i] || !b->mid[i] || !b->out[i]) goto fail;
   }
   if (!b->scratch || !b->list) goto fail;
-  for (c=0;c<channels;++c) lsx_pcmdsd_split(channel[c],1);
+  for (c=0;c<channels;++c) {
+    lsx_pcmdsd_split(channel[c],1);
+    if (team) lsx_pcmdsd_concurrent(channel[c],c,channels);
+  }
   return b;
 fail:
   lsx_dsd_f64_batch_destroy(b);

@@ -152,6 +152,24 @@ sox_dsd_status_t lsx_pcmdsd_state_get(const lsx_pcmdsd *, sdm_normal_t *);
 /* Split operation for the native binary64 worker team (dsd_f64.c): the front
  * end and the modulator of one channel may run in different threads. */
 int lsx_pcmdsd_split(lsx_pcmdsd *,int commit);
+/* The channels of a split job run at the same time, this one as lane of lanes:
+ * its SDM-7 workers get cores of their own. */
+void lsx_pcmdsd_concurrent(lsx_pcmdsd *,unsigned lane,unsigned lanes);
+/* A failed job names the first frame, in stream order, that a modulator must
+ * refuse, and its report holds what comes before that frame, for every thread
+ * count. The engines cut their blocks there with these. admissible: the words
+ * before the first that is not finite or exceeds the modulator's input range.
+ * refuse: latch that failure. clips: clipped words among n. rewind: the source
+ * frames and the clipped words of the report. */
+size_t lsx_pcmdsd_admissible(const lsx_pcmdsd *,const double *,size_t n);
+double lsx_pcmdsd_input_limit(const lsx_pcmdsd *);
+void lsx_pcmdsd_refuse(lsx_pcmdsd *,double value);
+uint64_t lsx_pcmdsd_clips(const lsx_pcmdsd *,const double *,size_t n);
+uint64_t lsx_pcmdsd_clipped(const lsx_pcmdsd *);
+void lsx_pcmdsd_rewind(lsx_pcmdsd *,uint64_t source_frames,uint64_t clipped);
+/* The front end met a word that is not finite; its blocks or words up to
+ * there are still to be taken. */
+int lsx_pcmdsd_front_ends(const lsx_pcmdsd *);
 sox_dsd_status_t lsx_pcmdsd_front(lsx_pcmdsd *,const void *,size_t *,double *,size_t *,int finish);
 sox_dsd_status_t lsx_pcmdsd_front_settle(lsx_pcmdsd *);
 /* The front end of a split channel in two parts, for channels without edge
@@ -181,7 +199,6 @@ sox_dsd_status_t lsx_pcmdsd_back(lsx_pcmdsd *,const double *,size_t,int last,uin
 int lsx_pcmdsd_back_pair_supported(const lsx_pcmdsd *,const lsx_pcmdsd *);
 int lsx_pcmdsd_back_single(const lsx_pcmdsd *);
 int lsx_pcmdsd_back_pair_free(const lsx_pcmdsd *);
-int lsx_pcmdsd_back_order_free(lsx_pcmdsd *const *,unsigned channels);
 void lsx_pcmdsd_back_pair(lsx_pcmdsd *,lsx_pcmdsd *,const double *,const double *,size_t,int last,
     uint8_t *,size_t stride,size_t made[2],sox_dsd_status_t status[2]);
 void lsx_pcmdsd_destroy(lsx_pcmdsd *);

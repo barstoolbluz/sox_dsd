@@ -307,6 +307,17 @@ check-dsd-output-replacement: all
 	  --sox "$(abs_builddir)/src/sox"
 EXTRA_DIST += tests/dsd/test_output_replacement.py
 
+# OI-W7-03: a failed binary64 job reports the same for every thread count, and
+# optional memory leaves what the job itself can still claim.
+.PHONY: check-dsd-failure-reports check-dsd-mandatory-growth
+check-dsd-failure-reports: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_failure_reports.py" \
+	  --sox "$(abs_builddir)/src/sox"
+check-dsd-mandatory-growth: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_mandatory_growth.py" \
+	  --sox "$(abs_builddir)/src/sox"
+EXTRA_DIST += tests/dsd/test_failure_reports.py tests/dsd/test_mandatory_growth.py
+
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all
 	$(MAKE) -C test dsd_test_sdm_lane$(EXEEXT)
