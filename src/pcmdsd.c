@@ -566,7 +566,11 @@ static int lane_block(lsx_pcmdsd *l,lsx_pcmdsd *r,const double *a,const double *
   return 1;
 }
 
-/* n decisions of a lane block to the storage of emit_int8. */
+/* n decisions of a lane block to the storage of emit_int8. The address of
+ * these loops is worth 2% of a DSD256 encode: other code must not move them. */
+#if defined(__GNUC__)
+__attribute__((aligned(64)))
+#endif
 static void emit_words(sox_sample_t *out,uint8_t *packed,size_t at,const uint64_t *w,size_t n)
 {
   size_t i,k;
