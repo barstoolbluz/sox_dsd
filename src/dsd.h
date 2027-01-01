@@ -177,6 +177,7 @@ typedef struct {
   int output_path_native_eligible; /* Static classification; not FD check. */
   const char *output_path_status;
   int output_wav_header_feasible; /* Rate/layout/encoding, not final extent. */
+  const char *output_pcm64_issue; /* Why the writer takes no binary64, or NULL. */
   int arithmetic_compiled_capable;
   int output_has_explicit_encoding;
   sox_encoding_t fallback_encoding;

@@ -1179,9 +1179,8 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
       !spec->inputs[0].pcm64_reader_eligible)
     why=spec->inputs[0].pcm64_source_kind?spec->inputs[0].pcm64_source_kind:
         "actual input handler/header has no native binary64 PCM capability";
-  else if (!spec->output_pcm64_wav_capable &&
-      p->output_domain==LSX_PCM_AUDIO)
-    why="native PCM output requires the built-in WAV handler";
+  else if (p->output_domain==LSX_PCM_AUDIO && spec->output_pcm64_issue)
+    why=spec->output_pcm64_issue;
   else if (p->output_domain==LSX_PCM_AUDIO && !spec->output_wav_header_feasible)
     why="native WAV header/rate/layout or output encoding is unsupported";
   else if (!spec->output_path_native_eligible)
@@ -1243,11 +1242,6 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         !is(name,"channels"))
       why="conventional or unsupported effect in binary64 graph";
   }
-  if (!why && p->output_domain==LSX_PCM_AUDIO &&
-      p->output_encoding!=SOX_ENCODING_SIGN2 &&
-      p->output_encoding!=SOX_ENCODING_UNSIGNED &&
-      p->output_encoding!=SOX_ENCODING_FLOAT)
-    why="native WAV output encoding is unsupported";
   /* The legacy effects builder also inserts dither for an effect-free
    * precision reduction; no named plan step records that conversion. */
   if (!why && p->output_domain==LSX_PCM_AUDIO &&
@@ -1301,7 +1295,7 @@ void lsx_dsd_precision_resolve(const lsx_dsd_plan_spec *spec, lsx_dsd_plan *p)
         lsx_pcmdsd_f64_profile_supported(lsx_pcmdsd_profile_find_id(p->native_output_hz,p->encoder_id));
     p->precision_runner_available=!why &&
         (transcode || pcm_to_dsd || ((pcm_only || dsd_decode) &&
-         p->output_domain==LSX_PCM_AUDIO && spec->output_pcm64_wav_capable)) &&
+         p->output_domain==LSX_PCM_AUDIO && !spec->output_pcm64_issue)) &&
         spec->input_count==1 &&
         (spec->arithmetic_compiled_capable || !arithmetic);
     if (spec->precision==LSX_PRECISION_64 && p->precision_runner_available) {

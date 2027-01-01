@@ -246,3 +246,27 @@ size_t lsx_rawwrite(
     return write_buf(ft, buf, nsamp);
   return 0;
 }
+
+/* Binary64 samples to a FLOAT file (pcm_f64_io.c): the words of a 64-bit
+ * file, or the nearest binary32 words. The caller checks that they are finite
+ * and representable. */
+size_t lsx_rawwrite_f64(sox_format_t * ft, double const * buf, size_t nsamp)
+{
+  size_t done = 0;
+  if (ft->encoding.encoding != SOX_ENCODING_FLOAT) return 0;
+  while (done < nsamp) {
+    size_t i, n = min(nsamp - done, (size_t)1024);
+    if (ft->encoding.bits_per_sample == 64) {
+      double wide[1024]; /* the writer swaps bytes in place */
+      memcpy(wide, buf + done, n * sizeof(*wide));
+      i = lsx_write_df_buf(ft, wide, n);
+    } else {
+      float narrow[1024];
+      for (i = 0; i < n; ++i) narrow[i] = (float)buf[done + i];
+      i = lsx_write_f_buf(ft, narrow, n);
+    }
+    done += i;
+    if (i != n) break;
+  }
+  return done;
+}

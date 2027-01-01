@@ -60,6 +60,8 @@ static const char* const sndfile_library_names[] =
   SNDFILE_FUNC(f,x, sf_count_t, sf_read_int, (SNDFILE *sndfile, int *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_read_float, (SNDFILE *sndfile, float *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_write_int, (SNDFILE *sndfile, const int *ptr, sf_count_t items)) \
+  SNDFILE_FUNC(f,x, sf_count_t, sf_write_float, (SNDFILE *sndfile, const float *ptr, sf_count_t items)) \
+  SNDFILE_FUNC(f,x, sf_count_t, sf_write_double, (SNDFILE *sndfile, const double *ptr, sf_count_t items)) \
   SNDFILE_FUNC(f,x, sf_count_t, sf_seek, (SNDFILE *sndfile, sf_count_t frames, int whence)) \
   SNDFILE_FUNC(f,x, const char*, sf_strerror, (SNDFILE *sndfile))
 
@@ -704,6 +706,29 @@ static size_t write_samples_sndfile(sox_format_t * ft, const sox_sample_t *buf, 
   priv_t * sf = (priv_t *)ft->priv;
   /* FIXME: We assume int == sox_sample_t here */
   return (size_t)sf->sf_write_int(sf->sf_file, (int *)buf, (sf_count_t)len);
+}
+
+/* Binary64 samples to a FLOAT file (pcm_f64_io.c): the words of a 64-bit
+ * file, or the nearest binary32 words. The caller checks that they are finite
+ * and representable. */
+size_t lsx_sndfile_write_f64(sox_format_t * ft, const double *buf, size_t len)
+{
+  priv_t * sf = (priv_t *)ft->priv;
+  size_t done = 0;
+  if (ft->encoding.encoding != SOX_ENCODING_FLOAT) return 0;
+  if (ft->encoding.bits_per_sample == 64)
+    return (size_t)sf->sf_write_double(sf->sf_file, buf, (sf_count_t)len);
+  while (done < len) {
+    float narrow[1024];
+    /* whole frames only */
+    size_t i, n = min(len - done, array_length(narrow) / ft->signal.channels * ft->signal.channels);
+    if (!n) break;
+    for (i = 0; i < n; ++i) narrow[i] = (float)buf[done + i];
+    i = (size_t)sf->sf_write_float(sf->sf_file, narrow, (sf_count_t)n);
+    done += i;
+    if (i != n) break;
+  }
+  return done;
 }
 
 int seek_sndfile(sox_format_t * ft, sox_uint64_t offset)

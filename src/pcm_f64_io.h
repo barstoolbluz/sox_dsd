@@ -44,6 +44,22 @@ const char *lsx_pcm_f64_source_precommit_issue(const sox_format_t *ft);
 pcm_f64_progress lsx_pcm_f64_wav_read(sox_format_t *ft, pcm_f64_output out);
 pcm_f64_progress lsx_pcm_f64_wav_write(sox_format_t *ft, pcm_f64_input in);
 
+/* Output through the ordinary SoX writers. An integer or companded PCM writer
+ * takes each sample rounded once, to its own precision (ties away from zero,
+ * clipped and counted in ft->clips). A floating-point writer takes the words
+ * themselves, or the nearest binary32. */
+/* The number of bits that a writer of this encoding keeps of an integer
+ * sample; 0 if it does not round one (floating point). */
+unsigned lsx_pcm_writer_bits(sox_encoding_t encoding, unsigned bits);
+/* NULL if binary64 samples can be written, or the reason, before any open. */
+const char *lsx_pcm_f64_writer_issue(const sox_format_handler_t *handler,
+    sox_encoding_t encoding, unsigned bits);
+/* Any output that passed lsx_pcm_f64_writer_issue, opened with sox_open_write,
+ * or the WAV writer of lsx_pcm_f64_wav_open_write. */
+pcm_f64_progress lsx_pcm_f64_write(sox_format_t *ft, pcm_f64_input in);
+size_t lsx_rawwrite_f64(sox_format_t *ft, const double *buf, size_t samples);
+size_t lsx_sndfile_write_f64(sox_format_t *ft, const double *buf, size_t samples);
+
 /* Phase 02B: built-in FLAC decoder integer ingress.  These are private
  * adapters, not a new FLAC format/parser or public sample representation.
  * Dynamic FLAC plugins are deliberately ineligible, even when they can be
@@ -101,6 +117,7 @@ pcm_f64_progress lsx_wav_native_write(sox_format_t *, pcm_f64_input);
  * seekable outputs. This is not part of libSoX's public ABI or CLI. */
 pcm_f64_status lsx_wav_native_sparse_zero_frames(sox_format_t *, uint64_t);
 
+bool lsx_wav_native_is_writer(const sox_format_t *);
 pcm_f64_status lsx_wav_native_admit_scratch(sox_format_t *,unsigned);
 void lsx_wav_native_discard_scratch(sox_format_t *);
 int lsx_wav_native_reserve_header(sox_format_t *,uint64_t);

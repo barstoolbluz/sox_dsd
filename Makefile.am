@@ -293,6 +293,13 @@ check-dsd-f64-threads: all
 	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_f64_threads.py" \
 	  --sox "$(abs_builddir)/src/sox"
 
+# OI-PREC-01: binary64 to every PCM output, and through the effects.
+.PHONY: check-dsd-f64-outputs
+check-dsd-f64-outputs: all
+	PYTHONDONTWRITEBYTECODE=1 python3 "$(abs_srcdir)/tests/dsd/test_f64_outputs.py" \
+	  --sox "$(abs_builddir)/src/sox"
+EXTRA_DIST += tests/dsd/test_f64_outputs.py
+
 .PHONY: check-dsd-zero-spill-lane
 check-dsd-zero-spill-lane: all
 	$(MAKE) -C test dsd_test_sdm_lane$(EXEEXT)

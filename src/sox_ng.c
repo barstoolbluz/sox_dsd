@@ -2654,6 +2654,10 @@ static sox_dsd_layout_t *dsd_plan_output(char const *path,
   if (!native_input && !native_output && !dsd_layout_assignment &&
       !dsd_native_pcm_active)
     return NULL;
+  /* A binary64 PCM conversion keeps a WAV speaker mask in WAV and W64 only. */
+  if (dsd_native_pcm_active && !native_input && !dsd_layout_assignment &&
+      !native_output && !wav_output)
+    return NULL;
   /* wavpcm is explicitly a classic, unassigned WAV header. It cannot
    * preserve input speaker metadata; the native writer keeps audio order
    * and drops metadata in the same manner as the ordinary wavpcm route. */
@@ -3248,6 +3252,16 @@ static void dsd_free_sequence(lsx_dsd_plan *series, size_t count)
  * has already run, but no effect start() has run.  In native-only mode the
  * existing (unmodified) flow graph remains responsible for sample I/O.
  */
+/* The WAV files that the descriptor-preserving binary64 writer makes. Every
+ * other output goes through its ordinary SoX writer. */
+static int pcm64_native_wav(const sox_format_handler_t *handler,sox_encoding_t encoding)
+{
+  const sox_format_handler_t *wav=lsx_wav_format_fn();
+  return handler->startwrite==wav->startwrite && handler->priv_size==wav->priv_size &&
+      (encoding==SOX_ENCODING_SIGN2 || encoding==SOX_ENCODING_UNSIGNED ||
+       encoding==SOX_ENCODING_FLOAT);
+}
+
 static void preflight_dsd(void)
 {
   lsx_dsd_plan_spec spec;
@@ -3695,9 +3709,12 @@ static void preflight_dsd(void)
           if (ofile->encoding.encoding)
             series[i].output_encoding=ofile->encoding.encoding;
         }
+        part.output_pcm64_issue=spec.output_is_null?"a null output has no sample format":
+            lsx_pcm_f64_writer_issue(handler,series[i].output_encoding,series[i].output_bits);
         part.output_wav_header_feasible=lsx_dsd_integer_rate(series[i].output_rate,&hz) &&
-            lsx_pcm_f64_wav_static_write_capable(handler,hz,
-                series[i].output_channels,series[i].output_encoding,series[i].output_bits) &&
+            (!pcm64_native_wav(handler,series[i].output_encoding) ||
+             lsx_pcm_f64_wav_static_write_capable(handler,hz,
+                series[i].output_channels,series[i].output_encoding,series[i].output_bits)) &&
             pcm_strict_options_supported;
       }
       lsx_dsd_precision_resolve(&part,&series[i]);
@@ -3724,9 +3741,12 @@ static void preflight_dsd(void)
         plan.output_bits=ofile->encoding.bits_per_sample;
         if (ofile->encoding.encoding) plan.output_encoding=ofile->encoding.encoding;
       }
+      spec.output_pcm64_issue=spec.output_is_null?"a null output has no sample format":
+          lsx_pcm_f64_writer_issue(handler,plan.output_encoding,plan.output_bits);
       spec.output_wav_header_feasible=lsx_dsd_integer_rate(plan.output_rate,&hz) &&
-          lsx_pcm_f64_wav_static_write_capable(handler,hz,
-              plan.output_channels,plan.output_encoding,plan.output_bits) &&
+          (!pcm64_native_wav(handler,plan.output_encoding) ||
+           lsx_pcm_f64_wav_static_write_capable(handler,hz,
+              plan.output_channels,plan.output_encoding,plan.output_bits)) &&
           pcm_strict_options_supported;
     }
     lsx_dsd_precision_resolve(&spec,&plan);
@@ -4619,7 +4639,7 @@ static int dsd_run_native_pcm(void)
   uint64_t nominal_clips=0, decoder_nominal_clips=0;
   double decoder_peak=0.;
   lsx_dsd_team *team=NULL;
-  int wav_input, finished=0, rc=LSX_EFF_FATAL;
+  int wav_input, native_wav, finished=0, rc=LSX_EFF_FATAL;
   pcm_f64_status status;
   struct timeval status_then={0};
   if (dsd_input) {
@@ -4759,7 +4779,15 @@ static int dsd_run_native_pcm(void)
   /* Compose the output role-order permutation BEFORE initializing the
    * coordinator. Changing role_map after init bypasses its permuted flag,
    * leaving the samples in their original order under --dsd-layout. */
-  layout=dsd_plan_output(ofile->filename,ofile->filetype);
+  native_wav=pcm64_native_wav(sox_write_handler(ofile->filename,ofile->filetype,NULL),
+      plan->output_encoding);
+  if (native_wav) layout=dsd_plan_output(ofile->filename,ofile->filetype);
+  else {
+    /* The length of a decode is set when the file is closed, as in the
+     * standard graph. */
+    if (dsd_input) ofile->signal.length=SOX_UNKNOWN_LEN;
+    prepare_output_file();
+  }
   if (lsx_dsd_memory_refused()) goto done; /* not the same as no layout */
   if (dsd_output_permutation_count) {
     if (dsd_output_permutation_count!=channels) {
@@ -4776,7 +4804,7 @@ static int dsd_run_native_pcm(void)
   free(dsd_output_permutation);
   dsd_output_permutation=NULL;
   dsd_output_permutation_count=0;
-  if (dsd_input && input_format.length_known && strcmp(ofile->filename,"-")) {
+  if (native_wav && dsd_input && input_format.length_known && strcmp(ofile->filename,"-")) {
     const char *type=ofile->filetype?ofile->filetype:
         lsx_find_file_extension(ofile->filename);
     int classic=type && !strcasecmp(type,"wavpcm");
@@ -4813,7 +4841,16 @@ static int dsd_run_native_pcm(void)
   /* Existing descriptor-preserving Phase 02A/03 safe-open function is the
    * ONLY writer acquisition. All static input arithmetic/format rejection
    * and alias/no-clobber/report checks occur before its commit boundary. */
-  {
+  if (!native_wav) {
+    if (!commit_output_file()) goto done;
+    if (ofile->ft->signal.rate!=plan->output_rate ||
+        ofile->ft->signal.channels!=plan->output_channels ||
+        ofile->ft->encoding.encoding!=plan->output_encoding ||
+        ofile->ft->encoding.bits_per_sample!=plan->output_bits) {
+      lsx_dsd_stage_refused();
+      lsx_fail("native PCM64: output handler changed the planned format");goto done;
+    }
+  } else {
     const char *type=ofile->filetype ? ofile->filetype :
         lsx_find_file_extension(ofile->filename);
     const char *subtype=type && !strcasecmp(type,"wavpcm") ? "wavpcm" :
@@ -4835,7 +4872,7 @@ static int dsd_run_native_pcm(void)
     input_wide_samples=input_format.length_known?input_format.total_frames:0;
     read_wide_samples=0;
   }
-  report_file_info(ofile);
+  if (native_wav) report_file_info(ofile);
   /* SIGTERM/SIGINT are sampled between bounded frame blocks. */
   setsig(SIGTERM,sigint);
   setsig(SIGINT,sigint);
@@ -4959,9 +4996,9 @@ static int dsd_run_native_pcm(void)
               }
             }
         }
-        write=lsx_pcm_f64_wav_write(ofile->ft,(pcm_f64_input){output,made});
+        write=lsx_pcm_f64_write(ofile->ft,(pcm_f64_input){output,made});
         if (write.consumed_frames!=made || pcm_f64_is_failure(write.status)) {
-          lsx_fail("native PCM64: failed decoded WAV write (%zu/%zu): %s",
+          lsx_fail("native PCM64: failed decoded PCM write (%zu/%zu): %s",
               write.consumed_frames,made,pcm_f64_status_name(write.status));
           goto done;
         }
@@ -5035,7 +5072,7 @@ static int dsd_run_native_pcm(void)
             }
           }
       }
-      write=lsx_pcm_f64_wav_write(ofile->ft,
+      write=lsx_pcm_f64_write(ofile->ft,
           (pcm_f64_input){output,compute.produced_frames});
       if (write.consumed_frames > compute.produced_frames ||
           pcm_f64_is_failure(write.status) ||

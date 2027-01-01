@@ -2,6 +2,8 @@
 #include "sox_i.h"
 #include "pcm_f64_io.h"
 #include "wav-size.h"
+#include <math.h>
+#include <string.h>
 
 sox_format_handler_t const *lsx_wav_format_fn(void);
 
@@ -58,6 +60,121 @@ pcm_f64_progress lsx_pcm_f64_wav_write(sox_format_t *ft, pcm_f64_input in)
   pcm_f64_progress p = {0, 0, PCM_F64_UNSUPPORTED};
   if (!ft || ft->mode != 'w') p.status = PCM_F64_ARGUMENT;
   else if (is_wav(ft)) return lsx_wav_native_write(ft, in);
+  return p;
+}
+
+unsigned lsx_pcm_writer_bits(sox_encoding_t encoding, unsigned bits)
+{
+  switch (encoding) {
+  case SOX_ENCODING_SIGN2: case SOX_ENCODING_UNSIGNED:
+  case SOX_ENCODING_FLAC: case SOX_ENCODING_WAVPACK:
+    return bits && bits < 32 ? bits : 32;
+  case SOX_ENCODING_ULAW: return 14;
+  case SOX_ENCODING_ALAW: return 13;
+  case SOX_ENCODING_FLOAT: case SOX_ENCODING_WAVPACKF: return 0;
+  default: return 16; /* the ADPCM encoders take 16-bit samples */
+  }
+}
+
+/* Only a compiled-in libsndfile handler has a provable identity (as FLAC). */
+#if defined(HAVE_SNDFILE) && (defined(STATIC_SNDFILE) || !defined(HAVE_LIBLTDL))
+sox_format_handler_t const *lsx_sndfile_format_fn(void);
+static bool is_sndfile(const sox_format_handler_t *h)
+{
+  const sox_format_handler_t *sndfile = lsx_sndfile_format_fn();
+  return h->write == sndfile->write && h->startwrite == sndfile->startwrite;
+}
+#else
+static bool is_sndfile(const sox_format_handler_t *h) { (void)h; return false; }
+#define lsx_sndfile_write_f64(ft, buf, n) ((size_t)0)
+#endif
+
+const char *lsx_pcm_f64_writer_issue(const sox_format_handler_t *h,
+    sox_encoding_t encoding, unsigned bits)
+{
+  const sox_format_handler_t *wav = lsx_wav_format_fn();
+  if (!h || !h->write) return "binary64 output needs a PCM file writer";
+  if (h->flags & (SOX_FILE_DEVICE | SOX_FILE_PHONY))
+    return "binary64 output needs a file format, not a device";
+  if (pcm_f64_check_ieee_storage() != PCM_F64_OK)
+    return "binary64 output needs IEEE binary64 storage";
+  switch (encoding) {
+  case SOX_ENCODING_SIGN2: case SOX_ENCODING_UNSIGNED:
+  case SOX_ENCODING_FLAC: case SOX_ENCODING_WAVPACK:
+    return NULL;
+  case SOX_ENCODING_ULAW: case SOX_ENCODING_ALAW:
+    /* WAV only through its binary64 writer: that one has no RIFF size limit. */
+    if (h->write == wav->write) break;
+    return NULL;
+  case SOX_ENCODING_FLOAT:
+    if (bits != 32 && bits != 64) break;
+    if (h->write == wav->write || h->write == lsx_rawwrite || is_sndfile(h))
+      return NULL;
+    return "this format's floating-point writer does not take binary64 samples";
+  case SOX_ENCODING_IMA_ADPCM: case SOX_ENCODING_MS_ADPCM:
+    /* Sony Wave64 takes what it takes at standard precision. */
+    if (!strcmp(h->names[0], "w64")) return NULL;
+    break;
+  default: break;
+  }
+  return "the output encoding does not take binary64 PCM samples";
+}
+
+/* x * 2^(bits-1), rounded once, as a left-aligned 32-bit word. */
+static sox_sample_t f64_code(double x, unsigned bits, uint64_t *clips)
+{
+  const double full = (double)(UINT64_C(1) << (bits - 1));
+  double code = round(x * full); /* exact product; ties away from zero */
+  if (code > full - 1) code = full - 1, ++*clips;
+  else if (code < -full) code = -full, ++*clips;
+  return (sox_sample_t)(code * (double)(UINT64_C(1) << (32 - bits)));
+}
+
+pcm_f64_progress lsx_pcm_f64_write(sox_format_t *ft, pcm_f64_input in)
+{
+  pcm_f64_progress p = {0, 0, PCM_F64_ARGUMENT};
+  unsigned bits;
+  size_t total, done = 0, channels;
+  if (!ft || ft->mode != 'w' || !ft->signal.channels || (in.frames && !in.data) ||
+      in.frames > SIZE_MAX / sizeof(double) / ft->signal.channels) return p;
+  if (is_wav(ft) && lsx_wav_native_is_writer(ft)) return lsx_wav_native_write(ft, in);
+  p.status = PCM_F64_UNSUPPORTED;
+  if (lsx_pcm_f64_writer_issue(&ft->handler, ft->encoding.encoding,
+        ft->encoding.bits_per_sample)) return p;
+  channels = ft->signal.channels;
+  bits = lsx_pcm_writer_bits(ft->encoding.encoding, ft->encoding.bits_per_sample);
+  total = in.frames * channels;
+  if ((bits || ft->encoding.bits_per_sample == 32) &&
+      pcm_f64_check_dsp_env() != PCM_F64_OK) return p;
+  if (!pcm_f64_all_finite(in.data, total)) {
+    lsx_fail_errno(ft, SOX_EOF, "nonfinite binary64 output sample");
+    p.status = PCM_F64_NUMERIC;
+    return p;
+  }
+  if (!bits) {
+    if (ft->encoding.bits_per_sample == 32) {
+      const double limit = 0x1.ffffffp127; /* the least that rounds to inf */
+      size_t i;
+      for (i = 0; i < total; ++i) if (fabs(in.data[i]) >= limit) {
+        lsx_fail_errno(ft, SOX_EOF, "output sample is outside the binary32 range");
+        p.status = PCM_F64_NUMERIC;
+        return p;
+      }
+    }
+    done = ft->handler.write == lsx_rawwrite ? lsx_rawwrite_f64(ft, in.data, total) :
+        lsx_sndfile_write_f64(ft, in.data, total);
+    if (done <= total) ft->olength += done;
+    else done = 0;
+  } else while (done < total) {
+    sox_sample_t words[4096];
+    size_t i, got, n = min(total - done, array_length(words) / channels * channels);
+    for (i = 0; i < n; ++i) words[i] = f64_code(in.data[done + i], bits, &ft->clips);
+    got = sox_write(ft, words, n);
+    done += min(got, n);
+    if (got != n) break;
+  }
+  p.consumed_frames = done / channels;
+  p.status = done == total && !ft->sox_errno ? PCM_F64_OK : PCM_F64_IO;
   return p;
 }
 

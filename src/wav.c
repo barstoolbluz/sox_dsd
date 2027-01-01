@@ -2862,6 +2862,11 @@ pcm_f64_status lsx_wav_native_prepare_write(sox_format_t *ft, uint64_t frames,
   return PCM_F64_OK;
 }
 
+bool lsx_wav_native_is_writer(const sox_format_t *ft)
+{
+  return ft && ft->mode == 'w' && ft->priv && ((const priv_t *)ft->priv)->native_writer;
+}
+
 pcm_f64_progress lsx_wav_native_write(sox_format_t *ft, pcm_f64_input in)
 {
   pcm_f64_progress p = {0, 0, PCM_F64_ARGUMENT};
