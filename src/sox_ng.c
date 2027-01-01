@@ -3366,6 +3366,13 @@ static void preflight_dsd(void)
   spec.requested_output_rate=ofile_signal_options.rate;
   spec.requested_output_channels=ofile_signal_options.channels;
   spec.requested_encoding=ofile_encoding_options;
+  {
+    const sox_format_handler_t *writer=ofile->filename?
+        sox_write_handler(ofile->filename,ofile->filetype,NULL):NULL;
+    const char *issue=writer?lsx_encoding_issue(writer,&ofile_encoding_options):NULL;
+    if (issue) { lsx_fail("%s; no output created",issue); exit(2); }
+    if (writer) lsx_encoding_map_float(writer,&spec.requested_encoding);
+  }
   spec.output_path=ofile->filename;
   spec.output_type=ofile->filetype;
   /* The historical PCM-only open path owns its own codec-not-found error.
@@ -3673,10 +3680,10 @@ static void preflight_dsd(void)
     spec.effective_pcm_output_rate=pcm_output_signal.rate;
     spec.effective_pcm_output_channels=pcm_output_signal.channels;
     pcm_strict_options_supported=
-        (!ofile_encoding_options.encoding ||
-          ofile_encoding_options.encoding==pcm_output_encoding.encoding) &&
-        (!ofile_encoding_options.bits_per_sample ||
-          ofile_encoding_options.bits_per_sample==pcm_output_encoding.bits_per_sample);
+        (!spec.requested_encoding.encoding ||
+          spec.requested_encoding.encoding==pcm_output_encoding.encoding) &&
+        (!spec.requested_encoding.bits_per_sample ||
+          spec.requested_encoding.bits_per_sample==pcm_output_encoding.bits_per_sample);
     if (spec.output_pcm64_wav_capable) {
       /* Classic wavpcm cannot encode a known speaker assignment. Unlike
        * generic WAV, that conflict must be rejected before output commit. */

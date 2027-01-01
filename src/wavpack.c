@@ -16,6 +16,7 @@
  */
 
 #include "sox_i.h"
+#include "pcm_f64_io.h"
 
 #ifdef HAVE_WAVPACK_H
 #define HAVE_WAVPACK 1
@@ -165,6 +166,8 @@ static int start_write(sox_format_t * ft)
   config.num_channels      = ft->signal.channels;
   config.sample_rate       = (int32_t)(ft->signal.rate + .5);
   config.flags = CONFIG_VERY_HIGH_FLAG;
+  if (ft->encoding.encoding == SOX_ENCODING_WAVPACKF)
+    config.float_norm_exp = 127; /* binary32 samples, full scale 1.0 */
   size64 = ft->signal.length / ft->signal.channels;
   if (!WavpackSetConfiguration(p->codec, &config, size64 && size64 <= UINT_MAX ? (uint32_t)size64 : (uint32_t)-1)) {
     lsx_fail_errno(ft, SOX_EHDR, "%s", WavpackGetErrorMessage(p->codec));
@@ -175,12 +178,45 @@ static int start_write(sox_format_t * ft)
   return SOX_SUCCESS;
 }
 
-static size_t write_samples(sox_format_t * ft, const sox_sample_t * buf, size_t len)
+static size_t pack_samples(sox_format_t * ft, int32_t * obuf, size_t len)
 {
   priv_t * p = (priv_t *)ft->priv;
+  int result = WavpackPackSamples(p->codec, obuf, (uint32_t) len / ft->signal.channels);
+  if (!result && !ft->sox_errno)
+    lsx_fail_errno(ft, SOX_EINVAL, "%s", WavpackGetErrorMessage(p->codec));
+  return result && !ft->sox_errno ? len : 0;
+}
+
+/* libwavpack takes binary32 samples in the same int32_t buffer. */
+static int32_t float_word(float x)
+{
+  int32_t word;
+  memcpy(&word, &x, sizeof(word));
+  return word;
+}
+
+/* Binary64 samples to a float file (pcm_f64_io.c): the nearest binary32
+ * words. The caller checks that they are finite and representable. */
+size_t lsx_wavpack_write_f64(sox_format_t * ft, const double * buf, size_t len)
+{
+  int32_t words[4096];
+  size_t done = 0;
+  if (ft->encoding.encoding != SOX_ENCODING_WAVPACKF) return 0;
+  while (done < len && !ft->sox_errno) {
+    /* whole frames only */
+    size_t i, n = min(len - done, array_length(words) / ft->signal.channels * ft->signal.channels);
+    if (!n) break;
+    for (i = 0; i < n; ++i) words[i] = float_word((float)buf[done + i]);
+    if (!pack_samples(ft, words, n)) break;
+    done += n;
+  }
+  return done;
+}
+
+static size_t write_samples(sox_format_t * ft, const sox_sample_t * buf, size_t len)
+{
   size_t i;
   int32_t * obuf;
-  int result;
 
   if (ft->sox_errno)
     return 0;
@@ -192,15 +228,13 @@ static size_t write_samples(sox_format_t * ft, const sox_sample_t * buf, size_t 
     case 24: obuf[i] = SOX_SAMPLE_TO_SIGNED_24BIT(buf[i], ft->clips) << 8;
              obuf[i] >>= 8; break;
     case 32: obuf[i] = ft->encoding.encoding == SOX_ENCODING_WAVPACKF?
-      SOX_SAMPLE_TO_SIGNED_24BIT(*(float *)&buf[i], ft->clips) :
+      float_word((float)SOX_SAMPLE_TO_FLOAT_32BIT(buf[i], ft->clips)) :
       SOX_SAMPLE_TO_SIGNED_32BIT(buf[i], ft->clips);
       break;
   }
-  result = WavpackPackSamples(p->codec, obuf, (uint32_t) len / ft->signal.channels);
+  len = pack_samples(ft, obuf, len);
   free(obuf);
-  if (!result && !ft->sox_errno)
-    lsx_fail_errno(ft, SOX_EINVAL, "%s", WavpackGetErrorMessage(p->codec));
-  return result && !ft->sox_errno ? len : 0;
+  return len;
 }
 
 static int stop_write(sox_format_t * ft)

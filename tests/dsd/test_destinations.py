@@ -193,9 +193,14 @@ def main():
             case('5.1 with back channels to flac needs --dsd-layout-loss warn',
                  lambda: refused(d / 'six.dsf', d / 'x.flac', why=identity,
                                  flag=('--dsd-layout-loss', 'warn')))
-            case('32-bit flac is refused before output',
-                 lambda: refused(d / 'stereo.dsf', d / 'x.flac', '-b', '32',
-                                 why=b'unsupported by flac'))
+            # libFLAC before 1.4.0 stops at 24 bits: the writer must say so.
+            wide = subprocess.run([str(exe), '-n', '-b', '32', d / 'p32.flac',
+                                   'trim', '0', '0.01'], capture_output=True)
+            case('32-bit flac is written, or refused before output',
+                 (lambda: same_as_wav(d / 'stereo.dsf', 'flac', ('-b', '32')))
+                 if wide.returncode == 0 else
+                 (lambda: refused(d / 'stereo.dsf', d / 'x.flac', '-b', '32',
+                                  why=b'needs libFLAC 1.4.0')))
             case('a rate above 1048575 Hz is refused for flac before output',
                  lambda: refused(d / 'dsd1024.dsf', d / 'x.flac',
                                  '--decode', 'wideband',

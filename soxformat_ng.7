@@ -449,6 +449,11 @@ best (but slowest) compression; 0 gives the least (but fastest)
 compression.  The compression level is selected using the
 .B \-C
 option with a whole number from 0 to 8.
+.SP
+The samples have 8, 16 or 24 bits.
+.B \-b 32
+writes 32-bit samples; this needs libFLAC 1.4.0 or later, and many players
+do not read such files.
 .TP
 \fB.flv\fR (with ffmpeg)
 Macromedia Flash Video format.
@@ -1151,6 +1156,10 @@ WavPack lossless audio compression.  Note that, when converting
 .B .wav
 to this format and back again,
 the RIFF header is not necessarily preserved losslessly, though the audio is.
+.SP
+The samples are 8-, 16-, 24- or 32-bit integers, or 32-bit floating-point
+numbers with
+.BR "\-e floating-point" .
 .TP
 \fB.wve\fR (also with \fB\-t sndfile\fR)
 Psion 8-bit A-law is used on Psion SIBO PDAs (Series 3 and similar).

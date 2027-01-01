@@ -1214,13 +1214,53 @@ sox_bool sox_format_supports_encoding(
   #undef enc_arg
 }
 
+static sox_bool handler_lists(const sox_format_handler_t * handler,
+    sox_encoding_t encoding, unsigned bits)
+{
+  unsigned const * e = handler->write_formats;
+  if (!e) return sox_false;
+  while (*e) {
+    sox_bool same = *e++ == (unsigned)encoding;
+    if (same && !bits) return sox_true;
+    while (*e) if (*e++ == bits && same) return sox_true;
+    ++e;
+  }
+  return sox_false;
+}
+
+void lsx_encoding_map_float(const sox_format_handler_t * handler,
+    sox_encodinginfo_t * encoding)
+{
+  if (encoding->encoding == SOX_ENCODING_FLOAT &&
+      (!encoding->bits_per_sample || encoding->bits_per_sample == 32) &&
+      !handler_lists(handler, SOX_ENCODING_FLOAT, 0) &&
+      handler_lists(handler, SOX_ENCODING_WAVPACKF, 32)) {
+    encoding->encoding = SOX_ENCODING_WAVPACKF;
+    encoding->bits_per_sample = 32;
+  }
+}
+
+const char * lsx_encoding_issue(const sox_format_handler_t * handler,
+    const sox_encodinginfo_t * encoding)
+{
+  if (encoding && encoding->bits_per_sample == 32 &&
+      handler_lists(handler, SOX_ENCODING_FLAC, 24) &&
+      !handler_lists(handler, SOX_ENCODING_FLAC, 32))
+    return "32-bit FLAC needs libFLAC 1.4.0 or later; this build's libFLAC "
+        "encodes at most 24 bits";
+  return NULL;
+}
+
 static void set_output_format(sox_format_t * ft)
 {
   sox_encoding_t e = SOX_ENCODING_UNKNOWN;
   unsigned i, s;
   unsigned const * encodings = ft->handler.write_formats;
 #define enc_arg(T) (T)encodings[i++]
+/* 32-bit FLAC is written only on request: many players do not read it. */
+#define on_request(e, s) ((e) == SOX_ENCODING_FLAC && (s) == 32)
 
+  lsx_encoding_map_float(&ft->handler, &ft->encoding);
   if (ft->handler.write_rates){
     if (!ft->signal.rate)
       ft->signal.rate = ft->handler.write_rates[0];
@@ -1307,6 +1347,7 @@ static void set_output_format(sox_format_t * ft)
       while ((s = enc_arg(unsigned))) {
         if (s == given_size)
           found = sox_true;
+        if (on_request(e, s)) continue;
         if (sox_precision(e, s) >= ft->signal.precision) {
           if (s < ft->encoding.bits_per_sample)
             ft->encoding.bits_per_sample = s;
@@ -1345,7 +1386,7 @@ static void set_output_format(sox_format_t * ft)
     i = 0;
     while ((e = enc_arg(sox_encoding_t)))
       while ((s = enc_arg(unsigned)))
-        if (!(sox_encodings_info[e].flags & (sox_encodings_lossy1 | sox_encodings_lossy2)) &&
+        if (!on_request(e, s) && !(sox_encodings_info[e].flags & (sox_encodings_lossy1 | sox_encodings_lossy2)) &&
             sox_precision(e, s) >= ft->signal.precision && s < ft->encoding.bits_per_sample) {
           ft->encoding.encoding = e;
           ft->encoding.bits_per_sample = s;
@@ -1362,6 +1403,7 @@ static void set_output_format(sox_format_t * ft)
     while ((e = enc_arg(sox_encoding_t)))
       do {
         s = enc_arg(unsigned);
+        if (on_request(e, s)) continue;
         if (sox_precision(e, s) >= ft->signal.precision) {
           if (s < ft->encoding.bits_per_sample) {
             ft->encoding.encoding = e;
@@ -1381,6 +1423,7 @@ static void set_output_format(sox_format_t * ft)
   }
   ft->signal.precision = sox_precision(ft->encoding.encoding, ft->encoding.bits_per_sample);
   #undef enc_arg
+  #undef on_request
 }
 
 /* Share the one real output negotiator with Phase 05A preflight.  It uses
@@ -1522,6 +1565,13 @@ static sox_format_t * open_write(
     goto error;
 
   ft->handler = *handler;
+  {
+    const char *issue = lsx_encoding_issue(handler, encoding);
+    if (issue) {
+      lsx_fail("%s", issue);
+      goto error;
+    }
+  }
   /* Once DSD512/1024 are open, the generic negotiator would otherwise
    * silently round a noncanonical HIGH native rate up to another qualified
    * clock. Validate the original request before opening/truncating the file;

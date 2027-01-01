@@ -762,9 +762,9 @@ def main():
                     ('8', ['-b','8'],8),
                     ('16', ['-b','16'],16),
                     ('24', ['-b','24'],24),
-                    ('32-fallback', ['-b','32'],24),
+                    ('32', ['-b','32'],32),
                     ('signed-24', ['-e','signed-integer','-b','24'],24),
-                    ('float-32-fallback', ['-e','floating-point','-b','32'],24),
+                    ('float-32-fallback', ['-e','floating-point','-b','32'],32),
                 )
                 for label,options,expected_bits in fallback_cases:
                     hashes=[]
@@ -772,7 +772,7 @@ def main():
                         dest=work/('flac-effective-plan-'+label+'-'+policy+'.flac')
                         obj=plan('flac-effective-plan-'+label+'-'+policy,
                                  ['--precision',policy,'-R','-D',wav,*options,dest],
-                                 policy=policy,eligible=label in ('8','16','24'))
+                                 policy=policy,eligible=label in ('8','16','24','32'))
                         check(obj['output']['encoding']==5 and
                               obj['output']['bits_per_sample']==expected_bits,
                               'FLAC effective format does not match legacy fallback: '+

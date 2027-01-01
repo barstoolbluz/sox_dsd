@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -34,13 +35,17 @@ def sox(*args, ok=True, threads=None, env=None, where=None):
     more = {**os.environ, 'OMP_NUM_THREADS': str(threads or 1), **(env or {})}
     lead = ['-R'] + (['--multi-threaded'] if threads else [])
     r = subprocess.run([SOX, *lead, *map(str, args)], capture_output=True, env=more, cwd=where)
-    check((r.returncode == 0) == ok,
+    check(ok is None or (r.returncode == 0) == ok,
           f'{" ".join(map(str, args))}: rc {r.returncode}: {r.stderr.decode(errors="replace")[-900:]}')
     return r
 
 
 def f64(*args, **kw):
     return sox('--precision', '64', *args, **kw)
+
+
+def info(*args):
+    return subprocess.run([SOX, '--i', *map(str, args)], capture_output=True, check=True).stdout.strip()
 
 
 def payload(path):
@@ -210,6 +215,62 @@ def other_writers(d, src):
               f'{ext}: {r.stderr!r}')
         n += 1
     return n
+
+
+@case
+def wide_codecs(d, src):
+    """32-bit integer FLAC and 32-bit float WavPack, at both precisions: the
+    samples of the WAV file of that format, and the codec's own decoder agrees."""
+    n = 0
+    flac32, float32 = ('-b', '32'), ('-e', 'floating-point', '-b', '32')
+    old_flac = sox('-n', *flac32, d / 'probe.flac', 'trim', '0', '0.01', ok=None)
+    have32 = old_flac.returncode == 0
+    if not have32:
+        check(b'libFLAC 1.4.0' in old_flac.stderr and not (d / 'probe.flac').exists(), old_flac.stderr)
+        for source in (src['i32.wav'], src['dsd2.dsf']):
+            for p in ('32', '64'):
+                keep = d / 'keep.flac'
+                keep.write_bytes(b'old')
+                r = sox('--precision', p, source, *flac32, *(['-r', '88200'] if source.suffix == '.dsf' else []),
+                        keep, ok=False)
+                check(b'libFLAC 1.4.0' in r.stderr and keep.read_bytes() == b'old', r.stderr)
+                n += 1
+        print('NOT RUN: 32-bit FLAC output (libFLAC before 1.4.0)')
+    for name in ('dsd2.dsf', 'dsd1.dsf', 'i24.wav', 'i32.wav', 'f64.wav'):
+        rate = ['-r', '88200'] if name.startswith('dsd') else []
+        for p in ('32', '64'):
+            for ext, fmt, wav_fmt, tool in (
+                    ('flac', flac32, ('-e', 'signed-integer', '-b', '32'),
+                     ['flac', '-d', '-s', '-f', '--force-raw-format', '--endian=little', '--sign=signed', '-o']),
+                    ('wv', float32, float32, ['wvunpack', '-q', '-y', '-r', '-o'])):
+                if ext == 'flac' and not have32:
+                    continue
+                out, wav = d / f'o.{ext}', d / 'o.wav'
+                r = sox('--precision', p, src[name], *rate, *fmt, out)
+                check(b"can't encode" not in r.stderr, f'{name} {ext}: {r.stderr!r}')
+                sox('--precision', p, src[name], *rate, *wav_fmt, wav)
+                check(info('-b', out) == b'32', f'{name} {ext} {p}: not 32-bit')
+                check(s32(out) == s32(wav) and s32(wav), f'{name} {ext} {p}: samples differ')
+                if shutil.which(tool[0]):
+                    command = [*tool, d / 'o.raw', out]
+                    subprocess.run([str(x) for x in command], check=True, capture_output=True)
+                    check((d / 'o.raw').read_bytes() == payload(wav), f'{name} {ext} {p}: {tool[0]} disagrees')
+                n += 1
+    # Only a request for 32 bits gives a 32-bit FLAC file.
+    sox(src['i32.wav'], d / 'o.flac')
+    check(info('-b', d / 'o.flac') == b'24', 'FLAC default is not 24 bits')
+    # A float request at another size still takes the integer fallback.
+    sox(src['i24.wav'], '-e', 'floating-point', '-b', '24', d / 'o.wv')
+    check(info('-e', d / 'o.wv') == b'WavPack', 'float 24-bit WavPack')
+    # Clips are counted as for WAV.
+    for p in ('32', '64'):
+        for ext, fmt in (('flac', flac32), ('wv', float32)):
+            if ext == 'flac' and not have32:
+                continue
+            r = sox('--precision', p, src['i24.wav'], *fmt, d / f'o.{ext}', 'vol', '8')
+            check(b'clip' in r.stderr or (p, ext) == ('64', 'wv'), f'{ext} {p}: no clip report')
+            n += 1
+    return n + 2
 
 
 def same_as_standard(d, source, out, effects, what, lsb=0):

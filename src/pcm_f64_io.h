@@ -59,6 +59,7 @@ const char *lsx_pcm_f64_writer_issue(const sox_format_handler_t *handler,
 pcm_f64_progress lsx_pcm_f64_write(sox_format_t *ft, pcm_f64_input in);
 size_t lsx_rawwrite_f64(sox_format_t *ft, const double *buf, size_t samples);
 size_t lsx_sndfile_write_f64(sox_format_t *ft, const double *buf, size_t samples);
+size_t lsx_wavpack_write_f64(sox_format_t *ft, const double *buf, size_t samples);
 
 /* Phase 02B: built-in FLAC decoder integer ingress.  These are private
  * adapters, not a new FLAC format/parser or public sample representation.
@@ -122,5 +123,14 @@ pcm_f64_status lsx_wav_native_admit_scratch(sox_format_t *,unsigned);
 void lsx_wav_native_discard_scratch(sox_format_t *);
 int lsx_wav_native_reserve_header(sox_format_t *,uint64_t);
 pcm_f64_status lsx_wav_native_prepare_write(sox_format_t *, uint64_t, bool length_known, bool keep_mask, uint32_t);
+
+/* A floating-point request (any size or 32-bit) to a handler whose float
+ * encoding has its own name (WavPack) becomes that encoding. */
+void lsx_encoding_map_float(const sox_format_handler_t *handler,
+    sox_encodinginfo_t *encoding);
+/* NULL, or why this handler must refuse the request before any open instead
+ * of writing the nearest encoding that it has. */
+const char *lsx_encoding_issue(const sox_format_handler_t *handler,
+    const sox_encodinginfo_t *encoding);
 
 #endif

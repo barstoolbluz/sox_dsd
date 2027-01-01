@@ -201,7 +201,9 @@ sox source.dsf -r 44100 decoded.mp3
 ```
 
 FLAC and WavPack default to 24-bit PCM; use `-b` to request a supported
-precision. Lossy codecs do not accept an explicit sample precision.
+precision. `-b 32` writes 32-bit FLAC; this needs libFLAC 1.4.0 or later, and
+a build with an older one refuses before any write. `-e floating-point`
+writes 32-bit float WavPack. Lossy codecs do not accept an explicit sample precision.
 For destinations with a discrete rate list, an implicit unsupported rate
 is replaced by a supported rate with a warning; an unsupported explicit
 `-r` fails. MP3 and MP2 accept 44.1 or 48 kHz for DSD decode; Opus accepts

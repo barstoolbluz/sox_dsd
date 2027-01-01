@@ -23,6 +23,12 @@
 
 #define MAX_COMPRESSION 8
 
+/* libFLAC encodes 32-bit samples from 1.4.0 on. Without it, a request for 32
+ * bits is refused before the output is opened (lsx_encoding_issue). */
+#ifndef LSX_FLAC_32BIT
+#define LSX_FLAC_32BIT (FLAC_API_VERSION_CURRENT >= 12)
+#endif
+
 
 typedef struct {
   /* Info: */
@@ -777,7 +783,11 @@ static int seek(sox_format_t * ft, sox_uint64_t offset)
 LSX_FORMAT_HANDLER(flac)
 {
   static char const * const names[] = {"flac", NULL};
-  static unsigned const encodings[] = {SOX_ENCODING_FLAC, 8, 16, 24, 0, 0};
+  static unsigned const encodings[] = {SOX_ENCODING_FLAC, 8, 16, 24,
+#if LSX_FLAC_32BIT
+    32,
+#endif
+    0, 0};
   static sox_format_handler_t const handler = {SOX_LIB_VERSION_CODE,
     "Free Lossless Audio CODEC compressed audio", names, 0,
     start_read, read_samples, stop_read,

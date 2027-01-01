@@ -89,6 +89,18 @@ static bool is_sndfile(const sox_format_handler_t *h) { (void)h; return false; }
 #define lsx_sndfile_write_f64(ft, buf, n) ((size_t)0)
 #endif
 
+/* As for libsndfile: only a compiled-in WavPack handler. */
+#if defined(HAVE_WAVPACK) && (defined(STATIC_WAVPACK) || !defined(HAVE_LIBLTDL))
+sox_format_handler_t const *lsx_wavpack_format_fn(void);
+static bool is_wavpack(const sox_format_handler_t *h)
+{
+  return h->write == lsx_wavpack_format_fn()->write;
+}
+#else
+static bool is_wavpack(const sox_format_handler_t *h) { (void)h; return false; }
+#define lsx_wavpack_write_f64(ft, buf, n) ((size_t)0)
+#endif
+
 const char *lsx_pcm_f64_writer_issue(const sox_format_handler_t *h,
     sox_encoding_t encoding, unsigned bits)
 {
@@ -111,6 +123,9 @@ const char *lsx_pcm_f64_writer_issue(const sox_format_handler_t *h,
     if (h->write == wav->write || h->write == lsx_rawwrite || is_sndfile(h))
       return NULL;
     return "this format's floating-point writer does not take binary64 samples";
+  case SOX_ENCODING_WAVPACKF:
+    if (bits == 32 && is_wavpack(h)) return NULL;
+    return "this WavPack writer does not take binary64 samples";
   case SOX_ENCODING_IMA_ADPCM: case SOX_ENCODING_MS_ADPCM:
     /* Sony Wave64 takes what it takes at standard precision. */
     if (!strcmp(h->names[0], "w64")) return NULL;
@@ -162,6 +177,7 @@ pcm_f64_progress lsx_pcm_f64_write(sox_format_t *ft, pcm_f64_input in)
       }
     }
     done = ft->handler.write == lsx_rawwrite ? lsx_rawwrite_f64(ft, in.data, total) :
+        is_wavpack(&ft->handler) ? lsx_wavpack_write_f64(ft, in.data, total) :
         lsx_sndfile_write_f64(ft, in.data, total);
     if (done <= total) ft->olength += done;
     else done = 0;
