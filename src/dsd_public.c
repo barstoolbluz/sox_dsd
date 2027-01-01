@@ -531,7 +531,20 @@ static sox_dsd_status_t decoder_process(sox_dsd_decoder_t *ctx,
       } else if (push_block(ctx) != SOX_DSD_OK) return ctx->error;
       continue;
     }
-    if (used == avail) break;
+    if (used == avail) {
+      /* Nothing stays in the SRC that this input can give: how much one call
+       * of the SRC makes depends on optional memory, and the decoders of a
+       * team's channels need equal counts. */
+      if (packed && made < cap && ctx->mid_cap && ctx->cfg.channels == 1 && !queued &&
+          ctx->delivered < ctx->target && lsx_rate_f64_waiting(ctx->src[0])) {
+        size_t got;
+        if (push_straight(ctx, output + made, output_ref ? output_ref + made : NULL,
+              cap - made, &got) != SOX_DSD_OK) return ctx->error;
+        made += got;
+        continue;
+      }
+      break;
+    }
     {
       /* Between the edges, once the reference is parked, all frames are
        * real and one word per channel describes them: work in blocks. */
